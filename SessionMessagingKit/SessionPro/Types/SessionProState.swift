@@ -272,15 +272,19 @@ internal extension SessionPro.State {
 extension SessionProUI.ClientPlatform {
     /// The originating platform the latest payment came from.
     ///
-    /// **Note:** Only a Google Play payment maps to `.android`; App Store, non-store providers (e.g.
-    /// stf), unknown/future providers, and "no latest payment" all collapse to `.iOS` (the local
-    /// device). Mapping a `nil`/unknown provider to `.iOS` is a known limitation of the binary
-    /// `ClientPlatform` — the true originating platform is unknown in those cases, so we fall back to the
-    /// running device. A richer distinction is deferred to the display/i18n phase.
+    /// **Note:** A provider with no store behind it — the Foundation's out-of-band grant, and any slug this
+    /// build does not recognise — maps to `.nonStore` rather than to the running device. Attributing such a
+    /// grant to Apple is worse than showing nothing: it reads as correct and sends the user to manage a
+    /// subscription Apple never sold.
+    ///
+    /// `.none` deliberately still maps to `.iOS`. That case is the absence of a payment item rather than a
+    /// known store-less provider, so the old fall-back-to-this-device behaviour is still the best guess and
+    /// moving it would blank copy in states where nothing has been purchased yet.
     init(_ provider: Network.SessionPro.PaymentProvider?) {
         switch provider {
             case .playStore: self = .android
-            case .appStore, .stf, .other, .none: self = .iOS
+            case .stf, .other: self = .nonStore
+            case .appStore, .none: self = .iOS
         }
     }
 }
@@ -509,6 +513,7 @@ extension SessionProUI.ClientPlatform: @retroactive CustomStringConvertible {
         switch self {
             case .iOS: return Constants.PaymentProvider.appStore.device
             case .android: return Constants.PaymentProvider.playStore.device
+            case .nonStore: return Constants.PaymentProvider.nonStore.device
         }
     }
 }
@@ -518,6 +523,7 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
         switch self {
             case .iOS: return 1
             case .android: return 2
+            case .nonStore: return 3
         }
     }
 
@@ -525,16 +531,26 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
         switch rawValue {
             case 1: self = .iOS
             case 2: self = .android
+            case 3: self = .nonStore
             default: return nil
         }
     }
 
-    public var title: String { "\(self)" }
+    /// **Note:** `.nonStore` cannot use `description` like the others — that resolves to the provider's
+    /// display name, which is deliberately empty here, and an unlabelled row would make the mock unusable.
+    /// This is a developer-facing label for the debug menu, not user-facing copy.
+    public var title: String {
+        switch self {
+            case .iOS, .android: return "\(self)"
+            case .nonStore: return "Non-store"
+        }
+    }
 
     public var subtitle: String {
         switch self {
             case .iOS: return "The Session Pro subscription was originally purchased on an iOS device."
             case .android: return "The Session Pro subscription was originally purchased on an Android device."
+            case .nonStore: return "Pro access was granted out-of-band with no store behind it (e.g. a Foundation grant), so there is no store to manage or refund it through."
         }
     }
 }

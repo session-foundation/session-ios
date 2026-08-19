@@ -42,13 +42,23 @@ public extension SessionProPaymentScreenContent {
                     return "proUpgradeAccess"
                         .localizedFormatted(Fonts.Body.baseRegular)
                 
-                case .update(let currentPlan, let expiredOn, .android, true, _, _):
+                /// **Note:** `.nonStore` follows the `.android` wording rather than the `.iOS` wording, which is an
+                /// interim pending the copy decision, not a considered answer. It reuses existing strings and
+                /// invents nothing: all four are platform-neutral. The reason it must not follow `.iOS` is that
+                /// the iOS auto-renewing variant promises "any updates you make here will take effect at your
+                /// next renewal", and for an out-of-band grant there is nothing here to update. A grant that is
+                /// not auto-renewing lands on `proAccessExpireDate` ("Your Pro access will expire on {date}"),
+                /// which is already correct for it.
+                case .update(let currentPlan, let expiredOn, .android, true, _, _),
+                    .update(let currentPlan, let expiredOn, .nonStore, true, _, _):
                     return "proAccessActivatedAutoShort"
                         .put(key: "current_plan_length", value: currentPlan.durationString)
                         .put(key: "date", value: expiredOn.formatted("MMM dd, yyyy"))
                         .localizedFormatted(Fonts.Body.baseRegular)
                     
-                case .update(_, let expiredOn, .android, false, _, _), .update(_, let expiredOn, .iOS, false, true, _):
+                case .update(_, let expiredOn, .android, false, _, _),
+                    .update(_, let expiredOn, .nonStore, false, _, _),
+                    .update(_, let expiredOn, .iOS, false, true, _):
                     return "proAccessExpireDate"
                         .put(key: "date", value: expiredOn.formatted("MMM dd, yyyy"))
                         .localizedFormatted(Fonts.Body.baseRegular)

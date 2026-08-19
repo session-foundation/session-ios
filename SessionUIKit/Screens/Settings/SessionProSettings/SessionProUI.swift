@@ -171,6 +171,16 @@ public extension SessionProUI {
     enum ClientPlatform: Sendable, Equatable, CaseIterable {
         case iOS
         case android
+
+        /// Pro that did not come from a store at all - the Foundation's out-of-band grant (`stf`), and any
+        /// provider slug this build does not recognise.
+        ///
+        /// **Note:** Named for the property the UI actually branches on rather than for a provider, because
+        /// every screen asking this is asking "is there a store to send them to". There is no device, store
+        /// or store account behind it, so `device`/`store`/`platform`/`platformAccount` are deliberately
+        /// empty rather than borrowed from the running device - attributing an out-of-band grant to Apple
+        /// sends people to a company with no record of the purchase.
+        case nonStore
         
         public var device: String { SNUIKit.proClientPlatformStringProvider(for: self).device }
         public var store: String { SNUIKit.proClientPlatformStringProvider(for: self).store }
