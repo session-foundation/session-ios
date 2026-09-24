@@ -349,12 +349,13 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
             /// The swarm keys have to be hex - the validator feeds them to `Data(hex:)` to check each node's signature
             let readableNode: String = String(repeating: "a", count: 64)
             let unreadableNode: String = String(repeating: "b", count: 64)
+            let failedNode: String = String(repeating: "c", count: 64)
 
-            /// One node we can validate and one we cannot, in a single response
+            /// One node we can validate and two we cannot, one down each route, in a single response
             ///
-            /// "Unreadable" here means unvalidatable, which is deliberately *not* the `failed` flag - that case is the
-            /// failed-node test. A sub-response missing its signature is the distinct route: it arrived, it claims nothing
-            /// went wrong, and we still cannot treat anything in it as an answer
+            /// The unreadable node is missing its signature: it arrived, it claims nothing went wrong, and we still cannot
+            /// treat anything in it as an answer. The failed node is the other route - it says it failed, yet carries every
+            /// field a good answer has, signature included, so the `failed` flag is the only thing that can exclude it
             let mixedResponse: Data = """
             {
                 "swarm": {
@@ -367,6 +368,15 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     "\(unreadableNode)": {
                         "updated": [],
                         "expiry": 1234567890
+                    },
+                    "\(failedNode)": {
+                        "failed": true,
+                        "code": 503,
+                        "reason": "Service unavailable",
+                        "updated": [],
+                        "unchanged": {},
+                        "expiry": 1234567890,
+                        "signature": "VGVzdFNpZ25hdHVyZQ=="
                     }
                 },
                 "hf": [19, 3],
@@ -374,21 +384,20 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
             }
             """.data(using: .utf8)!
 
-            // MARK: -- when one sub-response cannot be validated
-            context("when one sub-response cannot be validated") {
+            // MARK: -- when one sub-response cannot be validated and another failed
+            context("when one sub-response cannot be validated and another failed") {
                 beforeEach {
                     try await mockCrypto
                         .when { $0.verify(.signature(message: .any, publicKey: .any, signature: .any)) }
                         .thenReturn(true)
                 }
 
-                // MARK: ---- honours the readable node without counting the unreadable one
-                it("honours the readable node without counting the unreadable one") {
+                // MARK: ---- honours the readable node without counting the unreadable or failed one
+                it("honours the readable node without counting the unreadable or failed one") {
                     /// The mixed case neither the every-node-failed test nor the refuse-to-detect tests reach: the first is
-                    /// every node failing, the others a response which can't answer at all. Here one node answers and one is
-                    /// noise, and both halves have to hold at once -
-                    /// dropping the readable node's verdict disables recovery, while counting the unreadable node's empty arrays
-                    /// as absence marks every hash we asked about as gone
+                    /// every node failing, the others a response which can't answer at all. Here one node answers and two are
+                    /// noise, and every half has to hold at once - dropping the readable node's verdict disables recovery,
+                    /// while counting either other node's empty arrays as absence marks every hash we asked about as gone
                     let response: Network.StorageServer.UpdateExpiryResponse = try JSONDecoder(using: dependencies)
                         .decode(Network.StorageServer.UpdateExpiryResponse.self, from: mixedResponse)
                     let resultMap: [String: Result] = try response.validResultMap(
@@ -402,10 +411,11 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     /// Retaining the unusable entry matters beyond bookkeeping - `requiredSuccessfulResponses` is `-1`, so
                     /// filtering failures out of the map instead of flagging them would drop the success ratio below 100% and
                     /// throw the *whole* response away, silently disabling detection for any swarm with one bad node
-                    expect(resultMap.count).to(equal(2))
+                    expect(resultMap.count).to(equal(3))
                     expect(resultMap[readableNode]?.didError).to(beFalse())
                     expect(resultMap[readableNode]?.hasUnchangedInfo).to(beTrue())
                     expect(resultMap[unreadableNode]?.didError).to(beTrue())
+                    expect(resultMap[failedNode]?.didError).to(beTrue())
 
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
@@ -413,8 +423,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                         resultMap: resultMap
                     )
 
-                    /// `H2` missing comes from the readable node; `H1` not missing is what proves the unreadable node was
-                    /// excluded rather than read as absence
+                    /// `H2` missing comes from the readable node; `H1` not missing is what proves neither of the others was
+                    /// read as absence
                     expect(result).to(equal(.checked(missingHashes: [h2])))
                     expect(result.missingHashes).toNot(contain(h1))
                 }

@@ -426,6 +426,73 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when a quiet poll finds a config hash expired
+            context("when a quiet poll finds a config hash expired") {
+                // MARK: ---- marks the local state level and re-stores the hash in the same poll
+                it("marks the local state level and re-stores the hash in the same poll") {
+                    /// Nothing marked the swarm level beforehand, so the store is only reachable if this poll's own quiet
+                    /// answer established levelness before recovery read it
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty, expireMissing: ["H2"])
+                    try await fixture.mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+                    try await fixture.mockLibSessionCache
+                        .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .thenReturn(
+                            LibSession.ConfigRecoveryInspection(
+                                data: [
+                                    LibSession.ConfigRecoveryData(
+                                        variant: .userProfile,
+                                        missingHashes: ["H2"],
+                                        allHashes: ["H2"],
+                                        data: [Data([1, 2, 3])],
+                                        seqNo: 1,
+                                        obsoleteHashes: []
+                                    )
+                                ]
+                            )
+                        )
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beTrue())
+                    expect(fixture.storesSent.value).to(equal(1))
+                }
+            }
+
+            // MARK: -- when a real merge takes in fewer messages than it was given
+            context("when a real merge takes in fewer messages than it was given") {
+                // MARK: ---- withdraws levelness at that poll and keeps it withdrawn
+                it("withdraws levelness at that poll and keeps it withdrawn") {
+                    /// The merge is libSession's own: one message it can read and one it can't, so it takes in one of two
+                    /// without throwing. The swarm was level before that poll, and the quiet poll after it must not put it back
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// Premise: level before the lossy poll, so what follows is a withdrawal rather than never being level
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beTrue())
+
+                    let merge: SwarmPollerTestFixture.RealMerge = try await fixture.stubLossyContactsPoll()
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    /// Premise: the real merge ran once, did not throw, and reported the loss
+                    expect(merge.error).to(beNil())
+                    expect(merge.results).to(equal([false]))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                }
+            }
+
             // MARK: -- when one namespace's merge loses a message and a later namespace's merge takes everything in
             context("when one namespace's merge loses a message and a later namespace's merge takes everything in") {
                 // MARK: ---- does not treat the local state as level with the swarm
@@ -998,6 +1065,9 @@ private class SwarmPollerTestFixture: FixtureBase {
     }
 
     /// Answer every request the poll sends with a batch of these retrieve sub-responses, in order
+    ///
+    /// A recovery `sequence` gets the same answer, which it can't read as a landed store - but its stores are counted as they
+    /// go out, so a test can see that recovery reached the swarm
     func stubSend(_ bodies: [Data]) async throws {
         try await mockNetwork
             .when {
@@ -1010,6 +1080,11 @@ private class SwarmPollerTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
+            .then { [storesSent] args in
+                let body: String = ((args[2] as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
+                let stores: Int = (body.components(separatedBy: "\"method\":\"store\"").count - 1)
+                (0..<stores).forEach { _ in storesSent.increment() }
+            }
             .thenReturn(
                 /// The storage server shape (`{"results": […]}`), not the bare array SOGS returns - these tests drive a
                 /// swarm poll, and `decodingResponses` takes a different branch for each, so the bare form would exercise a
@@ -1018,6 +1093,91 @@ private class SwarmPollerTestFixture: FixtureBase {
                     with: bodies.map { body in (endpoint: Network.StorageServer.Endpoint.getMessages, data: body) }
                 )
             )
+    }
+
+    /// What a real merge reported, one entry per call
+    final class RealMerge: @unchecked Sendable {
+        var results: [Bool] = []
+        var error: Error?
+    }
+
+    /// Stub a poll whose contacts retrieve carries one message a real contacts config can merge and one it can't, and route
+    /// the merge through that real config
+    ///
+    /// Both configs are built from the user's own key, so the good message decrypts and merges; the other is not a config
+    /// message at all, which `merge` skips rather than throws on
+    func stubLossyContactsPoll() async throws -> RealMerge {
+        var userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var error: [CChar] = [CChar](repeating: 0, count: 256)
+        var sourceConf: UnsafeMutablePointer<config_object>?
+        var deviceConf: UnsafeMutablePointer<config_object>?
+        _ = contacts_init(&sourceConf, &userEdSecretKey, nil, 0, &error)
+        _ = contacts_init(&deviceConf, &userEdSecretKey, nil, 0, &error)
+
+        guard
+            let sourceConf: UnsafeMutablePointer<config_object> = sourceConf,
+            let deviceConf: UnsafeMutablePointer<config_object> = deviceConf
+        else { throw LibSessionError.unableToCreateConfigObject("contacts") }
+
+        var cSessionId: [CChar] = "05\(TestConstants.serverPublicKey)".cString(using: .utf8)!
+        var contact: contacts_contact = contacts_contact()
+
+        guard contacts_get_or_construct(sourceConf, &contact, &cSessionId) else {
+            throw LibSessionError.getOrConstructFailedUnexpectedly
+        }
+
+        contact.set(\.name, to: "Contact")
+        contacts_set(sourceConf, &contact)
+
+        let source: LibSession.Config = .contacts(sourceConf)
+
+        guard let good: Data = try source.push(variant: .contacts)?.pushData.first?.data.first else {
+            throw LibSessionError.unableToCreateConfigObject("contacts")
+        }
+
+        let realCache: LibSession.Cache = LibSession.Cache(userSessionId: userSessionId, using: dependencies)
+        realCache.setConfig(for: .contacts, sessionId: userSessionId, to: .contacts(deviceConf))
+
+        try await stubPollDependencies()
+        try await stubSend(
+            CurrentUserPoller.namespaces.map { namespace in
+                guard namespace == .configContacts else {
+                    return SwarmPollerTestFixture.retrieveBody(messages: [])
+                }
+
+                return SwarmPollerTestFixture.retrieveBody(
+                    messages: [(hash: "CONFIG-HASH-GOOD", data: good), (hash: "CONFIG-HASH-BAD", data: Data("TestConfig".utf8))]
+                )
+            }
+        )
+
+        /// A real merge persists the dump, which also replicates it to the notification extension
+        try await mockExtensionHelper
+            .when { $0.replicate(dump: .any, replaceExisting: .any) }
+            .thenReturn(())
+
+        let merge: RealMerge = RealMerge()
+        try await mockLibSessionCache
+            .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+            .thenReturn { args in
+                guard
+                    let db: ObservingDatabase = args[0] as? ObservingDatabase,
+                    let swarmPublicKey: String = args[1] as? String,
+                    let messages: [ConfigMessageReceiveJob.Details.MessageInfo] = args[2] as? [ConfigMessageReceiveJob.Details.MessageInfo]
+                else { return true }
+
+                do {
+                    let result: Bool = try realCache.handleConfigMessages(db, swarmPublicKey: swarmPublicKey, messages: messages)
+                    merge.results.append(result)
+                    return result
+                }
+                catch {
+                    merge.error = error
+                    return true
+                }
+            }
+
+        return merge
     }
 
     /// Everything a real `poll()` needs other than the network's answer

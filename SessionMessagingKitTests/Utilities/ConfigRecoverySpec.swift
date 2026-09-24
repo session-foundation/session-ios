@@ -1304,6 +1304,32 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(fixture.storesSent.value).to(equal(3))
             }
 
+            // MARK: -- keeps a multipart config pending until every part lands
+            it("keeps a multipart config pending until every part lands") {
+                /// A config is back only when every part is. One part failing leaves the whole config to be tried again - and
+                /// once all three land, the next poll reporting the same hash sends nothing
+                let contacts: (cache: LibSession.Cache, hashes: [String]) = try fixture.threePartContacts()
+                expect(contacts.hashes.count).to(equal(3))
+
+                try await fixture.stubRecovery(partCount: 3, obsoleteHashes: [], outcome: .codes([200, 500, 200]))
+                fixture.useRealLibSession(contacts.cache)
+                await fixture.markLevel(fixture.userSwarm)
+                let start: Date = fixture.now
+
+                await fixture.recoveryRound(missing: [contacts.hashes[1]], variant: .contacts)
+                expect(fixture.storesSent.value).to(equal(3))
+                await expect { await fixture.isStillRetryable(contacts.hashes[1]) }.to(beTrue())
+
+                try await fixture.stubRecovery(partCount: 3, obsoleteHashes: [], outcome: .landed)
+                fixture.useRealLibSession(contacts.cache)
+
+                await fixture.recoveryRound(missing: [contacts.hashes[1]], variant: .contacts, at: start.addingTimeInterval(61))
+                expect(fixture.storesSent.value).to(equal(6))
+
+                await fixture.recoveryRound(missing: [contacts.hashes[1]], variant: .contacts, at: start.addingTimeInterval(62))
+                expect(fixture.storesSent.value).to(equal(6))
+            }
+
             // MARK: -- re-stores for a member who is not an admin, without sweeping anything
             it("re-stores for a member who is not an admin, without sweeping anything") {
                 /// A member's dump keeps the admin's signature, so its re-store is byte-identical and needs no admin online.
@@ -1384,6 +1410,91 @@ class ConfigRecoverySpec: AsyncSpec {
                         $0.replacingOccurrences(of: "\\/", with: "/").contains(keys.message.base64EncodedString())
                     }
                 ).to(beTrue())
+            }
+        }
+
+        // MARK: - repairing keys from real retained bytes
+        ///
+        /// The round's inspection reads the keys messages the config really retained, so what goes back on the swarm is what
+        /// libSession kept
+        describe("repairing keys from real retained bytes") {
+            beforeEach {
+                try await fixture.foreground()
+                try await fixture.insertGroup(expired: false)
+                await fixture.markLevel(fixture.groupSwarm)
+            }
+
+            // MARK: -- re-stores the keys message it retained and leaves the expired flag down
+            it("re-stores the keys message it retained and leaves the expired flag down") {
+                /// Every keys hash is gone, but this device kept the bytes when it loaded them, so the group is being repaired
+                /// rather than lost: nothing flags it, and the message goes back unchanged
+                let keys: ConfigRecoveryTestFixture.KeysWithoutBytes = try fixture.keysWithoutBytes(retainingBytes: true)
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+                fixture.useRealLibSession(keys.cache)
+
+                /// Premise: the bytes are really retained, and the poll's verdict withholds the flag for them
+                let held: Set<String> = keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)
+                expect(held).to(equal(["HASH-KEYS"]))
+                let report: ConfigRecovery.DetectionReport = fixture.groupKeysReport(
+                    keys: ["HASH-KEYS"],
+                    missing: ["HASH-KEYS"],
+                    withBytes: held
+                )
+                expect(report.keysVerdict).to(equal(.noVerdict))
+
+                await ConfigRecovery.recoverIfNeeded(report, swarmPublicKey: fixture.groupSwarm, using: fixture.dependencies)
+
+                expect(fixture.storesSent.value).to(equal(1))
+                expect(fixture.sentBodiesUnescaped.contains { $0.contains(keys.message.base64EncodedString()) }).to(beTrue())
+                await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
+            }
+
+            // MARK: -- re-stores every keys message a backfill retained, supplemental included
+            it("re-stores every keys message a backfill retained, supplemental included") {
+                /// A generation is its rekey plus every supplemental issued against it, and retention is keyed by hash with no
+                /// generation in it - so the repair sends every retained message, not a computed subset. Here the retention
+                /// itself comes from a real merge: the config starts with both hashes and no bytes, and a backfill reads them
+                let keys: ConfigRecoveryTestFixture.KeysWithoutBytes = try fixture.keysWithoutBytes(withSupplemental: true)
+                guard let supplemental: Data = keys.supplemental else { return fail("No supplemental was generated") }
+                fixture.useRealLibSession(keys.cache)
+                try await fixture.stubDumpReplication()
+
+                /// Premise: both hashes are active and nothing is held for either
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys])
+                    .to(equal(["HASH-KEYS", "HASH-SUPPLEMENT"]))
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(beEmpty())
+
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill { _ in
+                    [
+                        fixture.realKeysMessage(keys.message),
+                        ConfigMessageReceiveJob.Details.MessageInfo(
+                            namespace: .configGroupKeys,
+                            serverHash: "HASH-SUPPLEMENT",
+                            serverTimestampMs: 1234567891,
+                            data: supplemental
+                        )
+                    ]
+                }
+                expect(outcome).to(equal(.captured))
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(equal(["HASH-KEYS", "HASH-SUPPLEMENT"]))
+
+                try await fixture.stubRecovery(partCount: 2, obsoleteHashes: [], outcome: .landed)
+                fixture.useRealLibSession(keys.cache)
+
+                /// Only the rekey is reported gone; the supplemental goes back with it regardless
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(
+                        keys: ["HASH-KEYS", "HASH-SUPPLEMENT"],
+                        missing: ["HASH-KEYS"],
+                        withBytes: keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)
+                    ),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(2))
+                expect(fixture.sentBodiesUnescaped.contains { $0.contains(keys.message.base64EncodedString()) }).to(beTrue())
+                expect(fixture.sentBodiesUnescaped.contains { $0.contains(supplemental.base64EncodedString()) }).to(beTrue())
             }
         }
 
@@ -1973,7 +2084,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     ///
     /// The three cases are genuinely different branches of the check in `recoverIfNeeded`, not degrees of the same one, and a
     /// `Bool` would collapse the two failures into each other
-    enum StoreOutcome {
+    enum StoreOutcome: Equatable {
         /// A batch whose body carries no sub-responses at all, so no store can be confirmed
         case noSubResponses
 
@@ -1985,6 +2096,9 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         /// The body is still decodable on purpose: it leaves the status code as the *only* thing that can reject the store, so an
         /// implementation which keys off "didn't throw" or "the body parsed" accepts it
         case subRequestFailed
+
+        /// One sub-response per store with these status codes, in order - so one part of a multipart config can fail alone
+        case codes([Int])
     }
 
     /// Make the recovery path produce `partCount` store sub-requests, and stub the network so each batch is observable
@@ -2008,6 +2122,13 @@ private class ConfigRecoveryTestFixture: FixtureBase {
                     let code: Int = (outcome == .landed ? 200 : 500)
                     let subResponse: String = "{\"code\":\(code),\"body\":\(storeBody)}"
                     let subResponses: String = Array(repeating: subResponse, count: partCount).joined(separator: ",")
+
+                    return Data("{\"results\":[\(subResponses)]}".utf8)
+
+                case .codes(let codes):
+                    let subResponses: String = codes
+                        .map { "{\"code\":\($0),\"body\":\(storeBody)}" }
+                        .joined(separator: ",")
 
                     return Data("{\"results\":[\(subResponses)]}".utf8)
             }
@@ -2162,6 +2283,9 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     /// The body of every request sent, in order
     let sentBodies: Recorder = Recorder()
 
+    /// The same bodies with JSON's `\/` turned back into `/`, since base64 uses `/` and the encoder escapes it
+    var sentBodiesUnescaped: [String] { sentBodies.value.map { $0.replacingOccurrences(of: "\\/", with: "/") } }
+
     final class Recorder: @unchecked Sendable {
         private let lock: NSLock = NSLock()
         private var items: [String] = []
@@ -2184,9 +2308,16 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     struct KeysWithoutBytes {
         let cache: LibSession.Cache
         let message: Data
+
+        /// A supplemental for another member, loaded alongside the rekey, when one was asked for
+        let supplemental: Data?
     }
 
-    func keysWithoutBytes() throws -> KeysWithoutBytes {
+    /// A real keys config holding `HASH-KEYS` - and `HASH-SUPPLEMENT` when `withSupplemental` - as active hashes
+    ///
+    /// With `retainingBytes` false the config holds no bytes for them: it is reloaded from its own dump with the retained
+    /// bytes taken out. With it true the config keeps the bytes it retained when it loaded them
+    func keysWithoutBytes(withSupplemental: Bool = false, retainingBytes: Bool = false) throws -> KeysWithoutBytes {
         let userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
         let groupSecret: Data = Data(hex: ConfigRecoveryTestFixture.groupSecretKey)
 
@@ -2205,6 +2336,12 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         member.set(\.session_id, to: userSwarm)
         member.set(\.admin, to: true)
         groups_members_set(sourceMembers, &member)
+
+        /// A second member for the supplemental to be addressed to - any valid X25519 key that isn't ours
+        let otherMemberId: String = "05\(TestConstants.serverPublicKey)"
+        var otherMember: config_group_member = config_group_member()
+        otherMember.set(\.session_id, to: otherMemberId)
+        groups_members_set(sourceMembers, &otherMember)
 
         var pushPtr: UnsafePointer<UInt8>? = nil
         var pushLen: Int = 0
@@ -2228,6 +2365,44 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         )
         try LibSessionError.throwIfNeeded(sourceKeys)
 
+        let supplemental: Data? = try {
+            guard withSupplemental else { return nil }
+
+            let data: Data = try [otherMemberId].withUnsafeCStrArray { cMemberIds in
+                var supplementPtr: UnsafeMutablePointer<UInt8>? = nil
+                var supplementLen: Int = 0
+
+                guard
+                    groups_keys_key_supplement(
+                        sourceKeys,
+                        cMemberIds.baseAddress,
+                        cMemberIds.count,
+                        &supplementPtr,
+                        &supplementLen
+                    ),
+                    let supplementPtr: UnsafeMutablePointer<UInt8> = supplementPtr
+                else { throw LibSessionError.failedToKeySupplementGroup }
+
+                defer { free(UnsafeMutableRawPointer(mutating: supplementPtr)) }
+
+                return Data(bytes: supplementPtr, count: supplementLen)
+            }
+            var supplementBytes: [UInt8] = Array(data)
+            var cSupplementHash: [CChar] = "HASH-SUPPLEMENT".cString(using: .utf8)!
+            _ = groups_keys_load_message(
+                sourceKeys,
+                &cSupplementHash,
+                &supplementBytes,
+                supplementBytes.count,
+                1234567891,
+                sourceInfo,
+                sourceMembers
+            )
+            try LibSessionError.throwIfNeeded(sourceKeys)
+
+            return data
+        }()
+
         var dumpPtr: UnsafeMutablePointer<UInt8>? = nil
         var dumpLen: Int = 0
         groups_keys_dump(sourceKeys, &dumpPtr, &dumpLen)
@@ -2238,7 +2413,9 @@ private class ConfigRecoveryTestFixture: FixtureBase {
 
         let dump: [UInt8] = Array(UnsafeBufferPointer(start: dumpPtr, count: dumpLen))
         free(dumpPtr)
-        var oldDump: [UInt8] = try ConfigRecoveryTestFixture.removingRetainedBytes(fromKeysDump: dump)
+        var oldDump: [UInt8] = try (
+            retainingBytes ? dump : ConfigRecoveryTestFixture.removingRetainedBytes(fromKeysDump: dump)
+        )
 
         /// The same keys reloaded from the old-format dump, with fresh info and members configs for it to key
         var secretKey: [UInt8] = userEdSecretKey
@@ -2297,7 +2474,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             to: .userGroups(groupsConf)
         )
 
-        return KeysWithoutBytes(cache: cache, message: message)
+        return KeysWithoutBytes(cache: cache, message: message, supplemental: supplemental)
     }
 
     /// A Keys dump with its retained message bytes - the `C` entry of the top-level dict - taken out
