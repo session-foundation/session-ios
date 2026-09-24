@@ -403,9 +403,8 @@ class SwarmPollerSpec: AsyncSpec {
                     _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
 
-                    /// Premise: it asked every node, and confirmed the membership, before concluding nobody has it
+                    /// Premise: it asked every node before concluding nobody has it
                     expect(fixture.backfillReads.value).to(equal(3))
-                    expect(fixture.swarmMembershipReads.value).to(equal(1))
                     await fixture.mockLibSessionCache
                         .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
                         .wasCalled(exactly: 1, timeout: .milliseconds(500))
@@ -470,28 +469,26 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
-            // MARK: -- when the cached swarm has since dropped the node that did not answer
-            context("when the cached swarm has since dropped the node that did not answer") {
-                // MARK: ---- V25j does not rekey
-                it("V25j does not rekey") {
-                    /// The first attempt has a node time out, and the cached swarm then sheds it. An hour later every node left
-                    /// on the cached list answers empty - but the swarm still has the node nobody heard from, and the swarm the
-                    /// network reports now says so
-                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .timesOut])
+            // MARK: -- when a node that did not answer has strikes against it on the next attempt
+            context("when a node that did not answer has strikes against it on the next attempt") {
+                // MARK: ---- V25j asks it again and does not rekey without its answer
+                it("V25j asks it again and does not rekey without its answer") {
+                    /// The first attempt has a node time out, which earns it strikes, and the network's strike-filtered
+                    /// swarm then leaves it out. An hour later the other nodes answer empty again - and if the list the
+                    /// backfill asks from were strike-filtered, that would read as every node answering. The backfill asks
+                    /// the whole swarm, so the node that has not answered is asked again, and without its answer there is no
+                    /// failure to rekey on
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .timesOut], struckOff: [2])
                     _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
 
                     fixture.dependencies.dateNow = fixture.dependencies.dateNow.addingTimeInterval(3601)
-                    try await fixture.stubGroupPollWithKeysExpired(
-                        answers: [.empty, .empty],
-                        members: Set((0..<3).map { SwarmPollerTestFixture.groupNode($0).ed25519PubkeyHex })
-                    )
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .timesOut], struckOff: [2])
                     _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
 
-                    /// Premise: the second attempt ran, asked the two nodes it knew about, and checked the membership
-                    expect(fixture.backfillReads.value).to(equal(2))
-                    expect(fixture.swarmMembershipReads.value).to(equal(1))
+                    /// The second attempt ran and asked all three, the struck-off node included
+                    expect(fixture.backfillReads.value).to(equal(3))
                     await fixture.mockLibSessionCache
                         .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
                         .wasNotCalled(timeout: .milliseconds(100))
@@ -514,7 +511,7 @@ class SwarmPollerSpec: AsyncSpec {
                         .toNot(throwError())
 
                     /// Premise: that attempt did fail, having asked everyone
-                    expect(fixture.swarmMembershipReads.value).to(equal(1))
+                    expect(fixture.backfillReads.value).to(equal(3))
 
                     try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
                     _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
@@ -829,10 +826,8 @@ private class SwarmPollerTestFixture: FixtureBase {
         )
     }
 
-    /// Counts of the requests the backfill sent in the most recent stubbed poll - its per-node keys reads, and its reads
-    /// of the swarm's membership
+    /// The backfill's per-node keys reads in the most recent stubbed poll
     let backfillReads: Counter = Counter()
-    let swarmMembershipReads: Counter = Counter()
 
     /// Incremented synchronously from inside the network stub, so a count read after the poll returns is final
     final class Counter: @unchecked Sendable {
@@ -852,24 +847,29 @@ private class SwarmPollerTestFixture: FixtureBase {
     /// otherwise the poll is level as of itself.
     ///
     /// The swarm is one node per entry in `answers`, and each answers the backfill's from-scratch keys read as given. The
-    /// swarm's members as `get_swarm` reports them are `members`, by default exactly those nodes. `bytesHeld` answers each
-    /// read of the retained keys bytes in turn (1-based)
+    /// network's strike-filtered swarm leaves out the nodes at the indices in `struckOff`, as it does once a node collects
+    /// strikes; the unfiltered one always has them all. `bytesHeld` answers each read of the retained keys bytes in turn
+    /// (1-based)
     func stubGroupPollWithKeysExpired(
         answers: [KeysReadAnswer],
-        members: Set<String>? = nil,
+        struckOff: Set<Int> = [],
         failedNamespace: Network.StorageServer.Namespace? = nil,
         bytesHeld: @escaping (Int) -> Set<String> = { _ in [] }
     ) async throws {
         try await stubPollDependencies()
         backfillReads.reset()
-        swarmMembershipReads.reset()
 
         let nodes: [LibSession.Snode] = answers.indices.map { SwarmPollerTestFixture.groupNode($0) }
-        let members: Set<String> = (members ?? Set(nodes.map { $0.ed25519PubkeyHex }))
 
+        /// One stub that reads the flag it was given - a stub per value of a `Bool` argument cannot be told apart from the
+        /// mock's `Bool` wildcard, so whichever registered last would answer both
+        let unfiltered: Set<LibSession.Snode> = Set(nodes)
+        let strikeFiltered: Set<LibSession.Snode> = Set(
+            nodes.enumerated().filter { !struckOff.contains($0.offset) }.map { $0.element }
+        )
         try await mockNetwork
             .when { try await $0.getSwarm(for: .any, ignoreStrikeCount: .any) }
-            .thenReturn(Set(nodes))
+            .thenReturn { args in ((args[1] as? Bool) == true ? unfiltered : strikeFiltered) }
         try await mockLibSessionCache
             .when { $0.activeHashesByVariant(for: .any) }
             .thenReturn([.groupKeys: ["K1"], .groupInfo: ["I1"]])
@@ -937,13 +937,6 @@ private class SwarmPollerTestFixture: FixtureBase {
                     data: "{\"messages\":[\(items)],\"more\":false,\"hf\":[2,11],\"t\":0}".data(using: .utf8)!
                 )
             }
-        let membersResponse: (ResponseInfoType, Data?) = MockNetwork.response(
-            data: [
-                "{\"snodes\":[",
-                members.sorted().map { "{\"pubkey_ed25519\":\"\($0)\"}" }.joined(separator: ","),
-                "],\"swarm\":\"1\",\"hf\":[2,11],\"t\":0}"
-            ].joined().data(using: .utf8)!
-        )
 
         try await mockNetwork
             .when {
@@ -956,15 +949,11 @@ private class SwarmPollerTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
-            .thenReturn { [backfillReads, swarmMembershipReads] args in
+            .thenReturn { [backfillReads] args in
                 switch (args[0] as? Network.StorageServer.Endpoint, args[1] as? Network.Destination) {
                     case (.getMessages, .snode(let node, _)):
                         backfillReads.increment()
                         return (keysReadResponses[node.ed25519PubkeyHex] ?? pollResponse)
-
-                    case (.getSwarm, _):
-                        swarmMembershipReads.increment()
-                        return membersResponse
 
                     default: return pollResponse
                 }

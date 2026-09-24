@@ -110,8 +110,8 @@ extension SwarmPollerType {
             /// cycle to break and a weak capture would only introduce a silent "returned nothing" path
             return await ConfigRecovery.backfillKeysIfNeeded(
                 swarmPublicKey: destination.target,
-                /// The whole swarm, strikes included. A node with strikes is still a member that may hold the message, and
-                /// leaving it out would turn "we did not ask" into "it was not there"
+                /// The whole swarm, strikes included. A node that timed out on the last attempt has strikes for it, and
+                /// leaving it out would turn "we did not hear from it" into "it was not there"
                 swarm: {
                     Array(try await self.dependencies[singleton: .network].getSwarm(
                         for: self.destination.target,
@@ -119,7 +119,6 @@ extension SwarmPollerType {
                     ))
                 },
                 fetchKeysMessages: { snode in try await self.fetchKeysMessagesFromScratch(from: snode) },
-                fetchSwarmMembers: { try await self.fetchSwarmMembers() },
                 using: dependencies
             )
         }()
@@ -187,18 +186,6 @@ extension SwarmPollerType {
                 data: message.data
             )
         }
-    }
-
-    /// The swarm's members as a node reports them now
-    ///
-    /// Asked of a node from the swarm itself. Its answer omits members it has no contact details for, so a short list is
-    /// possible and reads as "not everyone was asked" rather than the reverse
-    private func fetchSwarmMembers() async throws -> Set<String> {
-        let snode: LibSession.Snode = try await swarmDrainer.selectNextNode()
-
-        return try await Network.StorageServer
-            .preparedGetSwarm(swarmPublicKey: destination.target, snode: snode, using: dependencies)
-            .send(using: dependencies)
     }
 
     private func performPoll(

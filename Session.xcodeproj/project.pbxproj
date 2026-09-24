@@ -1140,7 +1140,6 @@
 		FDE71B3C2E7A1F6F0023F5F9 /* RevokeSubaccountRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE71B292E7A1F6F0023F5F9 /* RevokeSubaccountRequest.swift */; };
 		FDE71B3D2E7A1F6F0023F5F9 /* SendMessageResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE71B2C2E7A1F6F0023F5F9 /* SendMessageResponse.swift */; };
 		FDE71B3E2E7A1F6F0023F5F9 /* GetNetworkTimestampResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE71B232E7A1F6F0023F5F9 /* GetNetworkTimestampResponse.swift */; };
-		FDCF01000000000000000032 /* GetSwarmResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDCF01000000000000000031 /* GetSwarmResponse.swift */; };
 		FDE71B3F2E7A1F6F0023F5F9 /* OxenDaemonRPCRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE71B282E7A1F6F0023F5F9 /* OxenDaemonRPCRequest.swift */; };
 		FDE71B402E7A1F6F0023F5F9 /* BaseSwarmItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE71B322E7A1F6F0023F5F9 /* BaseSwarmItem.swift */; };
 		FDE71B412E7A1F6F0023F5F9 /* GetMessagesRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE71B212E7A1F6F0023F5F9 /* GetMessagesRequest.swift */; };
@@ -2808,7 +2807,6 @@
 		FDE71B212E7A1F6F0023F5F9 /* GetMessagesRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetMessagesRequest.swift; sourceTree = "<group>"; };
 		FDE71B222E7A1F6F0023F5F9 /* GetMessagesResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetMessagesResponse.swift; sourceTree = "<group>"; };
 		FDE71B232E7A1F6F0023F5F9 /* GetNetworkTimestampResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetNetworkTimestampResponse.swift; sourceTree = "<group>"; };
-		FDCF01000000000000000031 /* GetSwarmResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetSwarmResponse.swift; sourceTree = "<group>"; };
 		FDE71B262E7A1F6F0023F5F9 /* ONSResolveRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ONSResolveRequest.swift; sourceTree = "<group>"; };
 		FDE71B272E7A1F6F0023F5F9 /* ONSResolveResponse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ONSResolveResponse.swift; sourceTree = "<group>"; };
 		FDE71B282E7A1F6F0023F5F9 /* OxenDaemonRPCRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OxenDaemonRPCRequest.swift; sourceTree = "<group>"; };
@@ -5899,7 +5897,6 @@
 				FDE71B212E7A1F6F0023F5F9 /* GetMessagesRequest.swift */,
 				FDE71B222E7A1F6F0023F5F9 /* GetMessagesResponse.swift */,
 				FDE71B232E7A1F6F0023F5F9 /* GetNetworkTimestampResponse.swift */,
-				FDCF01000000000000000031 /* GetSwarmResponse.swift */,
 				FDE71B262E7A1F6F0023F5F9 /* ONSResolveRequest.swift */,
 				FDE71B272E7A1F6F0023F5F9 /* ONSResolveResponse.swift */,
 				FDE71B282E7A1F6F0023F5F9 /* OxenDaemonRPCRequest.swift */,
@@ -7496,7 +7493,6 @@
 				FDE71B3C2E7A1F6F0023F5F9 /* RevokeSubaccountRequest.swift in Sources */,
 				FDE71B3D2E7A1F6F0023F5F9 /* SendMessageResponse.swift in Sources */,
 				FDE71B3E2E7A1F6F0023F5F9 /* GetNetworkTimestampResponse.swift in Sources */,
-				FDCF01000000000000000032 /* GetSwarmResponse.swift in Sources */,
 				FDE71B3F2E7A1F6F0023F5F9 /* OxenDaemonRPCRequest.swift in Sources */,
 				FDE71B402E7A1F6F0023F5F9 /* BaseSwarmItem.swift in Sources */,
 				FDE71B412E7A1F6F0023F5F9 /* GetMessagesRequest.swift in Sources */,

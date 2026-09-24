@@ -844,20 +844,6 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(outcome).to(equal(.inconclusive))
             }
 
-            // MARK: -- V25j is inconclusive when the current swarm has a member nobody asked
-            it("V25j is inconclusive when the current swarm has a member nobody asked") {
-                /// The nodes asked come from a cached list that sheds a node when it collects strikes, so a node that timed
-                /// out last time can be missing from this list. Every node on it answering empty is then not every member
-                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
-
-                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill(
-                    nodes: [fixture.node("a"), fixture.node("b")],
-                    members: [fixture.node("a").ed25519PubkeyHex, fixture.node("b").ed25519PubkeyHex, fixture.node("c").ed25519PubkeyHex]
-                ) { _ in [] }
-
-                expect(outcome).to(equal(.inconclusive))
-            }
-
             // MARK: -- V24b does not fetch at all when the bytes are already held
             it("V24b does not fetch at all when the bytes are already held") {
                 /// The trigger is bytes-absent, not keys-related. A fixture that fires B1 regardless still passes `V24`,
@@ -1759,11 +1745,9 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         )
     }
 
-    /// Run the keys backfill over `nodes`, each answering with what `answer` returns for it, and with the current swarm
-    /// reported as `members` - by default exactly the nodes asked
+    /// Run the keys backfill over `nodes`, each answering with what `answer` returns for it
     @discardableResult func backfill(
         nodes: [LibSession.Snode]? = nil,
-        members: Set<String>? = nil,
         answer: (LibSession.Snode) throws -> [ConfigMessageReceiveJob.Details.MessageInfo]
     ) async -> ConfigRecovery.KeysBackfillOutcome {
         let nodes: [LibSession.Snode] = (nodes ?? [node("a")])
@@ -1772,7 +1756,6 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             swarmPublicKey: groupSwarm,
             swarm: { nodes },
             fetchKeysMessages: { try answer($0) },
-            fetchSwarmMembers: { members ?? Set(nodes.map { $0.ed25519PubkeyHex }) },
             using: dependencies
         )
     }

@@ -279,21 +279,17 @@ public enum ConfigRecovery {
     /// a later poll finds those hashes missing.
     ///
     /// Asks every member of the swarm in turn, stopping once nothing is missing. One node lacking the message says nothing
-    /// about the others, and the outcome decides whether an admin may rekey - so `failed` needs every member's answer, and
-    /// the member list it is judged against is fetched from the network for this attempt. The list the nodes are asked from
-    /// is the network layer's, which is derived from a cached service node list and sheds nodes as they collect strikes, so
-    /// on its own it can be missing exactly the node that did not answer last time
+    /// about the others, and the outcome decides whether an admin may rekey - so `failed` needs an answer from every node
+    /// `swarm` names. That list must not shed a node for failing to answer: a node that timed out last attempt is exactly the
+    /// one whose answer is still missing, so it has to be asked again rather than dropped from the count
     ///
     /// - Parameters:
-    ///   - swarm: the nodes to ask, in order
+    ///   - swarm: the nodes to ask, in order - the whole swarm, including nodes with strikes against them
     ///   - fetchKeysMessages: one node's whole keys namespace, read without a `lastHash`
-    ///   - fetchSwarmMembers: the swarm's members' ed25519 pubkeys as a node reports them now, read only when every node asked
-    ///   answered empty
     @discardableResult public static func backfillKeysIfNeeded(
         swarmPublicKey: String,
         swarm: () async throws -> [LibSession.Snode],
         fetchKeysMessages: (LibSession.Snode) async throws -> [ConfigMessageReceiveJob.Details.MessageInfo],
-        fetchSwarmMembers: () async throws -> Set<String>,
         using dependencies: Dependencies
     ) async -> KeysBackfillOutcome {
         /// The trigger is bytes-absent, not keys-related: a hash we already hold bytes for needs nothing, and firing
@@ -367,20 +363,6 @@ public enum ConfigRecovery {
 
         guard everyNodeAnswered, !answered.isEmpty else {
             Log.info(.cat, "Keys backfill for \(swarmPublicKey) captured nothing, but not every node answered.")
-            return .inconclusive
-        }
-
-        /// Every node on our list answered empty. Only the swarm as the network reports it now can say that was every member
-        do {
-            let members: Set<String> = try await fetchSwarmMembers()
-
-            guard !members.isEmpty, members.isSubset(of: answered) else {
-                Log.info(.cat, "Keys backfill for \(swarmPublicKey) captured nothing, and \(members.subtracting(answered).count) swarm member(s) were not asked.")
-                return .inconclusive
-            }
-        }
-        catch {
-            Log.warn(.cat, "Keys backfill for \(swarmPublicKey) could not confirm the swarm's members due to error: \(error).")
             return .inconclusive
         }
 

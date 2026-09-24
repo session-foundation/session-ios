@@ -230,29 +230,6 @@ public extension Network.StorageServer {
             }
     }
     
-    /// Ask `snode` for the members of `swarmPublicKey`'s swarm, as ed25519 pubkeys in hex
-    ///
-    /// This is the node's own view of the swarm, fetched now - unlike the swarm the network layer hands back, which is
-    /// derived from a cached service node list and filtered by local strike counts
-    static func preparedGetSwarm(
-        swarmPublicKey: String,
-        snode: LibSession.Snode,
-        using dependencies: Dependencies
-    ) throws -> Network.PreparedRequest<Set<String>> {
-        return try Network
-            .PreparedRequest(
-                request: Request<[String: String], Endpoint>(
-                    endpoint: .getSwarm,
-                    snode: snode,
-                    swarmPublicKey: swarmPublicKey,
-                    body: ["pubkey": swarmPublicKey]
-                ),
-                responseType: GetSwarmResponse.self,
-                using: dependencies
-            )
-            .map { _, response in Set(response.snodes.map { $0.ed25519PubkeyHex }) }
-    }
-
     static func getSessionID(
         for onsName: String,
         using dependencies: Dependencies
