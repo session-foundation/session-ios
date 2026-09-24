@@ -307,9 +307,8 @@ class ConfigRecoverySpec: AsyncSpec {
 
                     expect(withKeysHash.keysVerdict).to(equal(.expired))
 
-                    /// Note: The apply side (`applyKeysVerdictIfNeeded` writing nothing for `noVerdict`) is not asserted
-                    /// here - this fixture has no database, and the flag write goes through `updateAllAndConfig`. Recorded
-                    /// rather than faked; the verdict itself is where this test's discrimination lives
+                    /// The verdict is the whole of the behaviour here: `applyKeysVerdictIfNeeded` returns on `noVerdict`
+                    /// before any write, so there is no flag to read back
                 }
             }
         }
@@ -1588,10 +1587,9 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// The repair landed, so the hash is banked rather than left pending - which is the input to the eager clear
                 await expect { await fixture.isStillRetryable("H2") }.to(beFalse())
 
-                /// The flag write itself is not asserted - `applyKeysVerdictIfNeeded` goes through `updateAllAndConfig` and
-                /// this fixture has no database, the same gap recorded on the no-keys-hashes and failed-repair tests. What
-                /// is pinned is that the branch is reached with the *success* outcome: `keysHashesDecidingExpiry` is
-                /// non-empty and fully stored, which is the only state that selects `notExpired` over `expired`
+                /// The flag in storage is read back by "clears the expired flag when a keys repair lands", the same round
+                /// against a stored group. This one pins the input that selects it: `keysHashesDecidingExpiry` is non-empty
+                /// and fully stored, the only state that selects `notExpired` over `expired`
                 expect(fixture.keysReport(missing: ["H2"]).keysHashesDecidingExpiry).to(equal(["H2"]))
             }
 
@@ -1616,11 +1614,9 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(calls.filter { $0.subRequests > 0 }.count).to(equal(1))
                 await expect { await fixture.isStillRetryable("H2") }.to(beTrue())
 
-                /// The expired-flag half is not asserted here, and that is a fixture limit rather than a design choice.
-                /// `applyKeysVerdictIfNeeded` writes through `updateAllAndConfig`, and this fixture has no database - the
-                /// same gap already recorded on the no-keys-hashes test. What *is* pinned is the decision input:
-                /// `keysHashesDecidingExpiry` is non-empty only when a repair was attempted (the repairable case), and it
-                /// is empty whenever one was not (the no-bytes case), so the branch that applies the flag cannot fire on a
+                /// The flag in storage is read back by "raises the expired flag when a keys repair fails". This one pins the
+                /// input that decides it: `keysHashesDecidingExpiry` is non-empty only when a repair was attempted (the
+                /// repairable case) and empty whenever one was not (the no-bytes case), so the flag cannot be raised for a
                 /// group that was never being repaired
                 expect(
                     ConfigRecovery.DetectionReport(
