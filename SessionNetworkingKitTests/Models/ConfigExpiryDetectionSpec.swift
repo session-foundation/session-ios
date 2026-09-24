@@ -182,10 +182,11 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
                 // MARK: ---- refuses to detect when the response omitted unchanged despite extend
                 it("refuses to detect when the response omitted unchanged despite extend") {
-                    /// The same verdict as the test above, reached by the other route. That one arrives via the request flag -
-                    /// we know we never asked for `unchanged`, so we know the answer can't contain it. This one arrives via the
-                    /// response key - we did ask, and the node didn't supply it anyway. A parser branching only on the flag passes
-                    /// that test and fails this; one branching only on the key does the reverse, so neither covers the other.
+                    /// The same verdict as the test above, reached by the other route. That one arrives via the request
+                    /// flag - we know we never asked for `unchanged`, so we know the answer can't contain it. This one
+                    /// arrives via the response key - we did ask, and the node didn't supply it anyway. A parser branching
+                    /// only on the flag passes that test and fails this; one branching only on the key does the reverse, so
+                    /// neither covers the other.
                     ///
                     /// The route matters because the second case is the one that happens in production without anyone changing
                     /// the request: the server silently forces extend-only semantics on a group *member* (whose subaccount lacks
@@ -235,10 +236,10 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
                 // MARK: ---- treats an empty unchanged as a valid answer
                 it("treats an empty unchanged as a valid answer") {
-                    /// The distinction the extend-not-set test relies on, from the other side: with `extend` set the server always assigns
-                    /// the key, serialising as `{}` when nothing was unchanged. So `unchanged: {}` is a snode positively
-                    /// saying "I hold none of the rest", and conflating it with an absent key would silently disable
-                    /// recovery in exactly the total-loss case this feature exists for
+                    /// The distinction the extend-not-set test relies on, from the other side: with `extend` set the server
+                    /// always assigns the key, serialising as `{}` when nothing was unchanged. So `unchanged: {}` is a
+                    /// snode positively saying "I hold none of the rest", and conflating it with an absent key would
+                    /// silently disable recovery in exactly the total-loss case this feature exists for
                     let present: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -257,9 +258,9 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
             // MARK: -- when the unchanged key is absent
             context("when the unchanged key is absent") {
-                /// Note: The single-node case is the absent-unchanged test above; what is covered here is the *mixed* case, which is a
-                /// different claim. Naming them apart matters - stated as two prose descriptions they read as duplicates, and
-                /// one of a genuine pair gets deleted
+                /// Note: The single-node case is the absent-unchanged test above; what is covered here is the *mixed* case,
+                /// which is a different claim. Naming them apart matters - stated as two prose descriptions they read as
+                /// duplicates, and one of a genuine pair gets deleted
                 ///
                 // MARK: ---- still detects from the nodes which did report it
                 it("still detects from the nodes which did report it") {
@@ -340,10 +341,10 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
         // MARK: - a mixed UpdateExpiryResponse
         ///
-        /// This layer, not `detect`, is where iOS decides what counts as an answer. `detect` receives a `resultMap` in which
-        /// every unusable sub-response has already collapsed into `didError`, so a mixed-readability test written against
-        /// `detect` is the failed-node test under another name. The distinction lives in `validResultMap`, so the case is asserted from the
-        /// wire response down
+        /// This layer, not `detect`, is where iOS decides what counts as an answer. `detect` receives a `resultMap` in
+        /// which every unusable sub-response has already collapsed into `didError`, so a mixed-readability test written
+        /// against `detect` is the failed-node test under another name. The distinction lives in `validResultMap`, so the
+        /// case is asserted from the wire response down
         describe("a mixed UpdateExpiryResponse") {
             /// The swarm keys have to be hex - the validator feeds them to `Data(hex:)` to check each node's signature
             let readableNode: String = String(repeating: "a", count: 64)
@@ -351,9 +352,9 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
             /// One node we can validate and one we cannot, in a single response
             ///
-            /// "Unreadable" here means unvalidatable, which is deliberately *not* the `failed` flag - that case is the failed-node test. A
-            /// sub-response missing its signature is the distinct route: it arrived, it claims nothing went wrong, and we still
-            /// cannot treat anything in it as an answer
+            /// "Unreadable" here means unvalidatable, which is deliberately *not* the `failed` flag - that case is the
+            /// failed-node test. A sub-response missing its signature is the distinct route: it arrived, it claims nothing
+            /// went wrong, and we still cannot treat anything in it as an answer
             let mixedResponse: Data = """
             {
                 "swarm": {
@@ -383,8 +384,9 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
                 // MARK: ---- honours the readable node without counting the unreadable one
                 it("honours the readable node without counting the unreadable one") {
-                    /// The mixed case neither the every-node-failed test nor the refuse-to-detect tests reach: the first is every node failing, the others a response which
-                    /// can't answer at all. Here one node answers and one is noise, and both halves have to hold at once -
+                    /// The mixed case neither the every-node-failed test nor the refuse-to-detect tests reach: the first is
+                    /// every node failing, the others a response which can't answer at all. Here one node answers and one is
+                    /// noise, and both halves have to hold at once -
                     /// dropping the readable node's verdict disables recovery, while counting the unreadable node's empty arrays
                     /// as absence marks every hash we asked about as gone
                     let response: Network.StorageServer.UpdateExpiryResponse = try JSONDecoder(using: dependencies)
