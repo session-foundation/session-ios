@@ -230,8 +230,11 @@ class SwarmPollerSpec: AsyncSpec {
                     /// `applyKeysVerdictIfNeeded` are `async` without `throws`, so the call sites below compile without
                     /// `try` and the compiler guarantees nothing propagates. `configRecoveryData` is likewise non-throwing in
                     /// the protocol, so not even a mock can throw from the inspection. This asserts the observable half:
-                    /// recovery genuinely running and failing leaves the poll intact
-                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
+                    /// recovery genuinely running and failing leaves the poll intact.
+                    ///
+                    /// Recovery only runs on a detection, and a detection needs held config hashes and an `expire` answer
+                    /// that lacks one of them - so the poll holds `H2` and the node's answer does not know it
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty, expireMissing: ["H2"])
                     try await fixture.mockAppContext
                         .when { $0.reportedApplicationState }
                         .thenReturn(UIApplication.State.active)
@@ -261,6 +264,12 @@ class SwarmPollerSpec: AsyncSpec {
                     /// shape belongs to the retrieve
                     _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
+
+                    /// Premise: recovery ran as far as the inspection, so the poll surviving is not just recovery never
+                    /// starting
+                    await fixture.mockLibSessionCache
+                        .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(500))
 
                     /// And the hash stays retryable rather than being spent on a round that never reached the swarm
                     await expect { await fixture.recoveryStore.hashesEligibleForRecovery(["H2"], now: fixture.dependencies.dateNow) }
@@ -555,8 +564,20 @@ private class SwarmPollerTestFixture: FixtureBase {
     }
 
     /// Stub everything a real `poll()` needs, with the retrieve sub-responses shaped by `namespacesAnswer`
-    func stubPoll(namespacesAnswer: NamespacesAnswer) async throws {
+    ///
+    /// With `expireMissing`, the device holds those hashes as `userProfile` config and the poll's `expire` answer knows none of
+    /// them, which is a conclusive detection that they have expired
+    func stubPoll(namespacesAnswer: NamespacesAnswer, expireMissing: Set<String> = []) async throws {
         try await stubPollDependencies()
+
+        if !expireMissing.isEmpty {
+            try await mockLibSessionCache
+                .when { $0.activeHashesByVariant(for: .any) }
+                .thenReturn([.userProfile: expireMissing])
+            try await mockCrypto
+                .when { $0.verify(.signature(message: .any, publicKey: .any, signature: .any)) }
+                .thenReturn(true)
+        }
 
         let namespaces: [Network.StorageServer.Namespace] = CurrentUserPoller.namespaces
         let emptyRetrieve: Data = [
@@ -597,7 +618,24 @@ private class SwarmPollerTestFixture: FixtureBase {
             }
         }
 
-        try await stubSend(zip(namespaces, bodies).map { _, body in body })
+        try await stubSend(
+            (expireMissing.isEmpty ? [] : [expireBody(unchanged: [])]) +
+            zip(namespaces, bodies).map { _, body in body }
+        )
+    }
+
+    /// An `expire` sub-response from `snode` whose `unchanged` map names exactly these hashes
+    ///
+    /// An `unchanged` map being present is what makes the answer conclusive; any requested hash missing from it (and from
+    /// `updated`) is reported as expired
+    func expireBody(unchanged: Set<String>) -> Data {
+        let unchangedMap: String = unchanged.sorted().map { "\"\($0)\":9999999999999" }.joined(separator: ",")
+
+        return [
+            "{\"code\":200,\"headers\":{},\"body\":{\"swarm\":{\"\(snode.ed25519PubkeyHex)\":{",
+            "\"updated\":[],\"unchanged\":{\(unchangedMap)},\"expiry\":9999999999999,",
+            "\"signature\":\"\(Data("TestSignature".utf8).base64EncodedString())\"}},\"hf\":[2,11],\"t\":0}}"
+        ].joined().data(using: .utf8)!
     }
 
     /// A storage server retrieve sub-response carrying the given messages
@@ -731,11 +769,7 @@ private class SwarmPollerTestFixture: FixtureBase {
             .when { $0.verify(.signature(message: .any, publicKey: .any, signature: .any)) }
             .thenReturn(true)
 
-        let expireBody: Data = [
-            "{\"code\":200,\"headers\":{},\"body\":{\"swarm\":{\"\(snode.ed25519PubkeyHex)\":{",
-            "\"updated\":[],\"unchanged\":{\"I1\":9999999999999},\"expiry\":9999999999999,",
-            "\"signature\":\"\(Data("TestSignature".utf8).base64EncodedString())\"}},\"hf\":[2,11],\"t\":0}}"
-        ].joined().data(using: .utf8)!
+        let expireBody: Data = expireBody(unchanged: ["I1"])
         let emptyRetrieve: Data = SwarmPollerTestFixture.retrieveBody(messages: [])
         let pollResponse: (ResponseInfoType, Data?) = MockNetwork.storageServerBatchResponseData(
             with: [(endpoint: Network.StorageServer.Endpoint.expire, data: expireBody)] +
