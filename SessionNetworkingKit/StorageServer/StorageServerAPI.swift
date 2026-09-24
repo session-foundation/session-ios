@@ -439,17 +439,14 @@ public extension Network.StorageServer {
         let request: Network.PreparedRequest<UpdateExpiryResponse> = try prepareUpdateExpiryRequest(
             serverHashes: serverHashes,
             updatedExpiryMs: updatedExpiryMs,
-            shortenOnly: shortenOnly,
-            extendOnly: extendOnly,
             authMethod: authMethod,
             using: dependencies
         )
         let response: UpdateExpiryResponse = try await request.send(using: dependencies)
-
+        
         return try await processUpdateExpiryResponse(
             response: response,
             serverHashes: serverHashes,
-            extendOnly: extendOnly,
             updateExpiryDates: updateExpiryDates,
             authMethod: authMethod,
             using: dependencies
