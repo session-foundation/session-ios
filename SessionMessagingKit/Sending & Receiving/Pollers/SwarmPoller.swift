@@ -75,8 +75,8 @@ extension SwarmPollerType {
         /// consumes it - and it bought nothing, since detection repeats every poll and a hash that is still missing is simply
         /// reported again
         ///
-        /// A missing keys config means the group is expired, and unlike the other configs there's no re-store to attempt
-        /// first, so apply that straight away
+        /// The verdict already accounts for a re-store: it is `expired` only when every keys hash is missing and this device
+        /// holds no bytes to put back, so there is nothing to wait for and it applies straight away
         await ConfigRecovery.applyKeysVerdictIfNeeded(
             outcome.detection.keysVerdict,
             swarmPublicKey: destination.target,
@@ -195,8 +195,8 @@ extension SwarmPollerType {
             using: dependencies
         ))
         /// Retrieved per config rather than as one flat set, because config expiry detection has to be able to say which
-        /// config a missing hash belongs to - the keys config decides whether a group is expired, and is also the one config
-        /// which must never be re-stored
+        /// config a missing hash belongs to - the keys config decides whether a group is expired, and is re-stored only from
+        /// bytes this device retained rather than from its own push data
         let activeHashesByVariant: [ConfigDump.Variant: Set<String>] = {
             /// If we don't have an account then there won't be any active hashes so don't bother trying to get them
             guard dependencies[cache: .general].userExists else { return [:] }
@@ -301,11 +301,6 @@ extension SwarmPollerType {
         /// level with a swarm we did not fully hear back from. Sharing the value is what stops them drifting apart again
         let allConfigNamespacesAnswered: Bool = requestedConfigNamespaces.isSubset(of: answeredNamespaces)
 
-        /// Whether this poll established levelness, as opposed to some earlier poll having done so
-        ///
-        /// The store's own predicate is session-sticky by design, which is right for deciding whether a re-store may run and
-        /// wrong for authorising a rekey. This is the freshness signal, and it is deliberately local to one poll
-
         if
             allConfigNamespacesAnswered,
             !sortedMessages.contains(where: { $0.namespace.isConfigNamespace && !$0.messages.isEmpty })
@@ -330,7 +325,8 @@ extension SwarmPollerType {
                 ignoreDedupeFiles: false,
                 forceSynchronousProcessing: forceSynchronousProcessing,
                 sortedMessages: sortedMessages,
-                onConfigMergeOutcome: { configMergeWasComplete = $0 },
+                /// Once per config namespace merged here, so one incomplete merge has to survive a later complete one
+                onConfigMergeOutcome: { configMergeWasComplete = ((configMergeWasComplete ?? true) && $0) },
                 using: dependencies
             )
         }
@@ -599,6 +595,10 @@ public enum SwarmPoller {
                                 )
                             }
                         }
+
+                        /// The `lastHash` for these messages was stored outside the savepoint, so it has moved past them and no
+                        /// later poll will offer them again - a merge that threw lost them as surely as one that skipped them
+                        onConfigMergeOutcome?(false)
 
                         invalidMessageCount += 1
                         Log.error(cat, "Failed to handle processed config message in \(swarmPublicKey) due to error: \(error).")

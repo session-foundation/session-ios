@@ -29,8 +29,10 @@ public extension ConfigRecovery {
     /// Rekey the group so its members get usable keys again
     ///
     /// The caller must already have established that a backfill ran and left the bytes absent, and that detection says the
-    /// swarm has lost them - i.e. *nobody has it and it is gone*. This checks only what is its own: that we are an admin, and
-    /// that we have not just done this.
+    /// swarm has lost them - i.e. *nobody has it and it is gone*. Both of those are older than this call: the detection was
+    /// made from the bytes held when the poll began, and the backfill record from whenever a backfill last came up empty. So
+    /// the bytes are checked again here, against the state after this poll's own backfill, alongside what is this function's
+    /// own: that we are an admin, and that we have not just done this.
     ///
     /// Admin-only, and a member must not appear to try. A member cannot produce a keys message at all, so a member reaching
     /// the rekey would generate auth failures rather than a repair.
@@ -61,6 +63,15 @@ public extension ConfigRecovery {
         ) else { return }
 
         guard let sessionId: SessionId = try? SessionId(from: swarmPublicKey), sessionId.prefix == .group else { return }
+
+        /// Read now, not taken from the detection. A backfill earlier in this poll can have captured the bytes the detection
+        /// found missing, and a device holding them repairs the group by re-storing them - rekeying it instead would replace
+        /// keys that were recoverable. Checked before the cooldown is claimed, so a refusal here costs no rekey window
+        let retainsKeysBytes: Bool = dependencies.mutate(cache: .libSession) { cache in
+            !cache.recoverableKeysHashes(for: swarmPublicKey).isEmpty
+        }
+
+        guard !retainsKeysBytes else { return }
 
         guard await dependencies[singleton: .configForceRekey].beginRekey(
             swarmPublicKey: swarmPublicKey,

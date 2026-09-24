@@ -57,12 +57,16 @@ public enum ConfigRecovery {
         /// message verbatim, and pushing it back unchanged needs no signature, so a member can repair a group's keys
         public let recoverableMissingHashes: Set<String>
 
-        /// The `GroupKeys` hashes this report is attempting to repair, if any
+        /// The `GroupKeys` hashes whose repair decides the group's expired flag, if any
         ///
-        /// Held separately because the expired flag depends on the *outcome* for these specific hashes: while a repair is in
-        /// flight the group is not flagged, but a repair that fails leaves the user unable to decrypt, so the flag has to
-        /// be applied then. Every other missing hash has no bearing on it
-        public let attemptedKeysHashes: Set<String>
+        /// Held separately because the flag depends on the *outcome* for these specific hashes: while a repair is in flight
+        /// the group is not flagged, but a repair that fails leaves the user unable to decrypt, so the flag has to be applied
+        /// then.
+        ///
+        /// Empty whenever a keys hash survives on the swarm, even though the missing ones are still re-stored. A single
+        /// surviving keys hash means the group is not expired, so no outcome of the repair can make it so - judging the flag on
+        /// the repair there would raise the banner on a group whose members can all still decrypt
+        public let keysHashesDecidingExpiry: Set<String>
 
         /// A detection that says nothing - the response couldn't answer, or nothing answered at all
         ///
@@ -76,11 +80,11 @@ public enum ConfigRecovery {
         public init(
             keysVerdict: KeysVerdict,
             recoverableMissingHashes: Set<String>,
-            attemptedKeysHashes: Set<String> = []
+            keysHashesDecidingExpiry: Set<String> = []
         ) {
             self.keysVerdict = keysVerdict
             self.recoverableMissingHashes = recoverableMissingHashes
-            self.attemptedKeysHashes = attemptedKeysHashes
+            self.keysHashesDecidingExpiry = keysHashesDecidingExpiry
         }
 
         public init(
@@ -122,8 +126,8 @@ public enum ConfigRecovery {
             /// Only the hashes we hold bytes for - those are the ones a repair can actually put back, so they are the ones
             /// its success is judged against. Including a hash we cannot restore would make every partial repair read as a
             /// failure and re-flag a group we may well have fixed
-            self.attemptedKeysHashes = (
-                keysAreRecoverable ?
+            self.keysHashesDecidingExpiry = (
+                keysAreRecoverable && keysHashes.isSubset(of: missingHashes) ?
                     missingKeysHashes.intersection(recoverableKeysHashes) :
                     []
             )
@@ -249,8 +253,8 @@ public enum ConfigRecovery {
     ///
     /// Retention captures a keys message's bytes when it is loaded, so a group that loaded its keys before retention
     /// existed holds the key and the hash and nothing else. Re-loading the same message fixes that: `insert_key` takes its
-    /// early return - already have this key - which is a no-op for key state, but still `try_emplace`s the bytes and flags a
-    /// dump. The merge that does nothing is exactly the merge that backfills.
+    /// early return - already have this key - which is a no-op for key state, but still records the missing bytes and flags
+    /// a dump. The merge that does nothing is exactly the merge that backfills.
     ///
     /// Run proactively, NOT from the detection path. Detection fires when the swarm has *lost* a hash; this fires when
     /// *we* lack bytes for a hash the swarm still has. By the time detection fires the message is gone and the window has
@@ -310,7 +314,12 @@ public enum ConfigRecovery {
             }
 
             switch stillMissing.isEmpty {
-                case true: Log.info(.cat, "Keys backfill captured bytes for \(missingBytes.count) hash(es) on \(swarmPublicKey).")
+                case true:
+                    /// The record says the bytes are absent, and they no longer are. Left standing it would still read as
+                    /// "nobody can repair this" to the force rekey
+                    await dependencies[singleton: .configRecovery].clearKeysBackfillFailed(swarmPublicKey: swarmPublicKey)
+                    Log.info(.cat, "Keys backfill captured bytes for \(missingBytes.count) hash(es) on \(swarmPublicKey).")
+
                 case false:
                     /// A fetch that returned messages and still left bytes missing is also an attempt that failed.
                     /// Recording only the empty case would leave this group looking un-attempted forever, which is the one
@@ -364,6 +373,13 @@ public enum ConfigRecovery {
         /// Hashes whose store failed and may therefore be attempted again later, subject to the backoff
         var retryableHashes: Set<String> = []
 
+        /// Hashes whose config could not be inspected, so no store was attempted for them
+        ///
+        /// Kept apart from `retryableHashes` because the two differ in cost as well as eligibility. Both stay eligible, but only
+        /// a failed store is an attempt - counting an inspection that threw would defer the swarm's next round over something
+        /// the network never saw
+        var uninspectedHashes: Set<String> = []
+
         /// Hashes actually written this round - any success resets the swarm's backoff growth
         var storedHashes: Set<String> = []
 
@@ -376,6 +392,7 @@ public enum ConfigRecovery {
                 claimedHashes: candidateHashes,
                 storedHashes: storedHashes,
                 retryableHashes: retryableHashes,
+                uninspectedHashes: uninspectedHashes,
                 now: dependencies.dateNow,
                 barInterval: ConfigRecovery.barInterval,
                 baseBackoff: ConfigRecovery.baseFailureBackoff,
@@ -384,8 +401,8 @@ public enum ConfigRecovery {
         }
 
         /// Apply the remaining guards, all of which need `libSession`: the config must be clean, the hash must still be one
-        /// the device believes is current, the group must not be kicked or destroyed, and a keys config can't be re-emitted
-        /// at all
+        /// the device believes is current, the group must not be kicked or destroyed, and a keys config is re-stored only from
+        /// bytes this device retained
         let inspection: LibSession.ConfigRecoveryInspection = dependencies.mutate(cache: .libSession) { cache in
             cache.configRecoveryData(swarmPublicKey: swarmPublicKey, missingHashes: candidateHashes)
         }
@@ -393,7 +410,7 @@ public enum ConfigRecovery {
 
         /// A config we couldn't inspect has no verdict, so its hashes stay eligible - only a guard actually reaching a
         /// decision settles a hash
-        retryableHashes = inspection.inspectionFailedHashes
+        uninspectedHashes = inspection.inspectionFailedHashes
 
         /// Anything else ruled out by a guard is barred rather than retried
         guard !recoveryData.isEmpty else {
@@ -590,17 +607,31 @@ public enum ConfigRecovery {
         /// - succeeded → clear it eagerly, and this is the part that cannot be left to the reactive path. That path
         ///   clears the flag when a keys message is successfully *handled*, but this device already holds the hash it just
         ///   put back and will never re-handle it. A peer that fetches it clears *their* flag; ours would stay set forever
-        if !report.attemptedKeysHashes.isEmpty {
-            let repaired: Bool = report.attemptedKeysHashes.isSubset(of: storedHashes)
-
-            await ConfigRecovery.applyKeysVerdictIfNeeded(
-                (repaired ? .notExpired : .expired),
-                swarmPublicKey: swarmPublicKey,
-                using: dependencies
-            )
-        }
+        await ConfigRecovery.applyKeysVerdictIfNeeded(
+            ConfigRecovery.keysRepairVerdict(report, claimedHashes: candidateHashes, storedHashes: storedHashes),
+            swarmPublicKey: swarmPublicKey,
+            using: dependencies
+        )
 
         await release(storedHashes, retryableHashes)
+    }
+
+    /// What one recovery round's keys repair says about the group's expired flag
+    ///
+    /// Judged only on the hashes this round claimed. A keys hash stored successfully is barred for `barInterval`, and a
+    /// lagging node can keep reporting it missing for a while after - so it stays in the report but is never claimed, and
+    /// judging against the report alone would call the repair a failure straight after it succeeded. A round that claimed
+    /// none of them attempted no repair and says nothing
+    static func keysRepairVerdict(
+        _ report: DetectionReport,
+        claimedHashes: Set<String>,
+        storedHashes: Set<String>
+    ) -> KeysVerdict {
+        let judgedHashes: Set<String> = report.keysHashesDecidingExpiry.intersection(claimedHashes)
+
+        guard !judgedHashes.isEmpty else { return .noVerdict }
+
+        return (judgedHashes.isSubset(of: storedHashes) ? .notExpired : .expired)
     }
 }
 
@@ -616,18 +647,11 @@ public extension Singleton {
 public extension ConfigRecovery {
     /// Identifies one poll of one swarm, so a mark made during a poll can be told apart from a mark made earlier
     ///
-    /// A distinct type rather than an `Int` so `outsideAPoll` has somewhere to live and cannot be confused with a live token
-    /// by anything that merely holds a number
+    /// A distinct type rather than an `Int`, and only the store can mint one, so every token names a poll that really began
     struct PollToken: Equatable, Hashable {
         private let value: UInt64
 
         private init(value: UInt64) { self.value = value }
-
-        /// For marks made where there is no poll - see `ConfigMessageReceiveJob`
-        ///
-        /// **Never equal to any live token**, which is the whole point: a caller outside a poll must be able to say "we are
-        /// level" without thereby claiming "we are level as of the poll now running". Live tokens start at 1
-        public static let outsideAPoll: PollToken = PollToken(value: 0)
 
         fileprivate static let first: PollToken = PollToken(value: 1)
         fileprivate var next: PollToken { PollToken(value: value + 1) }
@@ -656,8 +680,11 @@ public extension ConfigRecovery {
         ///
         /// One field answers both questions, which is why it is a stamp rather than a flag. *Have we ever been level this
         /// session* is `!= nil`, and *were we level as of the poll now running* is `== that poll's token`. Held separately the
-        /// two can drift, because nothing forces every site that records levelness to record it in both places - and there are
-        /// three such sites, one of which is not a poll at all
+        /// two can drift, because nothing forces every site that records levelness to record it in both places.
+        ///
+        /// Only a poll writes it, and only when every config namespace it asked about answered. A merge outside a poll
+        /// knows nothing about what the swarm holds beyond the messages it was handed, so it can withdraw levelness but never
+        /// establish it
         private var swarmsLevelWithLocalState: [String: PollToken] = [:]
 
         /// The poll each swarm is currently in, minted at the start of that poll
@@ -670,7 +697,8 @@ public extension ConfigRecovery {
 
         /// Swarms where we are known to have failed to take a config message in
         ///
-        /// This is sticky for the session, and it has to be. A config message which parses but fails to merge has already
+        /// This is sticky for the session, and it has to be. A config message which parses but fails to merge - skipped by
+        /// the merge, or lost with the rest of its batch when the merge throws - has already
         /// had its `lastHash` advanced past it (that happens at parse time, before the merge), so the next poll won't return
         /// it - and a poll that returns no config messages is otherwise read as "we're level with the swarm". Without this,
         /// a lossy merge is corrected for exactly one poll and then silently becomes indistinguishable from a clean one
@@ -703,8 +731,10 @@ public extension ConfigRecovery {
         ///
         /// In-memory and session-scoped, deliberately. A persisted "tried and failed" is a sticky negative that would let
         /// an irreversible, universally-visible rekey fire on evidence gathered weeks ago, after the swarm has changed
-        /// underneath it. Session scope fails closed: after a relaunch the rekey is delayed by one poll rather than enabled
-        /// by a stale record. If a lapsing bar clears this too, that is harmless - it fails closed again
+        /// underneath it. Session scope fails closed: after a relaunch the rekey waits until a backfill in this session has
+        /// looked and found nothing, which can be the first poll's own backfill - so a relaunch withholds a rekey only until
+        /// fresh evidence exists, not for any fixed number of polls. Cleared when a backfill captures the bytes, and the rekey
+        /// re-reads the retained bytes itself, so this is never the only thing standing between it and a group that has them
         private var keysBackfillFailed: Set<String> = []
 
         // MARK: - Functions
@@ -723,6 +753,10 @@ public extension ConfigRecovery {
 
         public func markKeysBackfillFailed(swarmPublicKey: String) {
             keysBackfillFailed.insert(swarmPublicKey)
+        }
+
+        public func clearKeysBackfillFailed(swarmPublicKey: String) {
+            keysBackfillFailed.remove(swarmPublicKey)
         }
 
         public func keysBackfillHasFailed(swarmPublicKey: String) -> Bool {
@@ -805,6 +839,7 @@ public extension ConfigRecovery {
             claimedHashes: Set<String>,
             storedHashes: Set<String>,
             retryableHashes: Set<String>,
+            uninspectedHashes: Set<String>,
             now: Date,
             barInterval: TimeInterval,
             baseBackoff: TimeInterval,
@@ -828,7 +863,7 @@ public extension ConfigRecovery {
             /// within the session" is the same session-scoped assumption the time-bound exists to correct. Over weeks a kicked
             /// group can be rejoined, a destroyed one replaced, and a dirty config settles and becomes clean. Re-examining a
             /// rejection is free - the guards reject before any network call - so there was never a cost justifying permanence
-            claimedHashes.subtracting(retryableHashes).forEach { hash in
+            claimedHashes.subtracting(retryableHashes).subtracting(uninspectedHashes).forEach { hash in
                 barredUntil[hash] = now.addingTimeInterval(barInterval)
             }
 
@@ -844,6 +879,10 @@ public extension ConfigRecovery {
             /// successful store resets it, which can't loop indefinitely because a stored hash is barred for `barInterval`
             /// afterwards, so a success cannot immediately re-arm the reset it just caused
             guard !retryableHashes.isEmpty else {
+                /// A round whose only outcome was an inspection that threw attempted nothing, so it moves the backoff in
+                /// neither direction
+                guard !storedHashes.isEmpty || uninspectedHashes.isEmpty else { return }
+
                 consecutiveFailures.removeValue(forKey: swarmPublicKey)
                 nextAttempt.removeValue(forKey: swarmPublicKey)
                 return
@@ -889,6 +928,9 @@ public protocol ConfigRecoveryStoreType: Actor {
     /// Record that a keys backfill ran for this swarm and found nothing to capture
     func markKeysBackfillFailed(swarmPublicKey: String)
 
+    /// Record that a keys backfill captured every byte it was missing for this swarm
+    func clearKeysBackfillFailed(swarmPublicKey: String)
+
     /// Whether a keys backfill has already run for this swarm and left the bytes absent
     func keysBackfillHasFailed(swarmPublicKey: String) -> Bool
 
@@ -896,9 +938,6 @@ public protocol ConfigRecoveryStoreType: Actor {
     func beginPoll(swarmPublicKey: String) -> ConfigRecovery.PollToken
 
     /// Record that our local state for the given swarm is level with what the swarm holds, as of the poll `token` identifies
-    ///
-    /// Callers that are not a poll pass `.outsideAPoll`, which records levelness without claiming it happened during any
-    /// particular poll
     func markLocalStateLevelWithSwarm(swarmPublicKey: String, token: ConfigRecovery.PollToken)
 
     /// Record that we failed to take in a config message for the given swarm
@@ -916,13 +955,15 @@ public protocol ConfigRecoveryStoreType: Actor {
 
     /// Release the swarm after a recovery attempt
     ///
-    /// Everything in `claimedHashes` is barred for `barInterval` except `retryableHashes`, which are the ones whose store
-    /// failed and so may be attempted again once the backoff has elapsed
+    /// Everything in `claimedHashes` is barred for `barInterval` except `retryableHashes`, whose store failed and so may be
+    /// attempted again once the backoff has elapsed, and `uninspectedHashes`, which were never attempted and so stay eligible
+    /// without deferring the swarm at all
     func endRecovery(
         swarmPublicKey: String,
         claimedHashes: Set<String>,
         storedHashes: Set<String>,
         retryableHashes: Set<String>,
+        uninspectedHashes: Set<String>,
         now: Date,
         barInterval: TimeInterval,
         baseBackoff: TimeInterval,

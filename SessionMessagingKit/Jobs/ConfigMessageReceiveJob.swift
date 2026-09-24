@@ -77,19 +77,14 @@ public enum ConfigMessageReceiveJob: JobExecutor {
 
             /// Applied out here because the recovery store is an actor and the write above is synchronous. A merge which lost
             /// a message must not leave the swarm looking level - the message's `lastHash` has already moved past it, so it
-            /// will never be offered again
-            switch tookInEverything {
-                case true:
-                    /// **`outsideAPoll`, never a live token.** This job is not a poll - it merges messages handed to it from
-                    /// elsewhere, and it has no idea whether the swarm was fully answered. Stamping the swarm's current token
-                    /// here would make the force rekey's freshness check agree on the strength of a merge that never polled
-                    /// anything, which is the exact staleness that check exists to catch
-                    await dependencies[singleton: .configRecovery]
-                        .markLocalStateLevelWithSwarm(swarmPublicKey: swarmPublicKey, token: .outsideAPoll)
-
-                case false:
-                    await dependencies[singleton: .configRecovery]
-                        .markMergeIncompleteForSwarm(swarmPublicKey: swarmPublicKey)
+            /// will never be offered again.
+            ///
+            /// A complete merge records nothing. This job is not a poll: it merges the messages it was handed and knows
+            /// nothing about whether every config namespace answered, so it can say we lost something but never that we are
+            /// level. The next poll whose config namespaces all answer empty says that
+            if !tookInEverything {
+                await dependencies[singleton: .configRecovery]
+                    .markMergeIncompleteForSwarm(swarmPublicKey: swarmPublicKey)
             }
             
             return .success
@@ -97,6 +92,11 @@ public enum ConfigMessageReceiveJob: JobExecutor {
         catch {
             Log.error(.cat, "Couldn't receive config message due to error: \(error)")
             try Task.checkCancellation()
+
+            /// After the cancellation check, which rethrows so the job can be run again - only a failure that is final loses
+            /// the messages, and those are past the `lastHash` like any other merge that did not take them in
+            await dependencies[singleton: .configRecovery]
+                .markMergeIncompleteForSwarm(swarmPublicKey: swarmPublicKey)
             
             await removeDependencyOnMessageReceiveJobs()
             throw JobRunnerError.permanentFailure(error)

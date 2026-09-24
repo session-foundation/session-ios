@@ -354,6 +354,11 @@ public extension LibSession {
                                 throw LibSessionError.invalidCConversion
                             }()
                             
+                            /// `false` here only ever means the load threw, which `throwIfNeeded` below rethrows. The C API
+                            /// reports success for any message it accepted, including a valid one holding no key for this
+                            /// device - every supplemental, for an admin, and every supplemental addressed to someone else,
+                            /// for a member. The C++ call returns `false` for those, so reading its result here instead would
+                            /// count each one as a lost message and withdraw from recovery any group that adds a member
                             let result: Bool = groups_keys_load_message(
                                 conf,
                                 &cServerHash,
@@ -491,7 +496,7 @@ public extension LibSession {
     /// The outcome of inspecting a swarm's configs for recovery
     ///
     /// The two fields mean genuinely different things and must not be collapsed: a config absent from `data` because a guard
-    /// ruled it out is settled and must never be re-stored, whereas one absent because the inspection threw has no verdict
+    /// ruled it out is settled and barred like a stored hash, whereas one absent because the inspection threw has no verdict
     /// at all and has to stay eligible. Treating the second as the first bars a hash on a transient error
     struct ConfigRecoveryInspection: Equatable {
         public let data: [ConfigRecoveryData]

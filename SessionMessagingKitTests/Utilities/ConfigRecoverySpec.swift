@@ -188,12 +188,9 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 // MARK: ---- repairs with whatever bytes it holds rather than requiring all of them
                 it("repairs with whatever bytes it holds rather than requiring all of them") {
-                    /// This is the reverse of what I first implemented. I gated recovery on holding *every* missing keys
-                    /// hash, reasoning that a partial generation repairs nothing. That reasoning is not available here: the
-                    /// accessor is hash-keyed, so partial-ness of a *generation* cannot be determined, and the recovery action
-                    /// re-stores every retained message anyway - strictly more than generation-completeness would ask.
-                    ///
-                    /// So holding any of them is enough to attempt the repair, and the flag is deferred while it runs
+                    /// Holding any of them is enough. Whether a *generation* is complete cannot be determined - the accessor
+                    /// is hash-keyed - and the recovery action re-stores every retained message anyway, which is strictly more
+                    /// than generation-completeness would ask. So the repair is attempted and the flag deferred while it runs
                     let report: ConfigRecovery.DetectionReport = ConfigRecovery.DetectionReport(
                         detection: .checked(missingHashes: ["K-REKEY", "K-SUPPLEMENT"]),
                         activeHashesByVariant: [
@@ -204,7 +201,69 @@ class ConfigRecoverySpec: AsyncSpec {
                     )
 
                     expect(report.keysVerdict).to(equal(.noVerdict))
-                    expect(report.attemptedKeysHashes).to(equal(["K-REKEY"]))
+                    expect(report.keysHashesDecidingExpiry).to(equal(["K-REKEY"]))
+                }
+
+                // MARK: ---- re-stores a missing keys hash without letting its repair raise the flag while another survives
+                it("re-stores a missing keys hash without letting its repair raise the flag while another survives") {
+                    /// One surviving keys hash means the group is not expired, whatever happens to the missing one. The missing
+                    /// one is still worth putting back, but a failed repair of it must not raise the banner on a group whose
+                    /// members can all still decrypt
+                    let report: ConfigRecovery.DetectionReport = ConfigRecovery.DetectionReport(
+                        detection: .checked(missingHashes: ["K-SUPPLEMENT"]),
+                        activeHashesByVariant: [
+                            .groupKeys: ["K-REKEY", "K-SUPPLEMENT"],
+                            .groupInfo: ["I1"]
+                        ],
+                        recoverableKeysHashes: ["K-SUPPLEMENT"]
+                    )
+
+                    expect(report.keysVerdict).to(equal(.notExpired))
+                    expect(report.recoverableMissingHashes).to(contain("K-SUPPLEMENT"))
+                    expect(
+                        ConfigRecovery.keysRepairVerdict(
+                            report,
+                            claimedHashes: ["K-SUPPLEMENT"],
+                            storedHashes: []
+                        )
+                    ).to(equal(.noVerdict))
+                }
+
+                // MARK: ---- judges a keys repair only on the hashes the round claimed
+                it("judges a keys repair only on the hashes the round claimed") {
+                    /// A keys hash stored in an earlier round is barred for the bar interval, and a lagging node can keep
+                    /// reporting it missing meanwhile. It is in the report but never claimed, so a round that repairs the
+                    /// other hash must not read the barred one as a failure and re-flag the group it just fixed
+                    let report: ConfigRecovery.DetectionReport = ConfigRecovery.DetectionReport(
+                        detection: .checked(missingHashes: ["K-REKEY", "K-SUPPLEMENT"]),
+                        activeHashesByVariant: [
+                            .groupKeys: ["K-REKEY", "K-SUPPLEMENT"],
+                            .groupInfo: ["I1"]
+                        ],
+                        recoverableKeysHashes: ["K-REKEY", "K-SUPPLEMENT"]
+                    )
+
+                    expect(
+                        ConfigRecovery.keysRepairVerdict(
+                            report,
+                            claimedHashes: ["K-SUPPLEMENT"],
+                            storedHashes: ["K-SUPPLEMENT"]
+                        )
+                    ).to(equal(.notExpired))
+
+                    /// Still a failure when a claimed hash did not land, so the narrowing cannot hide a real one
+                    expect(
+                        ConfigRecovery.keysRepairVerdict(
+                            report,
+                            claimedHashes: ["K-SUPPLEMENT"],
+                            storedHashes: []
+                        )
+                    ).to(equal(.expired))
+
+                    /// And a round that claimed none of them attempted no repair, so it says nothing either way
+                    expect(
+                        ConfigRecovery.keysRepairVerdict(report, claimedHashes: ["I1"], storedHashes: ["I1"])
+                    ).to(equal(.noVerdict))
                 }
 
                 // MARK: ---- V16b defers to the first-poll check when the device holds no keys hashes
@@ -268,7 +327,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 // MARK: ---- allows recovery once our state is level
                 it("allows recovery once our state is level") {
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
 
                     await expect { await fixture.claim(["H2"]) }.to(equal(["H2"]))
                 }
@@ -280,7 +339,7 @@ class ConfigRecoverySpec: AsyncSpec {
                     /// config messages and marks the swarm level. Correcting only the poll where the failure happened leaves
                     /// the wrong state one poll later, indistinguishable from a clean history
                     await fixture.store.markMergeIncompleteForSwarm(swarmPublicKey: fixture.userSwarm)
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
 
                     await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
                         .to(beFalse())
@@ -289,7 +348,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 // MARK: ---- keeps a lossy merge scoped to the swarm it happened on
                 it("keeps a lossy merge scoped to the swarm it happened on") {
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
                     await fixture.store.markMergeIncompleteForSwarm(swarmPublicKey: fixture.groupSwarm)
 
                     /// The positive half - the unaffected swarm still recovers, so this isn't disqualifying everything
@@ -305,7 +364,7 @@ class ConfigRecoverySpec: AsyncSpec {
                     /// The failure it guards against is the whole point of the precondition: polling swarm A tells us nothing
                     /// about whether we have taken in what swarm B holds, so recovering B on the strength of A's poll is exactly
                     /// the "re-store before we have seen the current state" case
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
 
                     /// The positive half, so this cannot pass by nothing running at all
                     await expect { await fixture.claim(["H1"]) }.to(equal(["H1"]))
@@ -318,7 +377,7 @@ class ConfigRecoverySpec: AsyncSpec {
             // MARK: -- when a hash has already been stored
             context("when a hash has already been stored") {
                 beforeEach {
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
                     _ = await fixture.claim(["H2"])
                     await fixture.release(claimed: ["H2"], stored: ["H2"], retryable: [])
                 }
@@ -375,7 +434,7 @@ class ConfigRecoverySpec: AsyncSpec {
             // MARK: -- when a guard ruled a hash out
             context("when a guard ruled a hash out") {
                 beforeEach {
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
                     _ = await fixture.claim(["H2"])
 
                     /// Neither stored nor retryable - which is what a guard reaching a decision looks like
@@ -401,7 +460,7 @@ class ConfigRecoverySpec: AsyncSpec {
             // MARK: -- when an attempt fails
             context("when an attempt fails") {
                 beforeEach {
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
                     _ = await fixture.claim(["H2"])
                     await fixture.release(claimed: ["H2"], stored: [], retryable: ["H2"])
                 }
@@ -472,11 +531,36 @@ class ConfigRecoverySpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when an inspection threw between two failed rounds
+            context("when an inspection threw between two failed rounds") {
+                // MARK: ---- leaves the backoff growth where it was
+                it("leaves the backoff growth where it was") {
+                    /// A round that only failed to inspect attempted nothing, so it must not count as a failure - and must not
+                    /// count as a success either. Resetting the growth there would let a swarm whose stores keep failing drop
+                    /// back to the shortest deferral every time an inspection happens to throw in between
+                    await fixture.markLevel(fixture.userSwarm)
+                    _ = await fixture.claim(["H2"])
+                    await fixture.release(claimed: ["H2"], stored: [], retryable: ["H2"])
+
+                    let second: Date = fixture.now.addingTimeInterval(61)
+                    _ = await fixture.claim(["H2"], now: second)
+                    await fixture.release(claimed: ["H2"], stored: [], retryable: [], uninspected: ["H2"], now: second)
+
+                    let third: Date = second.addingTimeInterval(1)
+                    await expect { await fixture.claim(["H2"], now: third) }.to(equal(["H2"]))
+                    await fixture.release(claimed: ["H2"], stored: [], retryable: ["H2"], now: third)
+
+                    /// Second consecutive failure, so 120s - a reset in between would have made it 60s
+                    await expect { await fixture.claim(["H2"], now: third.addingTimeInterval(61)) }.to(beNil())
+                    await expect { await fixture.claim(["H2"], now: third.addingTimeInterval(121)) }.to(equal(["H2"]))
+                }
+            }
+
             // MARK: -- when limiting concurrency
             context("when limiting concurrency") {
                 // MARK: ---- won't claim the same swarm twice at once
                 it("won't claim the same swarm twice at once") {
-                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                    await fixture.markLevel(fixture.userSwarm)
 
                     await expect { await fixture.claim(["H1", "H2"]) }.toNot(beNil())
                     await expect { await fixture.claim(["H1", "H2"]) }.to(beNil())
@@ -485,7 +569,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 // MARK: ---- won't exceed the concurrent swarm limit
                 it("won't exceed the concurrent swarm limit") {
                     for key in ["05a", "05b", "05c"] {
-                        await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: key, token: .outsideAPoll)
+                        await fixture.markLevel(key)
                     }
 
                     await expect { await fixture.claim(["Ha"], swarmPublicKey: "05a", maxConcurrentSwarms: 2) }
@@ -728,6 +812,34 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasNotCalled(timeout: .milliseconds(100))
             }
 
+            // MARK: -- clears the failure record once a backfill captures the bytes
+            it("clears the failure record once a backfill captures the bytes") {
+                /// The record means "we looked and the bytes are not here", which the force rekey reads as nobody being able to
+                /// repair the group. Once a backfill has captured them that is false, and left standing it would outlive the
+                /// fact it records for the rest of the session
+                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+
+                /// Absent when the backfill decides to fetch, present once the fetched message has merged
+                var bytesReads: Int = 0
+                try await fixture.mockLibSessionCache
+                    .when { $0.recoverableKeysHashes(for: .any) }
+                    .thenReturn { _ in
+                        bytesReads += 1
+                        return (bytesReads == 1 ? [] : ["K1"])
+                    }
+
+                await ConfigRecovery.backfillKeysIfNeeded(
+                    swarmPublicKey: fixture.groupSwarm,
+                    fetchKeysMessages: { [fixture.keysMessage(hash: "K1")] },
+                    using: fixture.dependencies
+                )
+
+                expect(bytesReads).to(equal(2))
+                await expect { await fixture.store.keysBackfillHasFailed(swarmPublicKey: fixture.groupSwarm) }
+                    .to(beFalse())
+            }
+
             // MARK: -- V24b does not fetch at all when the bytes are already held
             it("V24b does not fetch at all when the bytes are already held") {
                 /// The trigger is bytes-absent, not keys-related. A fixture that fires B1 regardless still passes `V24`,
@@ -746,9 +858,9 @@ class ConfigRecoverySpec: AsyncSpec {
 
             // MARK: -- V24c feeds the ordinary re-store path rather than replacing it
             it("V24c feeds the ordinary re-store path rather than replacing it") {
-                /// B1 restores the input; `V23` does the work. If B1 also re-stored, `V23` would exist twice - so this
-                /// pins both halves: the hashes it captured are now offerable to recovery, and B1 itself consumed none of
-                /// recovery's budget for them
+                /// The backfill restores the input and recovery does the work. A backfill that also re-stored would
+                /// duplicate recovery, so this pins both halves: the hashes it captured are now offerable to recovery, and the
+                /// backfill itself consumed none of recovery's budget for them
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
 
                 await ConfigRecovery.backfillKeysIfNeeded(
@@ -764,10 +876,10 @@ class ConfigRecoverySpec: AsyncSpec {
                     recoverableKeysHashes: ["K1"]
                 )
 
-                expect(report.attemptedKeysHashes).to(equal(["K1"]))
+                expect(report.keysHashesDecidingExpiry).to(equal(["K1"]))
                 expect(report.keysVerdict).to(equal(.noVerdict))
 
-                /// And B1 did not bar the hash for re-store - it is a read, not an attempt at the repair
+                /// And the backfill did not bar the hash for re-store - it is a read, not an attempt at the repair
                 await expect { await fixture.isStillRetryable("K1") }.to(beTrue())
 
                 /// Both halves, because either alone is satisfiable by the wrong implementation. A zero store count
@@ -786,6 +898,62 @@ class ConfigRecoverySpec: AsyncSpec {
                         )
                     }
                     .wasNotCalled(timeout: .milliseconds(100))
+            }
+        }
+
+        // MARK: - a ConfigMessageReceiveJob
+        ///
+        /// The job merges messages a poll has already moved the `lastHash` past, so what it takes in or loses is final - but
+        /// it is not a poll, and knows nothing about the namespaces it was not handed.
+        describe("a ConfigMessageReceiveJob") {
+            // MARK: -- does not treat a complete merge as levelness
+            it("does not treat a complete merge as levelness") {
+                /// A complete merge of the messages one namespace returned says nothing about a namespace whose retrieve
+                /// failed in the same poll. Only a poll that heard back from every config namespace can say we are level
+                try await fixture.mockLibSessionCache
+                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .thenReturn(true)
+
+                _ = try await ConfigMessageReceiveJob.run(fixture.configMessageReceiveJob(), using: fixture.dependencies)
+
+                /// Premise: the merge ran, so the refusal to mark is the job's decision rather than an early exit
+                await fixture.mockLibSessionCache
+                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
+                await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupSwarm) }
+                    .to(beFalse())
+            }
+
+            // MARK: -- withdraws levelness when the merge throws
+            it("withdraws levelness when the merge throws") {
+                /// A thrown merge loses the job's messages as surely as a partial one: they are past the `lastHash`, the job
+                /// fails permanently, and nothing will offer them again. A quiet poll afterwards must not read as level
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.mockLibSessionCache
+                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .thenThrow(TestError.mock)
+
+                await expect {
+                    try await ConfigMessageReceiveJob.run(fixture.configMessageReceiveJob(), using: fixture.dependencies)
+                }.to(throwError())
+
+                await fixture.markLevel(fixture.groupSwarm)
+                await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupSwarm) }
+                    .to(beFalse())
+            }
+
+            // MARK: -- withdraws levelness when the merge loses a message
+            it("withdraws levelness when the merge loses a message") {
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.mockLibSessionCache
+                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .thenReturn(false)
+
+                _ = try await ConfigMessageReceiveJob.run(fixture.configMessageReceiveJob(), using: fixture.dependencies)
+
+                await fixture.markLevel(fixture.groupSwarm)
+                await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupSwarm) }
+                    .to(beFalse())
             }
         }
 
@@ -924,46 +1092,44 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
-            // MARK: -- V25f a mark made outside a poll never satisfies the as-of-this-poll question
-            it("V25f a mark made outside a poll never satisfies the as-of-this-poll question") {
-                /// `ConfigMessageReceiveJob` marks levelness without being a poll - it merges messages handed to it and has no
-                /// idea whether the swarm was fully answered. Its mark has to count for the sticky question and never for the
-                /// poll-scoped one, or a merge that polled nothing would let the rekey believe our members view is current
+            // MARK: -- does not rekey while this device still holds keys bytes
+            it("does not rekey while this device still holds keys bytes") {
+                /// The detection and the backfill record are both older than the rekey: the detection was built from the bytes
+                /// held when the poll began, and the record from whichever backfill last came up empty. A backfill earlier in
+                /// the same poll can capture the bytes in between, and a device that holds them repairs the group by re-storing
+                /// - so the rekey has to read the bytes itself, at the moment it runs
                 try await fixture.stubRekey(isAdmin: true)
+                try await fixture.mockLibSessionCache
+                    .when { $0.recoverableKeysHashes(for: .any) }
+                    .thenReturn(["K1"])
+                let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
                 await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
-                await fixture.store.markLocalStateLevelWithSwarm(
+                await ConfigRecovery.forceRekeyIfPossible(
                     swarmPublicKey: fixture.groupSwarm,
-                    token: .outsideAPoll
+                    pollToken: token,
+                    using: fixture.dependencies
                 )
-
-                /// Sticky: yes. This mark is real evidence we took everything in at some point
-                await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupSwarm) }
-                    .to(beTrue())
-
-                /// As of a poll: never, for any poll. Asserted over several so it cannot pass by the sentinel merely
-                /// disagreeing with the first token that happens to be minted
-                for _ in 0..<3 {
-                    let token: ConfigRecovery.PollToken = await fixture.store
-                        .beginPoll(swarmPublicKey: fixture.groupSwarm)
-
-                    await expect {
-                        await fixture.store.localStateIsLevelWithSwarm(
-                            swarmPublicKey: fixture.groupSwarm,
-                            asOf: token
-                        )
-                    }.to(beFalse())
-
-                    await ConfigRecovery.forceRekeyIfPossible(
-                        swarmPublicKey: fixture.groupSwarm,
-                        pollToken: token,
-                        using: fixture.dependencies
-                    )
-                }
 
                 await fixture.mockLibSessionCache
                     .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
-                    .wasNotCalled()
+                    .wasNotCalled(timeout: .milliseconds(100))
+
+                /// And the refusal cost no rekey window: with the bytes gone again, the same poll's rekey goes ahead rather
+                /// than finding the cooldown claimed by an attempt that never happened
+                try await fixture.mockLibSessionCache
+                    .when { $0.recoverableKeysHashes(for: .any) }
+                    .thenReturn([])
+
+                await ConfigRecovery.forceRekeyIfPossible(
+                    swarmPublicKey: fixture.groupSwarm,
+                    pollToken: token,
+                    using: fixture.dependencies
+                )
+
+                await fixture.mockLibSessionCache
+                    .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
             // MARK: -- V25c bounds rekeys rather than one per admin per poll
@@ -1023,7 +1189,7 @@ class ConfigRecoverySpec: AsyncSpec {
         // MARK: - recovering
         describe("recovering") {
             beforeEach {
-                await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: .outsideAPoll)
+                await fixture.markLevel(fixture.userSwarm)
             }
 
             // MARK: -- does nothing in the background
@@ -1204,9 +1370,9 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 /// The flag write itself is not asserted - `applyKeysVerdictIfNeeded` goes through `updateAllAndConfig`
                 /// and this fixture has no database, the same gap recorded on `V16b` and `V23c`. What is pinned is that the
-                /// branch is reached with the *success* outcome: `attemptedKeysHashes` is non-empty and fully stored, which is
+                /// branch is reached with the *success* outcome: `keysHashesDecidingExpiry` is non-empty and fully stored, which is
                 /// the only state that selects `notExpired` over `expired`
-                expect(fixture.keysReport(missing: ["H2"]).attemptedKeysHashes).to(equal(["H2"]))
+                expect(fixture.keysReport(missing: ["H2"]).keysHashesDecidingExpiry).to(equal(["H2"]))
             }
 
             // MARK: -- V23c keeps a failed keys repair retryable rather than banking it
@@ -1232,7 +1398,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 /// The expired-flag half is not asserted here, and that is a fixture limit rather than a design choice.
                 /// `applyKeysVerdictIfNeeded` writes through `updateAllAndConfig`, and this fixture has no database - the same
-                /// gap already recorded on `V16b`. What *is* pinned is the decision input: `attemptedKeysHashes` is non-empty
+                /// gap already recorded on `V16b`. What *is* pinned is the decision input: `keysHashesDecidingExpiry` is non-empty
                 /// only when a repair was attempted (`V23`), and it is empty whenever one was not (`V23a`), so the branch that
                 /// applies the flag cannot fire on a group that was never being repaired
                 expect(
@@ -1240,7 +1406,7 @@ class ConfigRecoverySpec: AsyncSpec {
                         detection: .checked(missingHashes: ["K1"]),
                         activeHashesByVariant: [.groupKeys: ["K1"], .groupInfo: ["I1"]],
                         recoverableKeysHashes: []
-                    ).attemptedKeysHashes
+                    ).keysHashesDecidingExpiry
                 ).to(beEmpty())
             }
 
@@ -1269,6 +1435,26 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// Nothing landed, so nothing may be swept and the hash stays eligible for a later round
                 expect(calls.contains { $0.hasDelete }).to(beFalse())
                 await expect { await fixture.isStillRetryable("H2") }.to(beTrue())
+            }
+
+            // MARK: -- lets the swarm try again at once after an inspection throws
+            it("lets the swarm try again at once after an inspection throws") {
+                /// An inspection that threw attempted nothing - no store reached the network - so the round must leave the
+                /// hash eligible and the swarm undeferred. Counting it as a failed attempt would push the next round back by
+                /// the backoff over an error the swarm never saw
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1)
+                try await fixture.mockLibSessionCache
+                    .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                    .thenReturn(LibSession.ConfigRecoveryInspection(data: [], inspectionFailedHashes: ["H2"]))
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.report(missing: ["H2"], activeHashesByVariant: [.userProfile: ["H2"]]),
+                    swarmPublicKey: fixture.userSwarm,
+                    using: fixture.dependencies
+                )
+
+                await expect { await fixture.claim(["H2"]) }.to(equal(["H2"]))
             }
 
             // MARK: -- does nothing when the detection offered no candidates
@@ -1377,6 +1563,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         claimed: Set<String>,
         stored: Set<String>,
         retryable: Set<String>,
+        uninspected: Set<String> = [],
         swarmPublicKey: String? = nil,
         now: Date? = nil
     ) async {
@@ -1385,6 +1572,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             claimedHashes: claimed,
             storedHashes: stored,
             retryableHashes: retryable,
+            uninspectedHashes: uninspected,
             now: (now ?? self.now),
             barInterval: (60 * 60),
             baseBackoff: 60,
@@ -1491,6 +1679,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         dependencies.set(singleton: .configForceRekey, to: forceRekeyStore)
 
         try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(isAdmin)
+        try await mockLibSessionCache.when { $0.recoverableKeysHashes(for: .any) }.thenReturn([])
         try await mockLibSessionCache
             .when { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
             .thenReturn(())
@@ -1498,10 +1687,35 @@ private class ConfigRecoveryTestFixture: FixtureBase {
 
     /// Open a poll for the group and record that it reached levelness, as a good poll does - returning that poll's token
     @discardableResult func beginLevelPoll() async -> ConfigRecovery.PollToken {
-        let token: ConfigRecovery.PollToken = await store.beginPoll(swarmPublicKey: groupSwarm)
-        await store.markLocalStateLevelWithSwarm(swarmPublicKey: groupSwarm, token: token)
+        return await markLevel(groupSwarm)
+    }
+
+    /// Record the swarm as level the only way production can: from a poll, stamped with that poll's token
+    @discardableResult func markLevel(_ swarmPublicKey: String) async -> ConfigRecovery.PollToken {
+        let token: ConfigRecovery.PollToken = await store.beginPoll(swarmPublicKey: swarmPublicKey)
+        await store.markLocalStateLevelWithSwarm(swarmPublicKey: swarmPublicKey, token: token)
 
         return token
+    }
+
+    /// A `ConfigMessageReceiveJob` for one keys message, built the way the poller queues one
+    func configMessageReceiveJob() -> Job {
+        return Job(
+            variant: .configMessageReceive,
+            threadId: groupSwarm,
+            details: ConfigMessageReceiveJob.Details(
+                messages: [
+                    .config(
+                        publicKey: groupSwarm,
+                        namespace: .configGroupInfo,
+                        serverHash: "HASH-JOB",
+                        serverTimestampMs: 1234567890,
+                        data: Data([1, 2, 3]),
+                        uniqueIdentifier: "HASH-JOB"
+                    )
+                ]
+            )
+        )!
     }
 
     /// A keys message as the backfill fetch would hand it back
