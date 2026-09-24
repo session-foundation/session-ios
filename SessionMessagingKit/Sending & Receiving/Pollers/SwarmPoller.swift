@@ -103,20 +103,35 @@ extension SwarmPollerType {
         /// It also runs after the two consumers above rather than before: this poll's report was built from the byte set
         /// as it stood at the start, so anything captured now is for the next poll's report to use. That ordering is what
         /// makes this feed the ordinary re-store path rather than duplicate it
-        if namespaces.contains(.configGroupKeys) {
-            await ConfigRecovery.backfillKeysIfNeeded(
+        let backfill: ConfigRecovery.KeysBackfillOutcome = await {
+            guard namespaces.contains(.configGroupKeys) else { return .notAttempted }
+
+            /// Captured strongly on purpose - the closures are consumed inside this same `await`, so there is no retain
+            /// cycle to break and a weak capture would only introduce a silent "returned nothing" path
+            return await ConfigRecovery.backfillKeysIfNeeded(
                 swarmPublicKey: destination.target,
-                /// Captured strongly on purpose - the closure is consumed inside this same `await`, so there is no retain
-                /// cycle to break and a weak capture would only introduce a silent "returned nothing" path
-                fetchKeysMessages: { try await self.fetchKeysMessagesFromScratch() },
+                /// The whole swarm, strikes included. A node with strikes is still a member that may hold the message, and
+                /// leaving it out would turn "we did not ask" into "it was not there"
+                swarm: {
+                    Array(try await self.dependencies[singleton: .network].getSwarm(
+                        for: self.destination.target,
+                        ignoreStrikeCount: true
+                    ))
+                },
+                fetchKeysMessages: { snode in try await self.fetchKeysMessagesFromScratch(from: snode) },
+                fetchSwarmMembers: { try await self.fetchSwarmMembers() },
                 using: dependencies
             )
-        }
+        }()
 
-        /// Force a rekey only when *nobody has it and it is gone*: a backfill has already run for this group and left the
-        /// bytes absent, so they are not obtainable by re-reading; and this poll's detection says the swarm has lost the keys.
-        /// Those are two different facts and neither implies the other - `keysVerdict == .expired` alone would fire on a group
-        /// that has simply never been looked at.
+        /// Force a rekey only when *nobody has it and it is gone*: this poll's backfill asked every member of the swarm and
+        /// none had the bytes; and this poll's detection says the swarm has lost the keys. Those are two different facts and
+        /// neither implies the other - `keysVerdict == .expired` alone would fire on a group that has simply never been
+        /// looked at.
+        ///
+        /// Only this poll's backfill counts. An earlier failure bars the backfill for an hour, and in that hour a peer may
+        /// have re-stored the keys message - so a poll whose backfill did not run has no evidence either way, and must not
+        /// act on the last one that did
         /// Levelness as of *this* poll, not at any point this session. The plain predicate is set by a good poll and
         /// cleared only by a sticky withdrawal, so it stays true indefinitely. Right for the re-store, where staleness costs a
         /// redundant store; fail-open here at exactly the wrong moment, because a member added an hour ago with our last
@@ -126,9 +141,7 @@ extension SwarmPollerType {
         /// A rekey encrypts the new key to this device's view of the members. Issued from a stale view it silently excludes
         /// anyone we have not merged yet - and this fires precisely on devices whose config state is known to be degraded, so
         /// the stale view is the expected case rather than the unlucky one
-        if outcome.detection.keysVerdict == .expired,
-           await dependencies[singleton: .configRecovery].keysBackfillHasFailed(swarmPublicKey: destination.target)
-        {
+        if outcome.detection.keysVerdict == .expired, backfill == .failed {
             await ConfigRecovery.forceRekeyIfPossible(
                 swarmPublicKey: destination.target,
                 pollToken: outcome.pollToken,
@@ -139,14 +152,18 @@ extension SwarmPollerType {
         return outcome.result
     }
 
-    /// Re-read the whole keys namespace, deliberately without a `lastHash`
+    /// Re-read one node's whole keys namespace, deliberately without a `lastHash`
     ///
     /// There is no retrieve-by-hash API, so re-reading the namespace from scratch is the mechanism: passing our last hash
-    /// would return only what has arrived since, which is precisely the set we already have bytes for. One small read per
-    /// affected group, and only until the group's bytes are captured - the trigger is self-clearing, so no migration flag or
-    /// version check is needed to stop it running forever
-    private func fetchKeysMessagesFromScratch() async throws -> [ConfigMessageReceiveJob.Details.MessageInfo] {
-        let snode: LibSession.Snode = try await swarmDrainer.selectNextNode()
+    /// would return only what has arrived since, which is precisely the set we already have bytes for. Only until the group's
+    /// bytes are captured - the trigger is self-clearing, so no migration flag or version check is needed to stop it running
+    /// forever.
+    ///
+    /// The retrieve layer directly, never the poll's wrapper: this must not move the namespace's stored `lastHash`, which
+    /// belongs to the poll that consumes messages in order
+    private func fetchKeysMessagesFromScratch(
+        from snode: LibSession.Snode
+    ) async throws -> [ConfigMessageReceiveJob.Details.MessageInfo] {
         let authMethod: AuthenticationMethod = try Authentication.with(
             swarmPublicKey: destination.target,
             using: dependencies
@@ -170,6 +187,18 @@ extension SwarmPollerType {
                 data: message.data
             )
         }
+    }
+
+    /// The swarm's members as a node reports them now
+    ///
+    /// Asked of a node from the swarm itself. Its answer omits members it has no contact details for, so a short list is
+    /// possible and reads as "not everyone was asked" rather than the reverse
+    private func fetchSwarmMembers() async throws -> Set<String> {
+        let snode: LibSession.Snode = try await swarmDrainer.selectNextNode()
+
+        return try await Network.StorageServer
+            .preparedGetSwarm(swarmPublicKey: destination.target, snode: snode, using: dependencies)
+            .send(using: dependencies)
     }
 
     private func performPoll(

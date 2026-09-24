@@ -249,6 +249,21 @@ public enum ConfigRecovery {
         }
     }
 
+    /// What one keys backfill attempt established
+    public enum KeysBackfillOutcome: Equatable {
+        /// No attempt was made - every active keys hash already has bytes, or an earlier attempt still bars this one
+        case notAttempted
+
+        /// At least one node returned bytes for a hash we were missing
+        case captured
+
+        /// Every member of the swarm answered, and none of them returned bytes for any hash we were missing
+        case failed
+
+        /// Nothing was captured, but not every member answered - so the bytes may still be on a node we did not hear from
+        case inconclusive
+    }
+
     /// Backfill the raw bytes of keys messages this device holds a hash for but no bytes behind it
     ///
     /// Retention captures a keys message's bytes when it is loaded, so a group that loaded its keys before retention
@@ -261,12 +276,26 @@ public enum ConfigRecovery {
     /// closed, so a backfill hung off detection looks right and is nearly useless.
     ///
     /// This feeds recovery rather than replacing it. It restores the input; the ordinary re-store path does the work when
-    /// a later poll finds those hashes missing
-    public static func backfillKeysIfNeeded(
+    /// a later poll finds those hashes missing.
+    ///
+    /// Asks every member of the swarm in turn, stopping once nothing is missing. One node lacking the message says nothing
+    /// about the others, and the outcome decides whether an admin may rekey - so `failed` needs every member's answer, and
+    /// the member list it is judged against is fetched from the network for this attempt. The list the nodes are asked from
+    /// is the network layer's, which is derived from a cached service node list and sheds nodes as they collect strikes, so
+    /// on its own it can be missing exactly the node that did not answer last time
+    ///
+    /// - Parameters:
+    ///   - swarm: the nodes to ask, in order
+    ///   - fetchKeysMessages: one node's whole keys namespace, read without a `lastHash`
+    ///   - fetchSwarmMembers: the swarm's members' ed25519 pubkeys as a node reports them now, read only when every node asked
+    ///   answered empty
+    @discardableResult public static func backfillKeysIfNeeded(
         swarmPublicKey: String,
-        fetchKeysMessages: () async throws -> [ConfigMessageReceiveJob.Details.MessageInfo],
+        swarm: () async throws -> [LibSession.Snode],
+        fetchKeysMessages: (LibSession.Snode) async throws -> [ConfigMessageReceiveJob.Details.MessageInfo],
+        fetchSwarmMembers: () async throws -> Set<String>,
         using dependencies: Dependencies
-    ) async {
+    ) async -> KeysBackfillOutcome {
         /// The trigger is bytes-absent, not keys-related: a hash we already hold bytes for needs nothing, and firing
         /// anyway would issue a namespace read on every poll for every healthy group
         let missingBytes: Set<String> = dependencies.mutate(cache: .libSession) { cache in
@@ -274,65 +303,89 @@ public enum ConfigRecovery {
                 .subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
         }
 
-        guard !missingBytes.isEmpty else { return }
+        guard !missingBytes.isEmpty else { return .notAttempted }
 
-        /// An hour, because the thing being bounded is a whole extra namespace read per poll for a group that is very likely
-        /// to keep failing - and the repair it enables is not time-critical, since the keys have already been missing long
-        /// enough to expire. Claimed before the fetch, so a group whose keys are genuinely gone is barred by having tried
+        /// An hour, because the thing being bounded is a round of namespace reads for a group that is very likely to keep
+        /// failing - and the repair it enables is not time-critical, since the keys have already been missing long enough to
+        /// expire. Claimed before the fetch, so a group whose keys are genuinely gone is barred by having tried, and an
+        /// inconclusive attempt is barred the same way, so an unreachable node is retried hourly rather than every poll
         guard
             await dependencies[singleton: .configRecovery].beginKeysBackfill(
                 swarmPublicKey: swarmPublicKey,
                 now: dependencies.dateNow,
                 interval: ConfigRecovery.barInterval
             )
-        else { return }
+        else { return .notAttempted }
 
-        do {
-            let messages: [ConfigMessageReceiveJob.Details.MessageInfo] = try await fetchKeysMessages()
+        let nodes: [LibSession.Snode]
 
-            guard !messages.isEmpty else {
-                /// The swarm has nothing left to give, so this group's bytes are not recoverable by re-reading - which is the
-                /// only thing that separates this group from one nobody has looked at yet
-                await dependencies[singleton: .configRecovery].markKeysBackfillFailed(swarmPublicKey: swarmPublicKey)
-                Log.info(.cat, "Keys backfill for \(swarmPublicKey) found nothing on the swarm; \(missingBytes.count) hash(es) remain without bytes.")
-                return
-            }
+        do { nodes = try await swarm() }
+        catch {
+            Log.warn(.cat, "Keys backfill for \(swarmPublicKey) could not get the swarm due to error: \(error).")
+            return .inconclusive
+        }
 
-            /// The ordinary load path, inside a database write - and the write is not incidental.
-            ///
-            /// Retention lives in the config dump, so a merge that captures the bytes in memory without persisting the dump
-            /// would be lost on the next launch: the backfill would appear to work and silently not. Going through the normal
-            /// handling path is what makes the capture durable, and is also why no `libSession` change is needed
-            let tookInEverything: Bool = try await dependencies[singleton: .storage].write { db in
-                try dependencies.mutate(cache: .libSession) { cache in
-                    try cache.handleConfigMessages(db, swarmPublicKey: swarmPublicKey, messages: messages)
+        var stillMissing: Set<String> = missingBytes
+        var answered: Set<String> = []
+        var everyNodeAnswered: Bool = true
+
+        for node in nodes {
+            do {
+                let messages: [ConfigMessageReceiveJob.Details.MessageInfo] = try await fetchKeysMessages(node)
+                answered.insert(node.ed25519PubkeyHex)
+
+                guard !messages.isEmpty else { continue }
+
+                /// The ordinary load path, inside a database write - and the write is not incidental.
+                ///
+                /// Retention lives in the config dump, so a merge that captures the bytes in memory without persisting the
+                /// dump would be lost on the next launch: the backfill would appear to work and silently not. Going through
+                /// the normal handling path is what makes the capture durable
+                _ = try await dependencies[singleton: .storage].write { db in
+                    try dependencies.mutate(cache: .libSession) { cache in
+                        try cache.handleConfigMessages(db, swarmPublicKey: swarmPublicKey, messages: messages)
+                    }
                 }
-            } ?? false
 
-            let stillMissing: Set<String> = dependencies.mutate(cache: .libSession) { cache in
-                missingBytes.subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
+                stillMissing = dependencies.mutate(cache: .libSession) { cache in
+                    stillMissing.subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
+                }
+
+                if stillMissing.isEmpty { break }
             }
+            catch {
+                /// A node that did not answer, or whose answer we could not take in, might hold the bytes
+                everyNodeAnswered = false
+                Log.warn(.cat, "Keys backfill for \(swarmPublicKey) got no answer from \(node.ed25519PubkeyHex) due to error: \(error).")
+            }
+        }
 
-            switch stillMissing.isEmpty {
-                case true:
-                    /// The record says the bytes are absent, and they no longer are. Left standing it would still read as
-                    /// "nobody can repair this" to the force rekey
-                    await dependencies[singleton: .configRecovery].clearKeysBackfillFailed(swarmPublicKey: swarmPublicKey)
-                    Log.info(.cat, "Keys backfill captured bytes for \(missingBytes.count) hash(es) on \(swarmPublicKey).")
+        guard stillMissing == missingBytes else {
+            Log.info(.cat, "Keys backfill captured bytes for \(missingBytes.count - stillMissing.count) of \(missingBytes.count) hash(es) on \(swarmPublicKey).")
+            return .captured
+        }
 
-                case false:
-                    /// A fetch that returned messages and still left bytes missing is also an attempt that failed.
-                    /// Recording only the empty case would leave this group looking un-attempted forever, which is the one
-                    /// state the force rekey's precondition exists to distinguish
-                    await dependencies[singleton: .configRecovery].markKeysBackfillFailed(swarmPublicKey: swarmPublicKey)
-                    Log.warn(.cat, "Keys backfill captured \(missingBytes.count - stillMissing.count) of \(missingBytes.count) hash(es) on \(swarmPublicKey) (complete merge: \(tookInEverything)).")
+        guard everyNodeAnswered, !answered.isEmpty else {
+            Log.info(.cat, "Keys backfill for \(swarmPublicKey) captured nothing, but not every node answered.")
+            return .inconclusive
+        }
+
+        /// Every node on our list answered empty. Only the swarm as the network reports it now can say that was every member
+        do {
+            let members: Set<String> = try await fetchSwarmMembers()
+
+            guard !members.isEmpty, members.isSubset(of: answered) else {
+                Log.info(.cat, "Keys backfill for \(swarmPublicKey) captured nothing, and \(members.subtracting(answered).count) swarm member(s) were not asked.")
+                return .inconclusive
             }
         }
         catch {
-            /// A failed read changes nothing and is already barred for the interval - the hashes stay eligible for the next
-            /// attempt after it lapses
-            Log.warn(.cat, "Keys backfill failed for \(swarmPublicKey) due to error: \(error).")
+            Log.warn(.cat, "Keys backfill for \(swarmPublicKey) could not confirm the swarm's members due to error: \(error).")
+            return .inconclusive
         }
+
+        Log.info(.cat, "Keys backfill for \(swarmPublicKey) found nothing on any of \(answered.count) node(s); \(missingBytes.count) hash(es) remain without bytes.")
+        return .failed
     }
 
     /// Re-store any config messages this swarm has told us it no longer holds
@@ -720,22 +773,6 @@ public extension ConfigRecovery {
         /// exists to enable. Same one-hour interval, different subject
         private var keysBackfillBarredUntil: [String: Date] = [:]
 
-        /// Swarms where a keys backfill has run and come back with nothing
-        ///
-        /// Set for a swarm once a backfill has run and the bytes are still absent - whether the fetch came back empty or
-        /// returned messages that did not restore them. Both are the same fact: we looked, and they are not here.
-        ///
-        /// A different question from the bar above, and they must not be collapsed. The bar governs how often the backfill
-        /// retries; this records whether it has already tried and failed, which is the only thing that separates "nobody has
-        /// repaired this group" from "nobody can" - the pair the force rekey turns on.
-        ///
-        /// In-memory and session-scoped, deliberately. A persisted "tried and failed" is a sticky negative that would let
-        /// an irreversible, universally-visible rekey fire on evidence gathered weeks ago, after the swarm has changed
-        /// underneath it. Session scope fails closed: after a relaunch the rekey waits until a backfill in this session has
-        /// looked and found nothing, which can be the first poll's own backfill - so a relaunch withholds a rekey only until
-        /// fresh evidence exists, not for any fixed number of polls. Cleared when a backfill captures the bytes, and the rekey
-        /// re-reads the retained bytes itself, so this is never the only thing standing between it and a group that has them
-        private var keysBackfillFailed: Set<String> = []
 
         // MARK: - Functions
 
@@ -751,17 +788,6 @@ public extension ConfigRecovery {
             return true
         }
 
-        public func markKeysBackfillFailed(swarmPublicKey: String) {
-            keysBackfillFailed.insert(swarmPublicKey)
-        }
-
-        public func clearKeysBackfillFailed(swarmPublicKey: String) {
-            keysBackfillFailed.remove(swarmPublicKey)
-        }
-
-        public func keysBackfillHasFailed(swarmPublicKey: String) -> Bool {
-            return keysBackfillFailed.contains(swarmPublicKey)
-        }
 
         public func beginPoll(swarmPublicKey: String) -> PollToken {
             let next: PollToken = (currentPollToken[swarmPublicKey]?.next ?? PollToken.first)
@@ -924,15 +950,6 @@ public protocol ConfigRecoveryStoreType: Actor {
     /// Records the attempt as it grants it - a backfill that finds nothing must still bar, or a group whose keys really are
     /// gone re-polls forever
     func beginKeysBackfill(swarmPublicKey: String, now: Date, interval: TimeInterval) -> Bool
-
-    /// Record that a keys backfill ran for this swarm and found nothing to capture
-    func markKeysBackfillFailed(swarmPublicKey: String)
-
-    /// Record that a keys backfill captured every byte it was missing for this swarm
-    func clearKeysBackfillFailed(swarmPublicKey: String)
-
-    /// Whether a keys backfill has already run for this swarm and left the bytes absent
-    func keysBackfillHasFailed(swarmPublicKey: String) -> Bool
 
     /// Open a poll for this swarm, returning the token that identifies it
     func beginPoll(swarmPublicKey: String) -> ConfigRecovery.PollToken

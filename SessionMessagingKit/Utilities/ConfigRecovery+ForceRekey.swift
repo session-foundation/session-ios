@@ -28,11 +28,10 @@ public extension ConfigRecovery {
 
     /// Rekey the group so its members get usable keys again
     ///
-    /// The caller must already have established that a backfill ran and left the bytes absent, and that detection says the
-    /// swarm has lost them - i.e. *nobody has it and it is gone*. Both of those are older than this call: the detection was
-    /// made from the bytes held when the poll began, and the backfill record from whenever a backfill last came up empty. So
-    /// the bytes are checked again here, against the state after this poll's own backfill, alongside what is this function's
-    /// own: that we are an admin, and that we have not just done this.
+    /// The caller must already have established that this poll's backfill asked every member of the swarm and none had the
+    /// bytes, and that detection says the swarm has lost them - i.e. *nobody has it and it is gone*. The detection is older
+    /// than this call, made from the bytes held when the poll began, so the bytes are checked again here against the state
+    /// after the backfill, alongside what is this function's own: that we are an admin, and that we have not just done this.
     ///
     /// Admin-only, and a member must not appear to try. A member cannot produce a keys message at all, so a member reaching
     /// the rekey would generate auth failures rather than a repair.

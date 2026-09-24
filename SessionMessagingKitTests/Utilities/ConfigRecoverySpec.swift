@@ -3,13 +3,13 @@
 import Foundation
 import UIKit
 import SessionUtil
-import SessionNetworkingKit
 import SessionUtilitiesKit
 import TestUtilities
 
 import Quick
 import Nimble
 
+@testable import SessionNetworkingKit
 @testable import SessionMessagingKit
 
 /// Covers the guards, the expired-group rule and the recovery action - vectors V10-V13g and V16-V21; the detection rule
@@ -760,11 +760,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// play and this would be measuring `V14` instead
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
 
-                await ConfigRecovery.backfillKeysIfNeeded(
-                    swarmPublicKey: fixture.groupSwarm,
-                    fetchKeysMessages: { fetchCount += 1; return [fixture.keysMessage(hash: "K1")] },
-                    using: fixture.dependencies
-                )
+                await fixture.backfill { _ in fetchCount += 1; return [fixture.keysMessage(hash: "K1")] }
 
                 /// It went and looked...
                 expect(fetchCount).to(equal(1))
@@ -783,13 +779,10 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// and the one where the read is never going to succeed
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
 
-                for _ in 0..<2 {
-                    await ConfigRecovery.backfillKeysIfNeeded(
-                        swarmPublicKey: fixture.groupSwarm,
-                        fetchKeysMessages: { fetchCount += 1; return [] },
-                        using: fixture.dependencies
-                    )
-                }
+                /// Every node answered and none had it, so this is a failure - and the next poll inside the bar does not
+                /// look again
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.failed))
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.notAttempted))
 
                 /// Twice asked, once fetched - the bar is claimed by the attempt, not by its result
                 expect(fetchCount).to(equal(1))
@@ -798,11 +791,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// with the same green: a group whose keys later return to the swarm would never be looked at again
                 fixture.dependencies.dateNow = fixture.now.addingTimeInterval(3601)
 
-                await ConfigRecovery.backfillKeysIfNeeded(
-                    swarmPublicKey: fixture.groupSwarm,
-                    fetchKeysMessages: { fetchCount += 1; return [] },
-                    using: fixture.dependencies
-                )
+                await fixture.backfill { _ in fetchCount += 1; return [] }
 
                 expect(fetchCount).to(equal(2))
 
@@ -812,15 +801,11 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasNotCalled(timeout: .milliseconds(100))
             }
 
-            // MARK: -- clears the failure record once a backfill captures the bytes
-            it("clears the failure record once a backfill captures the bytes") {
-                /// The record means "we looked and the bytes are not here", which the force rekey reads as nobody being able to
-                /// repair the group. Once a backfill has captured them that is false, and left standing it would outlive the
-                /// fact it records for the rest of the session
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
+            // MARK: -- V25h captures from another node when the first has nothing
+            it("V25h captures from another node when the first has nothing") {
+                /// One node lacking the message says nothing about the others, and every other member's poll renews its TTL
+                /// on the nodes that do hold it
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
-
-                /// Absent when the backfill decides to fetch, present once the fetched message has merged
                 var bytesReads: Int = 0
                 try await fixture.mockLibSessionCache
                     .when { $0.recoverableKeysHashes(for: .any) }
@@ -828,16 +813,49 @@ class ConfigRecoverySpec: AsyncSpec {
                         bytesReads += 1
                         return (bytesReads == 1 ? [] : ["K1"])
                     }
+                var asked: [String] = []
 
-                await ConfigRecovery.backfillKeysIfNeeded(
-                    swarmPublicKey: fixture.groupSwarm,
-                    fetchKeysMessages: { [fixture.keysMessage(hash: "K1")] },
-                    using: fixture.dependencies
-                )
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill(
+                    nodes: [fixture.node("a"), fixture.node("b"), fixture.node("c")]
+                ) { node in
+                    asked.append(node.ed25519PubkeyHex)
+                    return (node == fixture.node("b") ? [fixture.keysMessage(hash: "K1")] : [])
+                }
 
-                expect(bytesReads).to(equal(2))
-                await expect { await fixture.store.keysBackfillHasFailed(swarmPublicKey: fixture.groupSwarm) }
-                    .to(beFalse())
+                expect(outcome).to(equal(.captured))
+
+                /// It stopped once nothing was missing
+                expect(asked).to(equal([fixture.node("a").ed25519PubkeyHex, fixture.node("b").ed25519PubkeyHex]))
+            }
+
+            // MARK: -- V25i is inconclusive when a node did not answer
+            it("V25i is inconclusive when a node did not answer") {
+                /// The node that timed out may be the one holding the message, so nothing here says nobody has it
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill(
+                    nodes: [fixture.node("a"), fixture.node("b")]
+                ) { node in
+                    guard node != fixture.node("b") else { throw TestError.mock }
+
+                    return []
+                }
+
+                expect(outcome).to(equal(.inconclusive))
+            }
+
+            // MARK: -- V25j is inconclusive when the current swarm has a member nobody asked
+            it("V25j is inconclusive when the current swarm has a member nobody asked") {
+                /// The nodes asked come from a cached list that sheds a node when it collects strikes, so a node that timed
+                /// out last time can be missing from this list. Every node on it answering empty is then not every member
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill(
+                    nodes: [fixture.node("a"), fixture.node("b")],
+                    members: [fixture.node("a").ed25519PubkeyHex, fixture.node("b").ed25519PubkeyHex, fixture.node("c").ed25519PubkeyHex]
+                ) { _ in [] }
+
+                expect(outcome).to(equal(.inconclusive))
             }
 
             // MARK: -- V24b does not fetch at all when the bytes are already held
@@ -847,11 +865,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// namespace read every poll for every healthy group
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: ["K1"])
 
-                await ConfigRecovery.backfillKeysIfNeeded(
-                    swarmPublicKey: fixture.groupSwarm,
-                    fetchKeysMessages: { fetchCount += 1; return [fixture.keysMessage(hash: "K1")] },
-                    using: fixture.dependencies
-                )
+                await fixture.backfill { _ in fetchCount += 1; return [fixture.keysMessage(hash: "K1")] }
 
                 expect(fetchCount).to(equal(0))
             }
@@ -863,11 +877,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// backfill itself consumed none of recovery's budget for them
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
 
-                await ConfigRecovery.backfillKeysIfNeeded(
-                    swarmPublicKey: fixture.groupSwarm,
-                    fetchKeysMessages: { fetchCount += 1; return [fixture.keysMessage(hash: "K1")] },
-                    using: fixture.dependencies
-                )
+                await fixture.backfill { _ in fetchCount += 1; return [fixture.keysMessage(hash: "K1")] }
 
                 /// A later poll finding those hashes gone now has bytes to work with, which it did not before
                 let report: ConfigRecovery.DetectionReport = ConfigRecovery.DetectionReport(
@@ -969,7 +979,6 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// group nobody has looked at yet, and rekeying that group throws away keys a backfill would have restored
                 try await fixture.stubRekey(isAdmin: true)
                 let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
                 await ConfigRecovery.forceRekeyIfPossible(
                     swarmPublicKey: fixture.groupSwarm,
@@ -988,7 +997,6 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// repair - "must not appear to try" is the requirement, not merely "must not succeed"
                 try await fixture.stubRekey(isAdmin: false)
                 let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
                 await ConfigRecovery.forceRekeyIfPossible(
                     swarmPublicKey: fixture.groupSwarm,
@@ -1007,7 +1015,6 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// anyone added while it was away, and `rekey` encrypts the new key to exactly the view it is handed - so
                 /// rekeying from a stale view silently excludes those members
                 try await fixture.stubRekey(isAdmin: true)
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
                 /// A poll that ran and never reached levelness - the swarm was polled, nothing marked it
                 let token: ConfigRecovery.PollToken = await fixture.store
@@ -1045,7 +1052,6 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// Between the two polls a member may have been added and not yet merged, and the rekey would encrypt to a
                 /// members view that predates them
                 try await fixture.stubRekey(isAdmin: true)
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
                 let firstPoll: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
                 let secondPoll: ConfigRecovery.PollToken = await fixture.store
@@ -1092,6 +1098,31 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
+            // MARK: -- V25f is not made stale by another swarm's poll
+            it("V25f is not made stale by another swarm's poll") {
+                /// Poll tokens are per swarm. A single counter shared by every swarm would let any other poll invalidate this
+                /// one's mark moments after it was made, and a device in more than one group would never rekey - silently,
+                /// since a refusal looks exactly like a guard doing its job
+                try await fixture.stubRekey(isAdmin: true)
+                let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
+
+                _ = await fixture.store.beginPoll(swarmPublicKey: fixture.userSwarm)
+
+                await expect {
+                    await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupSwarm, asOf: token)
+                }.to(beTrue())
+
+                await ConfigRecovery.forceRekeyIfPossible(
+                    swarmPublicKey: fixture.groupSwarm,
+                    pollToken: token,
+                    using: fixture.dependencies
+                )
+
+                await fixture.mockLibSessionCache
+                    .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
+            }
+
             // MARK: -- does not rekey while this device still holds keys bytes
             it("does not rekey while this device still holds keys bytes") {
                 /// The detection and the backfill record are both older than the rekey: the detection was built from the bytes
@@ -1103,7 +1134,6 @@ class ConfigRecoverySpec: AsyncSpec {
                     .when { $0.recoverableKeysHashes(for: .any) }
                     .thenReturn(["K1"])
                 let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
                 await ConfigRecovery.forceRekeyIfPossible(
                     swarmPublicKey: fixture.groupSwarm,
@@ -1139,7 +1169,6 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// late. The guard's state lives with the rekey so that removing the rekey removes it
                 try await fixture.stubRekey(isAdmin: true)
                 let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
-                await fixture.store.markKeysBackfillFailed(swarmPublicKey: fixture.groupSwarm)
 
                 for _ in 0..<3 {
                     await ConfigRecovery.forceRekeyIfPossible(
@@ -1716,6 +1745,36 @@ private class ConfigRecoveryTestFixture: FixtureBase {
                 ]
             )
         )!
+    }
+
+    /// A service node whose ed25519 key is `character` repeated
+    func node(_ character: Character) -> LibSession.Snode {
+        return LibSession.Snode(
+            ed25519PubkeyHex: String(repeating: character, count: 64),
+            ip: "1.1.1.1",
+            httpsPort: 10,
+            quicPort: 1,
+            version: "2.11.0",
+            swarmId: 1
+        )
+    }
+
+    /// Run the keys backfill over `nodes`, each answering with what `answer` returns for it, and with the current swarm
+    /// reported as `members` - by default exactly the nodes asked
+    @discardableResult func backfill(
+        nodes: [LibSession.Snode]? = nil,
+        members: Set<String>? = nil,
+        answer: (LibSession.Snode) throws -> [ConfigMessageReceiveJob.Details.MessageInfo]
+    ) async -> ConfigRecovery.KeysBackfillOutcome {
+        let nodes: [LibSession.Snode] = (nodes ?? [node("a")])
+
+        return await ConfigRecovery.backfillKeysIfNeeded(
+            swarmPublicKey: groupSwarm,
+            swarm: { nodes },
+            fetchKeysMessages: { try answer($0) },
+            fetchSwarmMembers: { members ?? Set(nodes.map { $0.ed25519PubkeyHex }) },
+            using: dependencies
+        )
     }
 
     /// A keys message as the backfill fetch would hand it back
