@@ -158,8 +158,8 @@ class SwarmPollerSpec: AsyncSpec {
         describe("a SwarmPoller deciding whether local state is level with the swarm") {
             // MARK: -- when every namespace answered with no messages
             context("when every namespace answered with no messages") {
-                // MARK: ---- V22 treats the local state as level with the swarm
-                it("V22 treats the local state as level with the swarm") {
+                // MARK: ---- treats the local state as level with the swarm
+                it("treats the local state as level with the swarm") {
                     try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
 
                     /// Not `try?` - if the poll fails, the flag would be unset for the wrong reason and this test would be
@@ -174,8 +174,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when every namespace failed
             context("when every namespace failed") {
-                // MARK: ---- V22a does not treat the local state as level with the swarm
-                it("V22a does not treat the local state as level with the swarm") {
+                // MARK: ---- does not treat the local state as level with the swarm
+                it("does not treat the local state as level with the swarm") {
                     /// A failed retrieve is dropped from the response entirely, so this arrives with the same message count
                     /// as a swarm that genuinely holds nothing. It tells us nothing about swarm state, and treating it as
                     /// "level" would let recovery run on the strength of a total failure
@@ -193,15 +193,15 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when a failed poll is followed by a clean one
             context("when a failed poll is followed by a clean one") {
-                // MARK: ---- V22e treats the local state as level, because a failed poll lost no information
-                it("V22e treats the local state as level, because a failed poll lost no information") {
+                // MARK: ---- treats the local state as level, because a failed poll lost no information
+                it("treats the local state as level, because a failed poll lost no information") {
                     /// The narrowing that keeps the incomplete-merge stickiness honest: a failed fetch must not withdraw
                     /// the swarm for the session. Nothing was consumed - the read cursor never moved - so a later successful
                     /// poll is free to establish that we're level.
                     ///
                     /// Only an incomplete *merge* is sticky, and only because that one advances the cursor past a message it
                     /// then fails to take in. Without this test, widening the stickiness to "any not-level verdict" would pass
-                    /// every other vector while disabling recovery for a session over a single network blip
+                    /// every other test while disabling recovery for a session over a single network blip
                     try await fixture.stubPoll(namespacesAnswer: .allFailed)
                     _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
@@ -220,8 +220,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when recovery has work and it fails
             context("when recovery has work and it fails") {
-                // MARK: ---- V13f completes the poll normally regardless
-                it("V13f completes the poll normally regardless") {
+                // MARK: ---- completes the poll normally regardless
+                it("completes the poll normally regardless") {
                     /// Recovery is a best-effort repair that RIDES ON the poll, so it must never be able to fail the thing it
                     /// depends on - a recovery step that stops polling removes its own precondition and takes everything else
                     /// polling does with it (messages, merges, the failure counter).
@@ -279,11 +279,11 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when one config namespace failed and another returned a config message
             context("when one config namespace failed and another returned a config message") {
-                // MARK: ---- V22b holds at the merge marker too, not just the empty-poll one
-                it("V22b holds at the merge marker too, not just the empty-poll one") {
-                    /// There are two places that mark the swarm level, and `V22b` only ever reached one. The empty-poll
-                    /// marker is gated on every requested config namespace having answered; the merge marker - reached when a
-                    /// config message *did* come back and merged completely - was not gated at all.
+                // MARK: ---- holds at the merge marker too, not just the empty-poll one
+                it("holds at the merge marker too, not just the empty-poll one") {
+                    /// There are two places that mark the swarm level: one for a poll that returned no config messages, and one
+                    /// for a poll whose config messages all merged. Both must be gated on every requested config namespace
+                    /// having answered, and only a poll that also returned something mergeable reaches the second.
                     ///
                     /// The state that separates them is this one: one config namespace's retrieve failed while another returned
                     /// something mergeable. A fixture returning an empty retrieve for every namespace it does not fail cannot
@@ -301,7 +301,7 @@ class SwarmPollerSpec: AsyncSpec {
                     _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
                         .toNot(throwError())
 
-                    /// Assert the premise first. This vector is only about the merge marker, and the merge marker is only
+                    /// Assert the premise first. This test is only about the merge marker, and the merge marker is only
                     /// reached if a config message was actually handed to `handleConfigMessages`. Without this the test passes
                     /// whenever the message failed to parse, which looks identical from the outside
                     await fixture.mockLibSessionCache
@@ -309,7 +309,7 @@ class SwarmPollerSpec: AsyncSpec {
                         .wasCalled(atLeast: 1, timeout: .milliseconds(500))
 
                     /// The merge took in everything it was given - but it was not *given* what the failed namespace holds, and
-                    /// that is the whole point of §4.1. A complete merge of a partial answer is not levelness
+                    /// and levelness is about what the swarm holds. A complete merge of a partial answer is not levelness
                     await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
                         .to(beFalse())
                 }
@@ -317,8 +317,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when only some namespaces answered
             context("when only some namespaces answered") {
-                // MARK: ---- V22b does not treat the local state as level with the swarm
-                it("V22b does not treat the local state as level with the swarm") {
+                // MARK: ---- does not treat the local state as level with the swarm
+                it("does not treat the local state as level with the swarm") {
                     /// A partial answer leaves us ignorant about the namespaces which didn't reply, so it can't establish
                     /// that we're up to date either
                     try await fixture.stubPoll(namespacesAnswer: .firstConfigNamespaceFailed)
@@ -396,8 +396,8 @@ class SwarmPollerSpec: AsyncSpec {
         describe("a group poll whose detection finds every keys hash expired") {
             // MARK: -- when every member of the swarm answers with nothing
             context("when every member of the swarm answers with nothing") {
-                // MARK: ---- V25 rekeys once as the admin
-                it("V25 rekeys once as the admin") {
+                // MARK: ---- rekeys once as the admin
+                it("rekeys once as the admin") {
                     try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
 
                     _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
@@ -410,8 +410,8 @@ class SwarmPollerSpec: AsyncSpec {
                         .wasCalled(exactly: 1, timeout: .milliseconds(500))
                 }
 
-                // MARK: ---- V24a does not ask again on the next poll
-                it("V24a does not ask again on the next poll") {
+                // MARK: ---- does not ask again on the next poll
+                it("does not ask again on the next poll") {
                     try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
 
                     _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
@@ -426,8 +426,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when the first node has nothing and another has the keys message
             context("when the first node has nothing and another has the keys message") {
-                // MARK: ---- V25h takes the bytes from that node and does not rekey
-                it("V25h takes the bytes from that node and does not rekey") {
+                // MARK: ---- takes the bytes from that node and does not rekey
+                it("takes the bytes from that node and does not rekey") {
                     /// One node lacking the message says nothing about the others. The bytes come back through the ordinary
                     /// merge, inside a database write, and the ordinary re-store puts them back on the swarm
                     try await fixture.stubGroupPollWithKeysExpired(
@@ -454,8 +454,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when a node does not answer
             context("when a node does not answer") {
-                // MARK: ---- V25i does not rekey
-                it("V25i does not rekey") {
+                // MARK: ---- does not rekey
+                it("does not rekey") {
                     /// The node that timed out may be the one holding the message
                     try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .timesOut])
 
@@ -471,8 +471,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when a node that did not answer has strikes against it on the next attempt
             context("when a node that did not answer has strikes against it on the next attempt") {
-                // MARK: ---- V25j asks it again and does not rekey without its answer
-                it("V25j asks it again and does not rekey without its answer") {
+                // MARK: ---- asks it again and does not rekey without its answer
+                it("asks it again and does not rekey without its answer") {
                     /// The first attempt has a node time out, which earns it strikes, and the network's strike-filtered
                     /// swarm then leaves it out. An hour later the other nodes answer empty again - and if the list the
                     /// backfill asks from were strike-filtered, that would read as every node answering. The backfill asks
@@ -497,8 +497,8 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- when a failed backfill was refused a rekey and the next poll is inside the bar
             context("when a failed backfill was refused a rekey and the next poll is inside the bar") {
-                // MARK: ---- V25k does not rekey on the remembered failure
-                it("V25k does not rekey on the remembered failure") {
+                // MARK: ---- does not rekey on the remembered failure
+                it("does not rekey on the remembered failure") {
                     /// The first poll's backfill fails, but one config namespace's retrieve failed too, so the poll is not level
                     /// and the rekey refuses. The next poll is level, but its backfill is barred and does not run - and in the
                     /// hour since the failure a peer may have put the message back. Only a failure from this poll's own attempt

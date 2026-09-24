@@ -12,11 +12,11 @@ import Nimble
 @testable import SessionNetworkingKit
 @testable import SessionMessagingKit
 
-/// Covers the guards, the expired-group rule and the recovery action - vectors V10-V13g and V16-V21; the detection rule
-/// itself (V1-V9, V14-V15) is in `ConfigExpiryDetectionSpec`, and the "is our state level" decision (V22-V22e) is in
-/// `SwarmPollerSpec`, driven through the real poll path
+/// Covers the guards, the expired-group rule and the recovery action; the detection rule itself is in
+/// `ConfigExpiryDetectionSpec`, and the "is our state level" decision is in `SwarmPollerSpec`, driven through the real poll
+/// path
 ///
-/// These vectors exist because the logic is implemented independently on iOS, Android and Desktop rather than being shared in
+/// These tests exist because the logic is implemented independently on iOS, Android and Desktop rather than being shared in
 /// `libSession`, so they are the only thing keeping the three consistent. Do not relax one to make it pass.
 class ConfigRecoverySpec: AsyncSpec {
     override class func spec() {
@@ -84,8 +84,8 @@ class ConfigRecoverySpec: AsyncSpec {
 
             // MARK: -- when deciding whether a group is expired
             context("when deciding whether a group is expired") {
-                // MARK: ---- V16 flags expired when every keys hash is missing
-                it("V16 flags expired when every keys hash is missing") {
+                // MARK: ---- flags expired when every keys hash is missing
+                it("flags expired when every keys hash is missing") {
                     let report: ConfigRecovery.DetectionReport = fixture.report(
                         missing: ["K1", "K2"],
                         activeHashesByVariant: [.groupKeys: ["K1", "K2"]]
@@ -95,8 +95,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     expect(report.recoverableMissingHashes).to(beEmpty())
                 }
 
-                // MARK: ---- V16a does not flag expired when one keys hash survives
-                it("V16a does not flag expired when one keys hash survives") {
+                // MARK: ---- does not flag expired when one keys hash survives
+                it("does not flag expired when one keys hash survives") {
                     /// Tested explicitly because with a single keys hash "all missing" and "any missing" coincide and the
                     /// difference is invisible - and several keys hashes is the normal case, since a generation is one rekey
                     /// message plus N `key_supplement` messages
@@ -108,8 +108,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     expect(report.keysVerdict).to(equal(.notExpired))
                 }
 
-                // MARK: ---- V19 leaves the flag alone when only groupInfo is missing
-                it("V19 leaves the flag alone when only groupInfo is missing") {
+                // MARK: ---- leaves the flag alone when only groupInfo is missing
+                it("leaves the flag alone when only groupInfo is missing") {
                     /// The keys config alone decides expiry; `groupInfo` absence drives recovery instead. This needs per-config
                     /// attribution - a flat union of the hashes could not tell these apart
                     let report: ConfigRecovery.DetectionReport = fixture.report(
@@ -121,13 +121,13 @@ class ConfigRecoverySpec: AsyncSpec {
                     expect(report.recoverableMissingHashes).to(equal(["I1"]))
                 }
 
-                // MARK: ---- V23 recovers the keys instead of flagging expired when the bytes are held
-                it("V23 recovers the keys instead of flagging expired when the bytes are held") {
+                // MARK: ---- recovers the keys instead of flagging expired when the bytes are held
+                it("recovers the keys instead of flagging expired when the bytes are held") {
                     /// A keys message is admin-signed and cannot be regenerated, but the retained bytes can be pushed back
                     /// unchanged - same hash, no signature needed - which is what lets a member repair a group.
                     ///
                     /// The fixture holds a `groupInfo` hash as well as the keys ones, deliberately. With keys hashes alone
-                    /// and all of them missing, `V14`'s empty-ask rule would be in play instead and this would be testing that
+                    /// and all of them missing, the empty-ask rule would be in play instead and this would be testing that
                     let report: ConfigRecovery.DetectionReport = ConfigRecovery.DetectionReport(
                         detection: .checked(missingHashes: ["K1", "K2"]),
                         activeHashesByVariant: [.groupKeys: ["K1", "K2"], .groupInfo: ["I1"]],
@@ -138,21 +138,21 @@ class ConfigRecoverySpec: AsyncSpec {
                     /// so a later poll seeing the keys present clears it reactively
                     expect(report.keysVerdict).to(equal(.noVerdict))
 
-                    /// And the keys hashes are offered for re-store - `V16` forbids that only when the bytes are absent
+                    /// And the keys hashes are offered for re-store - the plain expired verdict forbids that only when the bytes are absent
                     expect(report.recoverableMissingHashes).to(equal(["K1", "K2"]))
                 }
 
-                // MARK: ---- V23a still flags expired when no bytes are retained
-                it("V23a still flags expired when no bytes are retained") {
+                // MARK: ---- still flags expired when no bytes are retained
+                it("still flags expired when no bytes are retained") {
                     /// A group that loaded its keys before retention existed: active keys hashes, no bytes, so it cannot be
                     /// repaired by this device as it stands and the expired flag is the right answer *for this state*.
                     ///
-                    /// Not a permanent verdict - re-loading the message backfills the bytes and moves the group into `V23`'s
-                    /// population. This vector pins the no-bytes state, not the claim that the state is terminal.
+                    /// Not a permanent verdict - re-loading the message backfills the bytes and moves the group into the
+                    /// repairable case above. This test pins the no-bytes state, not the claim that the state is terminal.
                     ///
-                    /// Pins the absence of BYTES, not of detection. The detection is identical to `V23`'s - same missing
+                    /// Pins the absence of BYTES, not of detection. The detection is identical to the repairable case's - same missing
                     /// set, same active hashes - so the only term that differs is retention. A fixture that also broke the
-                    /// detection would be indistinguishable from `V16`
+                    /// detection would be indistinguishable from the plain every-hash-missing case
                     let report: ConfigRecovery.DetectionReport = ConfigRecovery.DetectionReport(
                         detection: .checked(missingHashes: ["K1", "K2"]),
                         activeHashesByVariant: [.groupKeys: ["K1", "K2"], .groupInfo: ["I1"]],
@@ -163,8 +163,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     expect(report.recoverableMissingHashes).to(beEmpty())
                 }
 
-                // MARK: ---- V23b retains and re-stores a supplemental, not just the rekey
-                it("V23b retains and re-stores a supplemental, not just the rekey") {
+                // MARK: ---- retains and re-stores a supplemental, not just the rekey
+                it("retains and re-stores a supplemental, not just the rekey") {
                     /// Pins that retention is hash-keyed, not generation-keyed. A generation is one rekey plus every
                     /// supplemental issued against it, but `active_key_messages()` carries no generation, so "is this
                     /// generation complete" is not a question this layer can ask. What it *can* pin is that a supplemental is
@@ -266,13 +266,13 @@ class ConfigRecoverySpec: AsyncSpec {
                     ).to(equal(.noVerdict))
                 }
 
-                // MARK: ---- V16b defers to the first-poll check when the device holds no keys hashes
-                it("V16b defers to the first-poll check when the device holds no keys hashes") {
+                // MARK: ---- defers to the first-poll check when the device holds no keys hashes
+                it("defers to the first-poll check when the device holds no keys hashes") {
                     /// With no keys hashes there was nothing to ask about, so detection is *structurally silent* rather than
                     /// reassuring - the existing "no config messages in the first poll" check in `GroupPoller.pollerDidStart`
                     /// remains the authority.
                     ///
-                    /// This is about which check holds AUTHORITY, not about the request - that is `V14`, where no expire
+                    /// This is about which check holds AUTHORITY, not about the request - that is the empty-ask case, where no expire
                     /// sub-request is sent at all. Here a conclusive detection did come back and did report a missing hash; the
                     /// only thing that defers is the expired verdict.
                     ///
@@ -281,8 +281,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     /// expired on the strength of a question it never asked
                     let activeHashesByVariant: [ConfigDump.Variant: Set<String>] = [.groupInfo: ["I1"]]
 
-                    /// Assert the premise before the outcome - the vector is "a device holding no keys hashes", so if the fixture
-                    /// quietly held one this would be testing `V19` instead
+                    /// Assert the premise before the outcome - the case is "a device holding no keys hashes", so if the fixture
+                    /// quietly held one this would be testing the info-only case instead
                     expect(activeHashesByVariant[.groupKeys]).to(beNil())
 
                     let report: ConfigRecovery.DetectionReport = fixture.report(
@@ -292,7 +292,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                     expect(report.keysVerdict).to(equal(.noVerdict))
 
-                    /// Not `V14`: the detection *was* conclusive and recovery still proceeds for the non-keys config. Only the
+                    /// Not the empty-ask case: the detection *was* conclusive and recovery still proceeds for the non-keys config. Only the
                     /// expired verdict defers
                     expect(report.recoverableMissingHashes).to(equal(["I1"]))
 
@@ -307,7 +307,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                     /// Note: The apply side (`applyKeysVerdictIfNeeded` writing nothing for `noVerdict`) is not asserted
                     /// here - this fixture has no database, and the flag write goes through `updateAllAndConfig`. Recorded
-                    /// rather than faked; the verdict itself is where the vector's discrimination lives
+                    /// rather than faked; the verdict itself is where this test's discrimination lives
                 }
             }
         }
@@ -316,8 +316,8 @@ class ConfigRecoverySpec: AsyncSpec {
         describe("the ConfigRecovery store") {
             // MARK: -- when checking the level-with-swarm guard
             context("when checking the level-with-swarm guard") {
-                // MARK: ---- V10 refuses to recover before our state is known to be level
-                it("V10 refuses to recover before our state is known to be level") {
+                // MARK: ---- refuses to recover before our state is known to be level
+                it("refuses to recover before our state is known to be level") {
                     /// The hash is detected as missing, but recovery must not run - a device that re-stores before it has
                     /// seen what the swarm holds could put back state which has since been deliberately changed
                     await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
@@ -332,8 +332,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     await expect { await fixture.claim(["H2"]) }.to(equal(["H2"]))
                 }
 
-                // MARK: ---- V22d keeps a lossy merge disqualifying for the rest of the session
-                it("V22d keeps a lossy merge disqualifying for the rest of the session") {
+                // MARK: ---- keeps a lossy merge disqualifying for the rest of the session
+                it("keeps a lossy merge disqualifying for the rest of the session") {
                     /// The case a per-poll fix misses. A config message which parsed but failed to merge has already had its
                     /// `lastHash` advanced past it, so it is never offered again - which means the very next poll returns no
                     /// config messages and marks the swarm level. Correcting only the poll where the failure happened leaves
@@ -355,10 +355,10 @@ class ConfigRecoverySpec: AsyncSpec {
                     await expect { await fixture.claim(["H1"]) }.to(equal(["H1"]))
                 }
 
-                // MARK: ---- V10b does not let one swarm's clean poll satisfy another's precondition
-                it("V10b does not let one swarm's clean poll satisfy another's precondition") {
+                // MARK: ---- does not let one swarm's clean poll satisfy another's precondition
+                it("does not let one swarm's clean poll satisfy another's precondition") {
                     /// The precondition is *per swarm*, and a flat "we have polled successfully this session" flag passes every
-                    /// other vector in this file while failing only this one - `V10` never notices, because it asserts the state
+                    /// other test in this file while failing only this one - the not-yet-polled test never notices, because it asserts the state
                     /// before any poll has happened, which a global flag also gets right.
                     ///
                     /// The failure it guards against is the whole point of the precondition: polling swarm A tells us nothing
@@ -382,15 +382,15 @@ class ConfigRecoverySpec: AsyncSpec {
                     await fixture.release(claimed: ["H2"], stored: ["H2"], retryable: [])
                 }
 
-                // MARK: ---- V13 does not store it again straight away
-                it("V13 does not store it again straight away") {
+                // MARK: ---- does not store it again straight away
+                it("does not store it again straight away") {
                     /// A later poll reports the same hash missing again - which will happen, because the swarm takes time to
                     /// replicate the re-store - and it must not be sent a second time
                     await expect { await fixture.claim(["H2"]) }.to(beNil())
                 }
 
-                // MARK: ---- V13g stores it again once the bar interval has elapsed
-                it("V13g stores it again once the bar interval has elapsed") {
+                // MARK: ---- stores it again once the bar interval has elapsed
+                it("stores it again once the bar interval has elapsed") {
                     /// The bar is bounded in time, not scoped to the session. A session can outlive the 30-day TTL - a
                     /// backgrounded mobile client, or a desktop client which has no foreground gate - and in that window a hash
                     /// barred after a *successful* store can expire from the swarm a second time. A session-scoped bar blocks
@@ -441,8 +441,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     await fixture.release(claimed: ["H2"], stored: [], retryable: [])
                 }
 
-                // MARK: ---- V13e does not re-inspect it on the next poll
-                it("V13e does not re-inspect it on the next poll") {
+                // MARK: ---- does not re-inspect it on the next poll
+                it("does not re-inspect it on the next poll") {
                     /// This constrains the "a thrown inspection stays retryable" rule from the other side: that says *don't*
                     /// bar without a verdict, this says *do* bar on a real one. A fix for either that overshoots breaks the
                     /// other, and nothing else in the suite pins that boundary
@@ -465,9 +465,9 @@ class ConfigRecoverySpec: AsyncSpec {
                     await fixture.release(claimed: ["H2"], stored: [], retryable: ["H2"])
                 }
 
-                // MARK: ---- V13a retries the hash whose store failed
-                it("V13a retries the hash whose store failed") {
-                    /// The companion to V13, and the pair is the point: V13 asserts a stored hash isn't stored again, which
+                // MARK: ---- retries the hash whose store failed
+                it("retries the hash whose store failed") {
+                    /// The companion to the stored-hash test above, and the pair is the point: that one asserts a stored hash isn't stored again, which
                     /// passes just as happily on an implementation that bars a hash the moment it is *dispatched*. Only this
                     /// direction catches the over-holding version.
                     ///
@@ -484,8 +484,8 @@ class ConfigRecoverySpec: AsyncSpec {
                         .to(equal(["H2", "H3"]))
                 }
 
-                // MARK: ---- V13c doubles the deferral on each consecutive failure
-                it("V13c doubles the deferral on each consecutive failure") {
+                // MARK: ---- doubles the deferral on each consecutive failure
+                it("doubles the deferral on each consecutive failure") {
                     /// One failure has already happened, so the deferral is 60s. Each further failed round doubles it, which
                     /// matters most on a client with no foreground gate - there "for the session" means days, and a flat 60s
                     /// would be ~1,440 rounds per swarm per day
@@ -499,10 +499,10 @@ class ConfigRecoverySpec: AsyncSpec {
                         .to(equal(["H2"]))
                 }
 
-                // MARK: ---- V13d never stops retrying, however many rounds have failed
-                it("V13d never stops retrying, however many rounds have failed") {
+                // MARK: ---- never stops retrying, however many rounds have failed
+                it("never stops retrying, however many rounds have failed") {
                     /// The growth is a deferral, not a cap. An implementation that treats consecutive failures as a budget
-                    /// would pass every other vector here while permanently abandoning the swarm - which is the question worth
+                    /// would pass every other test here while permanently abandoning the swarm - which is the question worth
                     /// asking of every guard in this file: *which population does it exclude?* Here it is the swarms that have
                     /// failed the most, which are exactly the ones whose configs are most likely to be gone
                     var when: Date = fixture.now
@@ -608,8 +608,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(LibSession.Config.groupInfo(fixture.groupInfoConf).needsPush).to(beFalse())
             }
 
-            // MARK: -- V18 re-stores every part of a multipart config
-            it("V18 re-stores every part of a multipart config") {
+            // MARK: -- re-stores every part of a multipart config
+            it("re-stores every part of a multipart config") {
                 /// `libSession` returns `active_hashes()` as an unordered set, so a part hash cannot be mapped back to its
                 /// index in `push()`'s vector - every part of an affected config is re-stored rather than just the missing
                 /// ones. Storing a part which is still present is a no-op TTL refresh, so this is safe
@@ -619,8 +619,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(result.first?.allHashes).to(equal(["HASH-INFO"]))
             }
 
-            // MARK: -- V20 re-stores for a non-admin member
-            it("V20 re-stores for a non-admin member") {
+            // MARK: -- re-stores for a non-admin member
+            it("re-stores for a non-admin member") {
                 /// A member's dump retains the admin's signature, so its re-store reproduces byte-identical bytes and the
                 /// storage server accepts it under member auth - group recovery does not need an admin online
                 /// Positive proof the fixture really is the member view rather than the admin one
@@ -635,8 +635,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(result.first?.obsoleteHashes).to(beEmpty())
             }
 
-            // MARK: -- V23 generates keys recovery data from the retained bytes
-            it("V23 generates keys recovery data from the retained bytes") {
+            // MARK: -- generates keys recovery data from the retained bytes
+            it("generates keys recovery data from the retained bytes") {
                 /// `libSession` retains each active keys message verbatim, so the bytes can be pushed back unchanged -
                 /// same hash, no signature required - which is what lets a *member* repair a group's keys, and is why a keys
                 /// config is recoverable at all despite never being re-generatable from a dump.
@@ -662,14 +662,14 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(inspection.inspectionFailedHashes).to(beEmpty())
             }
 
-            // MARK: -- V11 skips a hash which is no longer one of the config's active hashes
-            it("V11 skips a hash which is no longer one of the config's active hashes") {
+            // MARK: -- skips a hash which is no longer one of the config's active hashes
+            it("skips a hash which is no longer one of the config's active hashes") {
                 /// Only re-store what the device believes is current - a superseded hash has no business being put back
                 expect(fixture.recoveryData(missing: ["HASH-OBSOLETE"])).to(beEmpty())
             }
 
-            // MARK: -- V12 skips a group which was kicked
-            it("V12 skips a group which was kicked") {
+            // MARK: -- skips a group which was kicked
+            it("skips a group which was kicked") {
                 try fixture.libSessionCache.markAsKicked(groupSessionIds: [fixture.groupSwarm])
 
                 expect(fixture.libSessionCache.wasKickedFromGroup(groupSessionId: fixture.groupSessionId)).to(beTrue())
@@ -712,8 +712,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(fixture.libSessionCache.activeHashesByVariant(for: fixture.groupSwarm)[.groupInfo]).to(beEmpty())
             }
 
-            // MARK: -- V22c reports a lossy merge rather than treating it as level with the swarm
-            it("V22c reports a lossy merge rather than treating it as level with the swarm") {
+            // MARK: -- reports a lossy merge rather than treating it as level with the swarm
+            it("reports a lossy merge rather than treating it as level with the swarm") {
                 /// Merging deliberately tolerates an individual message failing - one undecryptable config must not fail a
                 /// whole poll - so a successful call is not proof we incorporated what the swarm sent. A poll that dropped
                 /// a config message is exactly the state where our view is knowably stale, which is what the level-with-swarm
@@ -748,16 +748,16 @@ class ConfigRecoverySpec: AsyncSpec {
 
         // MARK: - backfilling keys bytes
         ///
-        /// B1. Retention captures a keys message's bytes when it is loaded, so a group that loaded its keys before
+        /// Retention captures a keys message's bytes when it is loaded, so a group that loaded its keys before
         /// retention existed holds the key and the hash and nothing behind them. Re-loading the message fixes that - the merge
         /// takes `insert_key`'s early return, a no-op for key state, and still captures the bytes.
         describe("backfilling keys bytes") {
             @TestState var fetchCount: Int! = 0
 
-            // MARK: -- V24 captures bytes for a hash it holds no bytes for
-            it("V24 captures bytes for a hash it holds no bytes for") {
+            // MARK: -- captures bytes for a hash it holds no bytes for
+            it("captures bytes for a hash it holds no bytes for") {
                 /// The device also holds a `groupInfo` hash on purpose - with keys hashes alone the empty-ask rule would be in
-                /// play and this would be measuring `V14` instead
+                /// play and this would be measuring the empty-ask rule instead
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
 
                 await fixture.backfill { _ in fetchCount += 1; return [fixture.keysMessage(hash: "K1")] }
@@ -772,8 +772,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
-            // MARK: -- V24a records the attempt even when the swarm has nothing
-            it("V24a records the attempt even when the swarm has nothing") {
+            // MARK: -- records the attempt even when the swarm has nothing
+            it("records the attempt even when the swarm has nothing") {
                 /// The keys message has expired from the swarm too, so there is nothing to capture. Without recording the
                 /// attempt this group re-reads the namespace on every poll forever - which is the case the bar exists for,
                 /// and the one where the read is never going to succeed
@@ -801,8 +801,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasNotCalled(timeout: .milliseconds(100))
             }
 
-            // MARK: -- V25h captures from another node when the first has nothing
-            it("V25h captures from another node when the first has nothing") {
+            // MARK: -- captures from another node when the first has nothing
+            it("captures from another node when the first has nothing") {
                 /// One node lacking the message says nothing about the others, and every other member's poll renews its TTL
                 /// on the nodes that do hold it
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
@@ -828,8 +828,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(asked).to(equal([fixture.node("a").ed25519PubkeyHex, fixture.node("b").ed25519PubkeyHex]))
             }
 
-            // MARK: -- V25i is inconclusive when a node did not answer
-            it("V25i is inconclusive when a node did not answer") {
+            // MARK: -- is inconclusive when a node did not answer
+            it("is inconclusive when a node did not answer") {
                 /// The node that timed out may be the one holding the message, so nothing here says nobody has it
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
 
@@ -844,10 +844,10 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(outcome).to(equal(.inconclusive))
             }
 
-            // MARK: -- V24b does not fetch at all when the bytes are already held
-            it("V24b does not fetch at all when the bytes are already held") {
-                /// The trigger is bytes-absent, not keys-related. A fixture that fires B1 regardless still passes `V24`,
-                /// so this is the vector that separates "runs when it should" from "runs always" - and running always means a
+            // MARK: -- does not fetch at all when the bytes are already held
+            it("does not fetch at all when the bytes are already held") {
+                /// The trigger is bytes-absent, not keys-related. A backfill that fires regardless still passes the capture test,
+                /// so this is the test that separates "runs when it should" from "runs always" - and running always means a
                 /// namespace read every poll for every healthy group
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: ["K1"])
 
@@ -856,8 +856,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(fetchCount).to(equal(0))
             }
 
-            // MARK: -- V24c feeds the ordinary re-store path rather than replacing it
-            it("V24c feeds the ordinary re-store path rather than replacing it") {
+            // MARK: -- feeds the ordinary re-store path rather than replacing it
+            it("feeds the ordinary re-store path rather than replacing it") {
                 /// The backfill restores the input and recovery does the work. A backfill that also re-stored would
                 /// duplicate recovery, so this pins both halves: the hashes it captured are now offerable to recovery, and the
                 /// backfill itself consumed none of recovery's budget for them
@@ -880,7 +880,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 /// Both halves, because either alone is satisfiable by the wrong implementation. A zero store count
                 /// passes an implementation that stored *instead of* fetching, and a fetch count alone says nothing about
-                /// whether it also re-stored. B1 is exactly one read and no writes to the swarm
+                /// whether it also re-stored. The backfill is exactly one read and no writes to the swarm
                 expect(fetchCount).to(equal(1))
                 await fixture.mockNetwork
                     .verify {
@@ -955,13 +955,13 @@ class ConfigRecoverySpec: AsyncSpec {
 
         // MARK: - force rekeying
         ///
-        /// B2. The last resort: the keys are gone from the swarm and a backfill has already established that no
+        /// The last resort: the keys are gone from the swarm and a backfill has already established that no
         /// re-read will bring them back. Kept behind a seam because it is the one write here that every member on every
-        /// version sees, and Morgan wants the option of withdrawing it.
+        /// version sees, so it can be withdrawn on its own.
         describe("force rekeying") {
-            // MARK: -- V25 rekeys when an admin has established nobody can restore the keys
-            it("V25 rekeys when an admin has established nobody can restore the keys") {
-                /// The precondition is B1-attempted-and-failed, not merely keys-missing. Keys-missing alone is true of a
+            // MARK: -- rekeys when an admin has established nobody can restore the keys
+            it("rekeys when an admin has established nobody can restore the keys") {
+                /// The precondition is a backfill that ran and failed, not merely keys missing. Keys-missing alone is true of a
                 /// group nobody has looked at yet, and rekeying that group throws away keys a backfill would have restored
                 try await fixture.stubRekey(isAdmin: true)
                 let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
@@ -977,8 +977,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
-            // MARK: -- V25a does not rekey, or try to, as a member
-            it("V25a does not rekey, or try to, as a member") {
+            // MARK: -- does not rekey, or try to, as a member
+            it("does not rekey, or try to, as a member") {
                 /// A member cannot produce a keys message, so reaching the rekey would generate auth failures rather than a
                 /// repair - "must not appear to try" is the requirement, not merely "must not succeed"
                 try await fixture.stubRekey(isAdmin: false)
@@ -995,8 +995,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasNotCalled(timeout: .milliseconds(100))
             }
 
-            // MARK: -- V25d does not rekey when this poll did not establish levelness
-            it("V25d does not rekey when this poll did not establish levelness") {
+            // MARK: -- does not rekey when this poll did not establish levelness
+            it("does not rekey when this poll did not establish levelness") {
                 /// A device that was not level with the swarm as of this poll may hold a `GroupMembers` view missing
                 /// anyone added while it was away, and `rekey` encrypts the new key to exactly the view it is handed - so
                 /// rekeying from a stale view silently excludes those members
@@ -1032,8 +1032,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
-            // MARK: -- V25e does not rekey on a level mark left by an earlier poll
-            it("V25e does not rekey on a level mark left by an earlier poll") {
+            // MARK: -- does not rekey on a level mark left by an earlier poll
+            it("does not rekey on a level mark left by an earlier poll") {
                 /// The case the sticky predicate cannot express: we *were* level, but not during the poll asking to rekey.
                 /// Between the two polls a member may have been added and not yet merged, and the rekey would encrypt to a
                 /// members view that predates them
@@ -1084,8 +1084,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
-            // MARK: -- V25f is not made stale by another swarm's poll
-            it("V25f is not made stale by another swarm's poll") {
+            // MARK: -- is not made stale by another swarm's poll
+            it("is not made stale by another swarm's poll") {
                 /// Poll tokens are per swarm. A single counter shared by every swarm would let any other poll invalidate this
                 /// one's mark moments after it was made, and a device in more than one group would never rekey - silently,
                 /// since a refusal looks exactly like a guard doing its job
@@ -1148,8 +1148,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
-            // MARK: -- V25c bounds rekeys rather than one per admin per poll
-            it("V25c bounds rekeys rather than one per admin per poll") {
+            // MARK: -- bounds rekeys rather than one per admin per poll
+            it("bounds rekeys rather than one per admin per poll") {
                 /// Several admins reach this in the same window - they poll the same swarm and see the same missing keys - and
                 /// a rekey is irreversible and visible to everyone, so doing it too often is materially worse than doing it
                 /// late. The guard's state lives with the rekey so that removing the rekey removes it
@@ -1250,8 +1250,8 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(100))
             }
 
-            // MARK: -- V13h chunks a recovery that exceeds the server's sub-request limit
-            it("V13h chunks a recovery that exceeds the server's sub-request limit") {
+            // MARK: -- chunks a recovery that exceeds the server's sub-request limit
+            it("chunks a recovery that exceeds the server's sub-request limit") {
                 /// The storage server rejects a batch of more than 20 sub-requests outright rather than truncating it, so
                 /// an unchunked recovery loses every store in it - and because a single config can split into ~66 parts, the
                 /// accounts with the most to lose are exactly the ones that would be rejected wholesale.
@@ -1286,8 +1286,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// lingers until its TTL. But a restore that did not land leaves the swarm still holding the state those
                 /// hashes belong to, and deleting them then removes data with nothing put back in its place.
                 ///
-                /// Here the stubbed batch reports no sub-responses, so no store is confirmed - and nothing is swept. The positive
-                /// direction is `V17` below
+                /// Here the stubbed batch reports no sub-responses, so no store is confirmed - and nothing is swept. The landed case
+                /// is the next test
                 try await fixture.foreground()
                 try await fixture.stubRecovery(partCount: 2, outcome: .noSubResponses)
 
@@ -1305,8 +1305,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(calls.filter { $0.subRequests > 0 }.count).to(equal(1))
             }
 
-            // MARK: -- V17 sweeps the superseded hashes once the restore has landed
-            it("V17 sweeps the superseded hashes once the restore has landed") {
+            // MARK: -- sweeps the superseded hashes once the restore has landed
+            it("sweeps the superseded hashes once the restore has landed") {
                 /// The positive direction of the sweep rule, and the counterpart the two negatives above and below both depend on.
                 /// Asserting
                 /// only that a sweep is *withheld* cannot distinguish "the rule held" from "the sweep is never issued at all",
@@ -1332,16 +1332,16 @@ class ConfigRecoverySpec: AsyncSpec {
                 await expect { await fixture.isStillRetryable("H2") }.to(beFalse())
             }
 
-            // MARK: -- V17b issues no delete when there are no superseded hashes
-            it("V17b issues no delete when there are no superseded hashes") {
-                /// The negative counterpart to `V17`: a config whose `push()` hands back an empty obsolete-hash list must not
+            // MARK: -- issues no delete when there are no superseded hashes
+            it("issues no delete when there are no superseded hashes") {
+                /// The counterpart to the sweep test above: a config whose `push()` hands back an empty obsolete-hash list must not
                 /// produce a delete request at all. The natural bug is issuing one anyway - an empty `delete` is a signed request
                 /// the server accepts and does nothing with, so it never surfaces as an error, it just costs a round trip on
                 /// every recovery.
                 ///
                 /// Asserted by the total number of requests, not by what the delete contained. With no obsolete hashes there
                 /// is no hash to look for, so a "the delete didn't mention OLD-HASH" assertion passes on an implementation which
-                /// sends an empty delete - the exact bug this vector exists for
+                /// sends an empty delete - the exact bug this test exists for
                 try await fixture.foreground()
                 try await fixture.stubRecovery(partCount: 2, obsoleteHashes: [], outcome: .landed)
 
@@ -1354,7 +1354,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 let calls: [(subRequests: Int, hasDelete: Bool)] = await fixture.batchShapes()
 
                 /// The reachability control: the store batch did go out and did land, so the path reached the point where
-                /// `V17` issues its sweep. Without this, total inaction satisfies the assertion below
+                /// a landed restore issues its sweep. Without this, total inaction satisfies the assertion below
                 expect(calls.first?.subRequests).to(equal(2))
                 await expect { await fixture.isStillRetryable("H2") }.to(beFalse())
 
@@ -1362,15 +1362,15 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(calls.count).to(equal(1))
             }
 
-            // MARK: -- V23d clears the expired flag itself when the repair lands
-            it("V23d clears the expired flag itself when the repair lands") {
+            // MARK: -- clears the expired flag itself when the repair lands
+            it("clears the expired flag itself when the repair lands") {
                 /// The reactive path cannot do this one. It clears the flag when a keys message is successfully *handled* -
                 /// which happens on the *peer* that fetches the re-stored message. The device that did the re-storing already
                 /// holds that hash and will never re-handle it, so relying on reactivity leaves its own flag set forever over
                 /// keys it just put back on the swarm.
                 ///
                 /// So a landed repair applies `notExpired` eagerly, and a failed one applies `expired` - the two are different
-                /// code paths from the same branch, which is why `V23c` and this cannot share a fixture
+                /// code paths from the same branch, which is why the failed-repair test and this cannot share a fixture
                 try await fixture.foreground()
                 try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
 
@@ -1384,14 +1384,14 @@ class ConfigRecoverySpec: AsyncSpec {
                 await expect { await fixture.isStillRetryable("H2") }.to(beFalse())
 
                 /// The flag write itself is not asserted - `applyKeysVerdictIfNeeded` goes through `updateAllAndConfig`
-                /// and this fixture has no database, the same gap recorded on `V16b` and `V23c`. What is pinned is that the
+                /// and this fixture has no database, the same gap recorded on the no-keys-hashes and failed-repair tests. What is pinned is that the
                 /// branch is reached with the *success* outcome: `keysHashesDecidingExpiry` is non-empty and fully stored, which is
                 /// the only state that selects `notExpired` over `expired`
                 expect(fixture.keysReport(missing: ["H2"]).keysHashesDecidingExpiry).to(equal(["H2"]))
             }
 
-            // MARK: -- V23c keeps a failed keys repair retryable rather than banking it
-            it("V23c keeps a failed keys repair retryable rather than banking it") {
+            // MARK: -- keeps a failed keys repair retryable rather than banking it
+            it("keeps a failed keys repair retryable rather than banking it") {
                 /// A keys repair that did not land leaves the user unable to decrypt, so it must not be recorded as done. The
                 /// hashes stay eligible for a later round under the usual backoff, exactly like any other failed store - the
                 /// difference is only that the group is flagged expired afterwards, since a failed repair should not leave the
@@ -1413,8 +1413,8 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 /// The expired-flag half is not asserted here, and that is a fixture limit rather than a design choice.
                 /// `applyKeysVerdictIfNeeded` writes through `updateAllAndConfig`, and this fixture has no database - the same
-                /// gap already recorded on `V16b`. What *is* pinned is the decision input: `keysHashesDecidingExpiry` is non-empty
-                /// only when a repair was attempted (`V23`), and it is empty whenever one was not (`V23a`), so the branch that
+                /// gap already recorded on the no-keys-hashes test. What *is* pinned is the decision input: `keysHashesDecidingExpiry` is non-empty
+                /// only when a repair was attempted (the repairable case), and it is empty whenever one was not (the no-bytes case), so the branch that
                 /// applies the flag cannot fire on a group that was never being repaired
                 expect(
                     ConfigRecovery.DetectionReport(
@@ -1425,8 +1425,8 @@ class ConfigRecoverySpec: AsyncSpec {
                 ).to(beEmpty())
             }
 
-            // MARK: -- V13b keeps a hash retryable when the store's own sub-response failed
-            it("V13b keeps a hash retryable when the store's own sub-response failed") {
+            // MARK: -- keeps a hash retryable when the store's own sub-response failed
+            it("keeps a hash retryable when the store's own sub-response failed") {
                 /// A `sequence` returns 200 whenever the *request* was understood; each store carries its own code inside. So
                 /// "the call didn't throw" is not "the config was stored", and treating it as such bars the hash on a response
                 /// where nothing was written - withdrawing recovery from a device whose config really is gone.
@@ -1444,7 +1444,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 let calls: [(subRequests: Int, hasDelete: Bool)] = await fixture.batchShapes()
 
-                /// The stores were attempted - the difference from `V17` is only what came back
+                /// The stores were attempted - the difference from the landed sweep test is only what came back
                 expect(calls.filter { $0.subRequests > 0 }.count).to(equal(1))
 
                 /// Nothing landed, so nothing may be swept and the hash stays eligible for a later round
@@ -1508,7 +1508,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     /// The real store, because these tests are about the values it ends up holding
     let store: ConfigRecovery.Store = ConfigRecovery.Store()
 
-    /// B2's own store - separate because B2 is meant to be deletable, and its state goes with it
+    /// The force rekey's own store - separate so the rekey can be deleted, and its state with it
     let forceRekeyStore: ConfigRecovery.ForceRekeyStore = ConfigRecovery.ForceRekeyStore()
 
     /// A real `libSession` cache too - the recovery guards live inside it, and a mock would only assert what the mock returns
@@ -1528,7 +1528,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     /// aborts the whole test process rather than failing a test
     private(set) var keysOnlyLibSessionCache: LibSession.Cache!
 
-    /// B1 merges inside a database write - retention lives in the config dump, so a merge that does not persist would
+    /// The backfill merges inside a database write - retention lives in the config dump, so a merge that does not persist would
     /// capture the bytes in memory and lose them on the next launch
     var mockStorage: Storage {
         mock(for: .storage) { dependencies in try! Storage.createForTesting(using: dependencies) }
@@ -1653,7 +1653,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             }
             .thenReturn((Network.ResponseInfo(code: 200, headers: [:]), responseData))
 
-        /// One config with `partCount` parts, and whichever obsolete hashes the vector needs swept (or none)
+        /// One config with `partCount` parts, and whichever obsolete hashes the test needs swept (or none)
         try await mockLibSessionCache
             .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
             .thenReturn(
@@ -1672,10 +1672,10 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             )
     }
 
-    /// Stub the byte-holding picture B1 reads: which keys hashes are active, which already have bytes, and which have bytes
+    /// Stub the byte-holding picture the backfill reads: which keys hashes are active, which already have bytes, and which have bytes
     /// once a merge has run
     ///
-    /// The `groupInfo` hash is always present because a device holding *only* keys hashes is a different vector
+    /// The `groupInfo` hash is always present because a device holding *only* keys hashes is a different case
     func stubBackfill(activeKeys: Set<String>, withBytes: Set<String>) async throws {
         try await mockLibSessionCache
             .when { $0.activeHashesByVariant(for: .any) }
@@ -1689,7 +1689,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             .thenReturn(withBytes)
     }
 
-    /// Everything B2 reads: whether we are an admin, and a rekey path that records rather than performs
+    /// Everything the force rekey reads: whether we are an admin, and a rekey path that records rather than performs
     func stubRekey(isAdmin: Bool) async throws {
         dependencies.set(singleton: .configForceRekey, to: forceRekeyStore)
 
@@ -1807,7 +1807,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     func foreground() async throws {
         try await mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
 
-        /// Needed only by the keys vectors: a landed repair clears the expired flag, and that write reaches `isMainApp`
+        /// Needed only by the keys tests: a landed repair clears the expired flag, and that write reaches `isMainApp`
         try await mockAppContext.when { $0.isMainApp }.thenReturn(true)
     }
 
@@ -1823,7 +1823,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         return keysOnlyLibSessionCache.configRecoveryData(swarmPublicKey: groupSwarm, missingHashes: missing)
     }
 
-    /// What the keys-only cache believes it currently holds - the premise the vector below rests on
+    /// What the keys-only cache believes it currently holds - the premise the test below rests on
     func keysOnlyActiveHashes() -> Set<String> {
         return (keysOnlyLibSessionCache.activeHashesByVariant(for: groupSwarm)[.groupKeys] ?? [])
     }
@@ -1926,7 +1926,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         let pushed: LibSession.PendingPushes? = try config.push(variant: .groupInfo)
         try config.confirmPushed(seqNo: (pushed?.pushData.first?.seqNo ?? 0), hashes: ["HASH-INFO"])
 
-        /// A read-only member view of the same group, for the member-path vector
+        /// A read-only member view of the same group, for the member-path test
         ///
         /// Built the way a real member gets one: no group identity key (so `is_readonly()`), the admin's keys message loaded to
         /// supply the decryption key, then the admin's config merged in. That merge is what retains the admin's signature, which

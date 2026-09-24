@@ -9,10 +9,10 @@ import Nimble
 
 @testable import SessionNetworkingKit
 
-/// Covers the config expiry detection rule itself - vectors V1-V9; the guards and the recovery action - V9-V13 - are
-/// covered by `ConfigRecoverySpec` in `SessionMessagingKitTests`
+/// Covers the config expiry detection rule itself; the guards and the recovery action are covered by `ConfigRecoverySpec` in
+/// `SessionMessagingKitTests`
 ///
-/// These vectors exist because the detection logic is implemented independently on iOS, Android and Desktop rather than being
+/// These tests exist because the detection logic is implemented independently on iOS, Android and Desktop rather than being
 /// shared in `libSession`, so they are the only thing keeping the three consistent. Do not relax one to make it pass.
 class ConfigExpiryDetectionSpec: AsyncSpec {
     override class func spec() {
@@ -44,7 +44,7 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
         /// A sub-response carrying `failed: true` which still reported what it holds
         ///
-        /// `hasUnchangedInfo` is `true` deliberately, and the vectors below depend on it. A node that failed *and* omitted
+        /// `hasUnchangedInfo` is `true` deliberately, and the tests below depend on it. A node that failed *and* omitted
         /// `unchanged` is excluded by either half of the eligibility check, so a fixture in that shape cannot tell the two
         /// halves apart - the failed-check could be deleted outright and every test here would still pass. Giving it the
         /// `unchanged` key leaves *being failed* as the only reason to exclude it.
@@ -72,10 +72,10 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
         // MARK: - ConfigExpiryDetection
         describe("ConfigExpiryDetection") {
-            // MARK: -- when checking the detection vectors
-            context("when checking the detection vectors") {
-                // MARK: ---- V1 reports nothing missing when every hash was updated
-                it("V1 reports nothing missing when every hash was updated") {
+            // MARK: -- when checking the detection rule
+            context("when checking the detection rule") {
+                // MARK: ---- reports nothing missing when every hash was updated
+                it("reports nothing missing when every hash was updated") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -85,8 +85,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: [])))
                 }
 
-                // MARK: ---- V2 treats an unchanged hash as present
-                it("V2 treats an unchanged hash as present") {
+                // MARK: ---- treats an unchanged hash as present
+                it("treats an unchanged hash as present") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -96,8 +96,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: [])))
                 }
 
-                // MARK: ---- V3 marks a hash missing when it is in neither array
-                it("V3 marks a hash missing when it is in neither array") {
+                // MARK: ---- marks a hash missing when it is in neither array
+                it("marks a hash missing when it is in neither array") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -107,8 +107,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: [h2])))
                 }
 
-                // MARK: ---- V4 treats one eligible node reporting absence as sufficient
-                it("V4 treats one eligible node reporting absence as sufficient") {
+                // MARK: ---- treats one eligible node reporting absence as sufficient
+                it("treats one eligible node reporting absence as sufficient") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -121,8 +121,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: [h2])))
                 }
 
-                // MARK: ---- V5 excludes a failed node rather than reading it as absence
-                it("V5 excludes a failed node rather than reading it as absence") {
+                // MARK: ---- excludes a failed node rather than reading it as absence
+                it("excludes a failed node rather than reading it as absence") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -135,8 +135,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: [])))
                 }
 
-                // MARK: ---- V6 is inconclusive when every node failed
-                it("V6 is inconclusive when every node failed") {
+                // MARK: ---- is inconclusive when every node failed
+                it("is inconclusive when every node failed") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -150,8 +150,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result.missingHashes).to(beEmpty())
                 }
 
-                // MARK: ---- V7 marks every hash missing when a node holds none of them
-                it("V7 marks every hash missing when a node holds none of them") {
+                // MARK: ---- marks every hash missing when a node holds none of them
+                it("marks every hash missing when a node holds none of them") {
                     let result: Detection = Detection.detect(
                         requestedHashes: [h1, h2],
                         extendWasRequested: true,
@@ -161,12 +161,12 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: [h1, h2])))
                 }
 
-                // MARK: ---- V8 refuses to detect when the request didn't set extend
-                it("V8 refuses to detect when the request didn't set extend") {
+                // MARK: ---- refuses to detect when the request didn't set extend
+                it("refuses to detect when the request didn't set extend") {
                     /// The sub-response is deliberately READABLE, which the real one would not be. A server that never saw
                     /// `extend` omits `unchanged`, so the production shape satisfies *two* sufficient causes at once - the
                     /// request flag and the absent key - and a fixture carrying both passes with either guard deleted. It would
-                    /// then be `V8b` under `V8`'s name.
+                    /// then be testing the absent-key case under this test's name.
                     ///
                     /// Handing it a response that *could* be read isolates the claim: we refuse because we never asked, not
                     /// because the answer was unusable
@@ -180,12 +180,12 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result.missingHashes).to(beEmpty())
                 }
 
-                // MARK: ---- V8b refuses to detect when the response omitted unchanged despite extend
-                it("V8b refuses to detect when the response omitted unchanged despite extend") {
-                    /// The same verdict as `V8`, reached by the other route. `V8` arrives via the request flag - we know
-                    /// we never asked for `unchanged`, so we know the answer can't contain it. `V8b` arrives via the response
-                    /// key - we did ask, and the node didn't supply it anyway. A parser branching only on the flag passes `V8`
-                    /// and fails this; one branching only on the key does the reverse, so neither vector covers the other.
+                // MARK: ---- refuses to detect when the response omitted unchanged despite extend
+                it("refuses to detect when the response omitted unchanged despite extend") {
+                    /// The same verdict as the test above, reached by the other route. That one arrives via the request flag -
+                    /// we know we never asked for `unchanged`, so we know the answer can't contain it. This one arrives via the
+                    /// response key - we did ask, and the node didn't supply it anyway. A parser branching only on the flag passes
+                    /// that test and fails this; one branching only on the key does the reverse, so neither covers the other.
                     ///
                     /// The route matters because the second case is the one that happens in production without anyone changing
                     /// the request: the server silently forces extend-only semantics on a group *member* (whose subaccount lacks
@@ -203,8 +203,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result.missingHashes).toNot(contain(h2))
                 }
 
-                // MARK: ---- V9 evaluates each part of a multipart config independently
-                it("V9 evaluates each part of a multipart config independently") {
+                // MARK: ---- evaluates each part of a multipart config independently
+                it("evaluates each part of a multipart config independently") {
                     let result: Detection = Detection.detect(
                         requestedHashes: ["P1", "P2", "P3"],
                         extendWasRequested: true,
@@ -216,8 +216,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     expect(result).to(equal(.checked(missingHashes: ["P2"])))
                 }
 
-                // MARK: ---- V14 is silent when the device holds no active hashes
-                it("V14 is silent when the device holds no active hashes") {
+                // MARK: ---- is silent when the device holds no active hashes
+                it("is silent when the device holds no active hashes") {
                     /// With no active hashes no expire sub-request is sent at all, so there is no response to interpret, and
                     /// the closest `detect` can be asked is with an empty hash list - which must not come back as a conclusive
                     /// "nothing is missing".
@@ -233,9 +233,9 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                     /// detection deliberately does not replace
                 }
 
-                // MARK: ---- V15 treats an empty unchanged as a valid answer
-                it("V15 treats an empty unchanged as a valid answer") {
-                    /// The distinction that V8 relies on, from the other side: with `extend` set the server always assigns
+                // MARK: ---- treats an empty unchanged as a valid answer
+                it("treats an empty unchanged as a valid answer") {
+                    /// The distinction the extend-not-set test relies on, from the other side: with `extend` set the server always assigns
                     /// the key, serialising as `{}` when nothing was unchanged. So `unchanged: {}` is a snode positively
                     /// saying "I hold none of the rest", and conflating it with an absent key would silently disable
                     /// recovery in exactly the total-loss case this feature exists for
@@ -257,7 +257,7 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
             // MARK: -- when the unchanged key is absent
             context("when the unchanged key is absent") {
-                /// Note: The single-node case is `V8b` above; what is covered here is the *mixed* case, which is a
+                /// Note: The single-node case is the absent-unchanged test above; what is covered here is the *mixed* case, which is a
                 /// different claim. Naming them apart matters - stated as two prose descriptions they read as duplicates, and
                 /// one of a genuine pair gets deleted
                 ///
@@ -341,8 +341,8 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
         // MARK: - a mixed UpdateExpiryResponse
         ///
         /// This layer, not `detect`, is where iOS decides what counts as an answer. `detect` receives a `resultMap` in which
-        /// every unusable sub-response has already collapsed into `didError`, so a mixed-readability vector written against
-        /// `detect` is `V5` under another name. The distinction lives in `validResultMap`, so the vector is asserted from the
+        /// every unusable sub-response has already collapsed into `didError`, so a mixed-readability test written against
+        /// `detect` is the failed-node test under another name. The distinction lives in `validResultMap`, so the case is asserted from the
         /// wire response down
         describe("a mixed UpdateExpiryResponse") {
             /// The swarm keys have to be hex - the validator feeds them to `Data(hex:)` to check each node's signature
@@ -351,7 +351,7 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
 
             /// One node we can validate and one we cannot, in a single response
             ///
-            /// "Unreadable" here means unvalidatable, which is deliberately *not* the `failed` flag - that case is `V5`. A
+            /// "Unreadable" here means unvalidatable, which is deliberately *not* the `failed` flag - that case is the failed-node test. A
             /// sub-response missing its signature is the distinct route: it arrived, it claims nothing went wrong, and we still
             /// cannot treat anything in it as an answer
             let mixedResponse: Data = """
@@ -381,9 +381,9 @@ class ConfigExpiryDetectionSpec: AsyncSpec {
                         .thenReturn(true)
                 }
 
-                // MARK: ---- V8c honours the readable node without counting the unreadable one
-                it("V8c honours the readable node without counting the unreadable one") {
-                    /// The mixed case neither `V6` nor `V8` reaches: `V6` is every node failing, `V8`/`V8b` are a response which
+                // MARK: ---- honours the readable node without counting the unreadable one
+                it("honours the readable node without counting the unreadable one") {
+                    /// The mixed case neither the every-node-failed test nor the refuse-to-detect tests reach: the first is every node failing, the others a response which
                     /// can't answer at all. Here one node answers and one is noise, and both halves have to hold at once -
                     /// dropping the readable node's verdict disables recovery, while counting the unreadable node's empty arrays
                     /// as absence marks every hash we asked about as gone
