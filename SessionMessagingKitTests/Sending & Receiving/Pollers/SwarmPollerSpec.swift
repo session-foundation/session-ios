@@ -362,6 +362,70 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when a merge lost a message and a quiet poll follows
+            context("when a merge lost a message and a quiet poll follows") {
+                // MARK: ---- does not recover on that poll's detection
+                it("does not recover on that poll's detection") {
+                    /// The lost message is past its `lastHash`, so the quiet poll after it is not evidence of catching up. A
+                    /// detection on that poll must not reach a re-store
+                    try await fixture.stubPoll(namespacesAnswer: .allAnsweredOneReturnedAConfig)
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(false)
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty, expireMissing: ["H2"])
+                    try await fixture.mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+                    try await fixture.mockLibSessionCache
+                        .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .thenReturn(LibSession.ConfigRecoveryInspection())
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await fixture.mockLibSessionCache
+                        .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+            }
+
+            // MARK: -- when the inspection throws during a poll that also carries a config message
+            context("when the inspection throws during a poll that also carries a config message") {
+                // MARK: ---- completes the poll, processes its message, and defers nothing
+                it("completes the poll, processes its message, and defers nothing") {
+                    /// What is observable here: the poll returns, the poll's own config message still merges, the hash stays
+                    /// eligible and the swarm is claimable again at once. The poller's failure count is read too, though
+                    /// `poll()` never writes it - the loop that calls it does
+                    try await fixture.stubPoll(namespacesAnswer: .allAnsweredOneReturnedAConfig, expireMissing: ["H2"])
+                    try await fixture.mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+                    try await fixture.mockLibSessionCache
+                        .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .thenReturn(LibSession.ConfigRecoveryInspection(data: [], inspectionFailedHashes: ["H2"]))
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .wasCalled(atLeast: 1, timeout: .milliseconds(500))
+                    await fixture.mockLibSessionCache
+                        .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(500))
+                    await expect {
+                        await fixture.recoveryStore.beginRecovery(
+                            swarmPublicKey: fixture.userSwarm,
+                            candidateHashes: ["H2"],
+                            maxConcurrentSwarms: 3,
+                            now: fixture.dependencies.dateNow
+                        )
+                    }.to(equal(["H2"]))
+                    await expect { await fixture.poller.failureCount }.to(equal(0))
+                }
+            }
+
             // MARK: -- when one namespace's merge loses a message and a later namespace's merge takes everything in
             context("when one namespace's merge loses a message and a later namespace's merge takes everything in") {
                 // MARK: ---- does not treat the local state as level with the swarm
@@ -525,6 +589,201 @@ class SwarmPollerSpec: AsyncSpec {
                         .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
                         .wasNotCalled(timeout: .milliseconds(100))
                 }
+            }
+        }
+
+        // MARK: - a group poll deciding the expired flag
+        ///
+        /// The flag is read back from storage after the poll, so each of these holds through the write rather than stopping at
+        /// the verdict
+        describe("a group poll deciding the expired flag") {
+            // MARK: -- when every keys hash is gone and this device holds no bytes for them
+            context("when every keys hash is gone and this device holds no bytes for them") {
+                // MARK: ---- flags the group expired and re-stores nothing
+                it("flags the group expired and re-stores nothing") {
+                    /// There is nothing to put back and nothing to wait for. A member, so no rekey clouds the result
+                    try await fixture.insertGroup(expired: false)
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty], isAdmin: false, foreground: true)
+
+                    _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await expect { try await fixture.groupExpiredFlag() }.to(equal(true))
+                    expect(fixture.storesSent.value).to(equal(0))
+                }
+            }
+
+            // MARK: -- when one keys hash is gone and another survives
+            context("when one keys hash is gone and another survives") {
+                // MARK: ---- clears the expired flag
+                it("clears the expired flag") {
+                    /// A single surviving keys hash is enough for every member to decrypt, so a group flagged earlier is
+                    /// not expired now
+                    try await fixture.insertGroup(expired: true)
+                    try await fixture.stubGroupPollWithKeysExpired(
+                        answers: [.empty],
+                        keys: ["K1", "K2"],
+                        present: ["K2", "I1"],
+                        isAdmin: false
+                    )
+
+                    _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
+                }
+            }
+
+            // MARK: -- when only the info hash is gone
+            context("when only the info hash is gone") {
+                // MARK: ---- re-stores the info config and leaves the expired flag down
+                it("re-stores the info config and leaves the expired flag down") {
+                    /// The keys config alone decides the flag. Info going missing is a re-store, never a banner
+                    try await fixture.insertGroup(expired: false)
+                    try await fixture.stubGroupPollWithKeysExpired(
+                        answers: [.empty],
+                        bytesHeld: { _ in ["K1"] },
+                        present: ["K1"],
+                        foreground: true,
+                        inspection: LibSession.ConfigRecoveryInspection(
+                            data: [
+                                LibSession.ConfigRecoveryData(
+                                    variant: .groupInfo,
+                                    missingHashes: ["I1"],
+                                    allHashes: ["I1"],
+                                    data: [Data([1])],
+                                    seqNo: 1,
+                                    obsoleteHashes: []
+                                )
+                            ]
+                        )
+                    )
+
+                    _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.storesSent.value).to(equal(1))
+                    await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
+                }
+            }
+
+            // MARK: -- as a member whose backfill found nothing
+            context("as a member whose backfill found nothing") {
+                // MARK: ---- does not rekey and keeps the flag raised
+                it("does not rekey and keeps the flag raised") {
+                    /// A member cannot make a keys message, so the rekey must not be attempted - and the group stays flagged,
+                    /// since nothing has repaired it
+                    try await fixture.insertGroup(expired: true)
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty], isAdmin: false)
+
+                    _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// Premise: every precondition but admin held - the backfill ran to a failure
+                    expect(fixture.backfillReads.value).to(equal(2))
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                    await expect { try await fixture.groupExpiredFlag() }.to(equal(true))
+                }
+            }
+        }
+
+        // MARK: - a group poll's keys backfill with the rekey unable to act
+        ///
+        /// The backfill has to stand on its own: every outcome below holds with the rekey entry reduced to a no-op, so the
+        /// rekey could be deleted without taking any of the backfill with it
+        describe("a group poll's keys backfill with the rekey unable to act") {
+            beforeEach {
+                fixture.dependencies.set(singleton: .configForceRekey, to: SwarmPollerTestFixture.InertRekeyStore())
+            }
+
+            // MARK: -- takes the bytes from a node that has the keys message
+            it("takes the bytes from a node that has the keys message") {
+                try await fixture.stubGroupPollWithKeysExpired(
+                    answers: [.has([(hash: "K1", data: Data([1, 2, 3]))])],
+                    bytesHeld: { reads in (reads <= 2 ? [] : ["K1"]) }
+                )
+
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                await fixture.mockLibSessionCache
+                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
+            }
+
+            // MARK: -- does not ask again on the next poll once every node had nothing
+            it("does not ask again on the next poll once every node had nothing") {
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.backfillReads.value).to(equal(3))
+            }
+
+            // MARK: -- does not ask at all when the bytes are already held
+            it("does not ask at all when the bytes are already held") {
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty], bytesHeld: { _ in ["K1"] })
+
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.backfillReads.value).to(equal(0))
+            }
+
+            // MARK: -- re-stores the captured keys message when a later poll finds it gone
+            it("re-stores the captured keys message when a later poll finds it gone") {
+                try await fixture.stubGroupPollWithKeysExpired(
+                    answers: [.has([(hash: "K1", data: Data([1, 2, 3]))])],
+                    bytesHeld: { reads in (reads <= 2 ? [] : ["K1"]) },
+                    foreground: true,
+                    inspection: SwarmPollerTestFixture.keysInspection(missing: ["K1"])
+                )
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                /// Premise: nothing was re-stored before the bytes were held
+                expect(fixture.storesSent.value).to(equal(0))
+
+                try await fixture.stubGroupPollWithKeysExpired(
+                    answers: [.empty],
+                    bytesHeld: { _ in ["K1"] },
+                    foreground: true,
+                    inspection: SwarmPollerTestFixture.keysInspection(missing: ["K1"])
+                )
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.storesSent.value).to(equal(1))
+            }
+        }
+
+        // MARK: - a group poll's keys backfill reading several nodes
+        describe("a group poll's keys backfill reading several nodes") {
+            // MARK: -- writes no poll cursor
+            it("writes no poll cursor") {
+                /// The backfill re-reads the keys namespace from scratch, out of order with the poll. Storing what it reads as
+                /// the namespace's cursor would move the poll past messages it never consumed
+                try await fixture.stubGroupPollWithKeysExpired(
+                    answers: [
+                        .has([(hash: "K7", data: Data([7]))]),
+                        .has([(hash: "K8", data: Data([8]))]),
+                        .has([(hash: "K9", data: Data([9]))])
+                    ]
+                )
+
+                _ = try await require { try await fixture.groupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                /// Premise: all three nodes were read and every answer merged
+                expect(fixture.backfillReads.value).to(equal(3))
+                await fixture.mockLibSessionCache
+                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .wasCalled(exactly: 3, timeout: .milliseconds(500))
+                await expect { try await fixture.keysCursorRecords() }.to(equal(0))
             }
         }
 
@@ -829,6 +1088,72 @@ private class SwarmPollerTestFixture: FixtureBase {
     /// The backfill's per-node keys reads in the most recent stubbed poll
     let backfillReads: Counter = Counter()
 
+    /// Store sub-requests the recovery round sent, across every poll in the test
+    let storesSent: Counter = Counter()
+
+    /// Store `groupId`'s thread and `ClosedGroup` row, with the expired flag as given
+    func insertGroup(expired: Bool) async throws {
+        try await mockStorage.write { [groupId, dependencies] db in
+            _ = try SessionThread.upsert(
+                db,
+                id: groupId.hexString,
+                variant: .group,
+                values: SessionThread.TargetValues(creationDateTimestamp: .setTo(0), shouldBeVisible: .useExisting),
+                using: dependencies
+            )
+            try ClosedGroup(
+                threadId: groupId.hexString,
+                name: "TestGroup",
+                formationTimestamp: 0,
+                shouldPoll: true,
+                invited: false,
+                expired: expired
+            ).upsert(db)
+        }
+    }
+
+    /// `groupId`'s expired flag as stored
+    func groupExpiredFlag() async throws -> Bool? {
+        return try await mockStorage.read { [groupId] db in
+            try ClosedGroup
+                .filter(id: groupId.hexString)
+                .select(.expired)
+                .asRequest(of: Bool.self)
+                .fetchOne(db)
+        }
+    }
+
+    /// How many cursor records exist for `groupId`'s keys namespace
+    func keysCursorRecords() async throws -> Int {
+        return try await mockStorage.read { [groupId] db in
+            try SnodeReceivedMessageInfo
+                .filter(SnodeReceivedMessageInfo.Columns.swarmPublicKey == groupId.hexString)
+                .filter(SnodeReceivedMessageInfo.Columns.namespace == Network.StorageServer.Namespace.configGroupKeys.rawValue)
+                .fetchCount(db)
+        }
+    }
+
+    /// A force-rekey store that never grants a rekey, so the rekey entry can run and never act
+    actor InertRekeyStore: ConfigForceRekeyStoreType {
+        func beginRekey(swarmPublicKey: String, now: Date, interval: TimeInterval) -> Bool { false }
+    }
+
+    /// An inspection offering the group's retained bytes for `missing` keys hashes
+    static func keysInspection(missing: Set<String>) -> LibSession.ConfigRecoveryInspection {
+        return LibSession.ConfigRecoveryInspection(
+            data: [
+                LibSession.ConfigRecoveryData(
+                    variant: .groupKeys,
+                    missingHashes: missing,
+                    allHashes: missing,
+                    data: [Data([7])],
+                    seqNo: 0,
+                    obsoleteHashes: []
+                )
+            ]
+        )
+    }
+
     /// Incremented synchronously from inside the network stub, so a count read after the poll returns is final
     final class Counter: @unchecked Sendable {
         private let lock: NSLock = NSLock()
@@ -854,10 +1179,23 @@ private class SwarmPollerTestFixture: FixtureBase {
         answers: [KeysReadAnswer],
         struckOff: Set<Int> = [],
         failedNamespace: Network.StorageServer.Namespace? = nil,
-        bytesHeld: @escaping (Int) -> Set<String> = { _ in [] }
+        bytesHeld: @escaping (Int) -> Set<String> = { _ in [] },
+        keys: Set<String> = ["K1"],
+        present: Set<String> = ["I1"],
+        isAdmin: Bool = true,
+        foreground: Bool = false,
+        inspection: LibSession.ConfigRecoveryInspection = LibSession.ConfigRecoveryInspection()
     ) async throws {
         try await stubPollDependencies()
         backfillReads.reset()
+
+        if foreground {
+            try await mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+        }
+
+        try await mockLibSessionCache
+            .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+            .thenReturn(inspection)
 
         let nodes: [LibSession.Snode] = answers.indices.map { SwarmPollerTestFixture.groupNode($0) }
 
@@ -872,10 +1210,10 @@ private class SwarmPollerTestFixture: FixtureBase {
             .thenReturn { args in ((args[1] as? Bool) == true ? unfiltered : strikeFiltered) }
         try await mockLibSessionCache
             .when { $0.activeHashesByVariant(for: .any) }
-            .thenReturn([.groupKeys: ["K1"], .groupInfo: ["I1"]])
+            .thenReturn([.groupKeys: keys, .groupInfo: ["I1"]])
         try await mockLibSessionCache
             .when { $0.activeHashes(for: .any) }
-            .thenReturn(["K1", "I1"])
+            .thenReturn(Array(keys) + ["I1"])
 
         var bytesReads: Int = 0
         try await mockLibSessionCache
@@ -892,7 +1230,7 @@ private class SwarmPollerTestFixture: FixtureBase {
                     authData: nil
                 )
             )
-        try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(true)
+        try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(isAdmin)
         try await mockLibSessionCache
             .when { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
             .thenReturn(())
@@ -906,7 +1244,7 @@ private class SwarmPollerTestFixture: FixtureBase {
         let emptyRetrieve: Data = SwarmPollerTestFixture.retrieveBody(messages: [])
         let failedRetrieve: Data = "{\"code\":500,\"headers\":{}}".data(using: .utf8)!
         let pollResponse: (ResponseInfoType, Data?) = MockNetwork.storageServerBatchResponseData(
-            with: [(endpoint: Network.StorageServer.Endpoint.expire, data: expireBody(unchanged: ["I1"]))] +
+            with: [(endpoint: Network.StorageServer.Endpoint.expire, data: expireBody(unchanged: present))] +
                 GroupPoller.namespaces(swarmPublicKey: groupId.hexString).map { namespace in
                     (
                         endpoint: Network.StorageServer.Endpoint.getMessages,
@@ -949,11 +1287,23 @@ private class SwarmPollerTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
-            .thenReturn { [backfillReads] args in
+            .thenReturn { [backfillReads, storesSent] args in
                 switch (args[0] as? Network.StorageServer.Endpoint, args[1] as? Network.Destination) {
                     case (.getMessages, .snode(let node, _)):
                         backfillReads.increment()
                         return (keysReadResponses[node.ed25519PubkeyHex] ?? pollResponse)
+
+                    case (.sequence, _):
+                        let body: String = ((args[2] as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
+                        let stores: Int = (body.components(separatedBy: "\"method\":\"store\"").count - 1)
+                        (0..<stores).forEach { _ in storesSent.increment() }
+
+                        /// Every store lands
+                        let landed: String = Array(
+                            repeating: "{\"code\":200,\"body\":{\"hash\":\"H\",\"swarm\":{},\"hf\":[19,3],\"t\":1}}",
+                            count: stores
+                        ).joined(separator: ",")
+                        return MockNetwork.response(data: "{\"results\":[\(landed)]}".data(using: .utf8)!)
 
                     default: return pollResponse
                 }

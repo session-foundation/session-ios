@@ -2,6 +2,7 @@
 
 import Foundation
 import UIKit
+import GRDB
 import SessionUtil
 import SessionUtilitiesKit
 import TestUtilities
@@ -845,6 +846,39 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(outcome).to(equal(.inconclusive))
             }
 
+            // MARK: -- is inconclusive when the swarm cannot be looked up
+            it("is inconclusive when the swarm cannot be looked up") {
+                /// No node was asked, so nothing says the bytes are gone - and the attempt still claims the bar, so a lookup
+                /// that keeps failing is retried hourly rather than every poll
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await ConfigRecovery.backfillKeysIfNeeded(
+                    swarmPublicKey: fixture.groupSwarm,
+                    swarm: { throw TestError.mock },
+                    fetchKeysMessages: { _ in [] },
+                    using: fixture.dependencies
+                )
+
+                expect(outcome).to(equal(.inconclusive))
+                await expect { await fixture.backfill { _ in [] } }.to(equal(.notAttempted))
+            }
+
+            // MARK: -- is inconclusive when fetched bytes cannot be taken in
+            it("is inconclusive when fetched bytes cannot be taken in") {
+                /// A node that returned the message is not a node that lacks it. If the merge fails, those bytes may be the
+                /// ones missing, so the attempt proves nothing
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+                try await fixture.mockLibSessionCache
+                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .thenThrow(TestError.mock)
+
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill { _ in
+                    [fixture.keysMessage(hash: "K1")]
+                }
+
+                expect(outcome).to(equal(.inconclusive))
+            }
+
             // MARK: -- does not fetch at all when the bytes are already held
             it("does not fetch at all when the bytes are already held") {
                 /// The trigger is bytes-absent, not keys-related. A backfill that fires regardless still passes the capture
@@ -1202,6 +1236,176 @@ class ConfigRecoverySpec: AsyncSpec {
             }
         }
 
+        // MARK: - recovering from a real config
+        ///
+        /// The round with a real `libSession` cache behind it, so what the inspection decides is what gets sent. The network is
+        /// stubbed to land every store
+        describe("recovering from a real config") {
+            beforeEach {
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+                await fixture.markLevel(fixture.groupSwarm)
+                fixture.giveAdminGroupAuth()
+                fixture.useRealLibSession(fixture.libSessionCache)
+            }
+
+            // MARK: -- re-stores a group config the swarm has lost
+            it("re-stores a group config the swarm has lost") {
+                /// The control for the refusals below: the same round, with nothing ruling the config out, does send
+                await fixture.recoveryRound(missing: ["HASH-INFO"], variant: .groupInfo, swarmPublicKey: fixture.groupSwarm)
+
+                expect(fixture.storesSent.value).to(equal(1))
+            }
+
+            // MARK: -- sends nothing for a hash that is no longer one of the config's active hashes
+            it("sends nothing for a hash that is no longer one of the config's active hashes") {
+                /// The poll's report names the hash, but the config has moved on from it - putting a superseded state back
+                /// would be restoring something this device no longer believes is current
+                await fixture.recoveryRound(missing: ["HASH-OBSOLETE"], variant: .groupInfo, swarmPublicKey: fixture.groupSwarm)
+
+                expect(fixture.storesSent.value).to(equal(0))
+            }
+
+            // MARK: -- sends nothing for a group this device was kicked from
+            it("sends nothing for a group this device was kicked from") {
+                /// This pins the outcome, not the guard. Being kicked clears the group's credentials, so the round could not
+                /// authenticate a store even without the kicked check - the check itself is pinned by the inspection test,
+                /// which is what fails when it is removed
+                try fixture.libSessionCache.markAsKicked(groupSessionIds: [fixture.groupSwarm])
+
+                await fixture.recoveryRound(missing: ["HASH-INFO"], variant: .groupInfo, swarmPublicKey: fixture.groupSwarm)
+
+                expect(fixture.storesSent.value).to(equal(0))
+            }
+
+            // MARK: -- sends nothing for a group that was destroyed
+            it("sends nothing for a group that was destroyed") {
+                /// Like the kicked case, this pins the outcome: destroying a group also clears its credentials, so the round
+                /// cannot authenticate a store either way. The destroyed check is pinned by its inspection test
+                fixture.markGroupDestroyed()
+
+                await fixture.recoveryRound(missing: ["HASH-INFO"], variant: .groupInfo, swarmPublicKey: fixture.groupSwarm)
+
+                expect(fixture.storesSent.value).to(equal(0))
+            }
+
+            // MARK: -- re-stores every part of a three-part config when one part is lost
+            it("re-stores every part of a three-part config when one part is lost") {
+                /// `active_hashes()` is an unordered set, so a lost part's hash cannot be mapped back to its index - the round
+                /// re-stores every part, and storing a part that is still there only refreshes its TTL
+                let contacts: (cache: LibSession.Cache, hashes: [String]) = try fixture.threePartContacts()
+
+                /// Premise: the config really did split into three parts
+                expect(contacts.hashes.count).to(equal(3))
+
+                fixture.useRealLibSession(contacts.cache)
+                await fixture.markLevel(fixture.userSwarm)
+                await fixture.recoveryRound(missing: [contacts.hashes[1]], variant: .contacts)
+
+                expect(fixture.storesSent.value).to(equal(3))
+            }
+
+            // MARK: -- re-stores for a member who is not an admin, without sweeping anything
+            it("re-stores for a member who is not an admin, without sweeping anything") {
+                /// A member's dump keeps the admin's signature, so its re-store is byte-identical and needs no admin online.
+                /// It never sweeps: `push()` hands obsolete hashes back only for a config that can write, so a member's list
+                /// is empty by construction - this asserts the re-store lands and that no delete goes with it, not that a
+                /// gate on the list holds, since no change here could make that list non-empty.
+                ///
+                /// The signature is mocked. What decides whether a store goes out is the member's real config
+                try await fixture.giveMemberGroupAuth()
+                fixture.useRealLibSession(fixture.memberLibSessionCache)
+                expect(fixture.memberConfigIsReadOnly()).to(beTrue())
+
+                await fixture.recoveryRound(missing: ["HASH-MEMBER"], variant: .groupInfo, swarmPublicKey: fixture.groupSwarm)
+
+                expect(fixture.storesSent.value).to(equal(1))
+                expect(fixture.requestsSent.value).to(equal(1))
+                await expect { await fixture.isStillRetryable("HASH-MEMBER") }.to(beFalse())
+            }
+        }
+
+        // MARK: - backfilling keys bytes into a real config
+        ///
+        /// A keys config that knows its hash and holds no bytes for it, which is how a device that loaded its keys before
+        /// retention existed looks - rebuilt from a dump with the retained bytes taken out, the format that older code wrote
+        describe("backfilling keys bytes into a real config") {
+            @TestState var keys: ConfigRecoveryTestFixture.KeysWithoutBytes!
+
+            beforeEach {
+                keys = try fixture.keysWithoutBytes()
+                fixture.useRealLibSession(keys.cache)
+                try await fixture.stubDumpReplication()
+
+                /// Premise: the hash is active and nothing is held for it
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys]).to(contain("HASH-KEYS"))
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(beEmpty())
+            }
+
+            // MARK: -- captures the bytes from the message it fetches, and persists them
+            it("captures the bytes from the message it fetches, and persists them") {
+                /// The merge that takes the message in again is a no-op for the key, and still records the bytes. Persisting
+                /// the dump is what makes the capture survive the next launch
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill { _ in
+                    [fixture.realKeysMessage(keys.message)]
+                }
+
+                expect(outcome).to(equal(.captured))
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(equal(["HASH-KEYS"]))
+                await expect { try await fixture.storedKeysDumpContains(keys.message) }.to(beTrue())
+            }
+
+            // MARK: -- lets a later round re-store exactly the bytes it captured
+            it("lets a later round re-store exactly the bytes it captured") {
+                /// The backfill only restores the input. When a later poll finds the keys hash gone, the ordinary round puts
+                /// back the very message the backfill read
+                _ = await fixture.backfill { _ in [fixture.realKeysMessage(keys.message)] }
+
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+                await fixture.markLevel(fixture.groupSwarm)
+
+                /// Again, because stubbing the network goes through the mock cache, which puts it back in place
+                fixture.useRealLibSession(keys.cache)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(
+                        keys: ["HASH-KEYS"],
+                        missing: ["HASH-KEYS"],
+                        withBytes: keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)
+                    ),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                /// The request body is JSON with `/` escaped, and base64 uses `/`, so the body is unescaped before looking
+                expect(fixture.storesSent.value).to(equal(1))
+                expect(
+                    fixture.sentBodies.value.contains {
+                        $0.replacingOccurrences(of: "\\/", with: "/").contains(keys.message.base64EncodedString())
+                    }
+                ).to(beTrue())
+            }
+        }
+
+        // MARK: - recovering before any poll
+        describe("recovering before any poll") {
+            // MARK: -- sends nothing
+            it("sends nothing") {
+                /// A device that has not heard back from its swarm this session may be about to receive newer config than it
+                /// holds, and re-storing its own would put back state that has since been changed
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+
+                await fixture.recoveryRound()
+
+                expect(fixture.storesSent.value).to(equal(0))
+                await fixture.mockLibSessionCache
+                    .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                    .wasNotCalled(timeout: .milliseconds(100))
+            }
+        }
+
         // MARK: - recovering
         describe("recovering") {
             beforeEach {
@@ -1474,6 +1678,178 @@ class ConfigRecoverySpec: AsyncSpec {
                 await expect { await fixture.claim(["H2"]) }.to(equal(["H2"]))
             }
 
+            // MARK: -- does not re-store a hash straight after storing it
+            it("does not re-store a hash straight after storing it") {
+                /// A node that has not caught up keeps reporting the hash missing for a poll or two after the store lands,
+                /// and each of those polls must not send it again
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+
+                await fixture.recoveryRound()
+                await fixture.recoveryRound()
+
+                expect(fixture.storesSent.value).to(equal(1))
+            }
+
+            // MARK: -- re-stores a hash again once the bar interval has elapsed
+            it("re-stores a hash again once the bar interval has elapsed") {
+                /// The bar is an hour, not the session - a session can outlive the TTL, and the stored hash can expire again
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+
+                await fixture.recoveryRound()
+                await fixture.recoveryRound(at: fixture.now.addingTimeInterval(3599))
+                expect(fixture.storesSent.value).to(equal(1))
+
+                await fixture.recoveryRound(at: fixture.now.addingTimeInterval(2))
+                expect(fixture.storesSent.value).to(equal(2))
+            }
+
+            // MARK: -- sends a failed store again once the backoff has passed
+            it("sends a failed store again once the backoff has passed") {
+                /// A failed store is not a re-store: it must be tried again, but not on the very next poll
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .subRequestFailed)
+                let start: Date = fixture.now
+
+                await fixture.recoveryRound()
+                await fixture.recoveryRound(at: start.addingTimeInterval(59))
+                expect(fixture.storesSent.value).to(equal(1))
+
+                await fixture.recoveryRound(at: start.addingTimeInterval(61))
+                expect(fixture.storesSent.value).to(equal(2))
+            }
+
+            // MARK: -- doubles the wait before each further attempt after consecutive failures
+            it("doubles the wait before each further attempt after consecutive failures") {
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .subRequestFailed)
+                let start: Date = fixture.now
+
+                await fixture.recoveryRound()
+                await fixture.recoveryRound(at: start.addingTimeInterval(61))
+                expect(fixture.storesSent.value).to(equal(2))
+
+                /// The second failure defers the third attempt by 120 s, so 61 s later is still too soon
+                await fixture.recoveryRound(at: start.addingTimeInterval(61 + 61))
+                expect(fixture.storesSent.value).to(equal(2))
+
+                await fixture.recoveryRound(at: start.addingTimeInterval(61 + 121))
+                expect(fixture.storesSent.value).to(equal(3))
+            }
+
+            // MARK: -- keeps sending after every failure, however long the failures go on
+            it("keeps sending after every failure, however long the failures go on") {
+                /// The ceiling bounds the wait, never the number of attempts. A config that stays expired for a long session
+                /// has to be tried again after the thirtieth failure exactly as after the first
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .subRequestFailed)
+                var now: Date = fixture.now
+
+                for _ in 0..<30 {
+                    await fixture.recoveryRound(at: now)
+                    now = now.addingTimeInterval(30 * 60 + 1)
+                }
+
+                expect(fixture.storesSent.value).to(equal(30))
+            }
+
+            // MARK: -- does not inspect a hash again once a guard has ruled it out
+            it("does not inspect a hash again once a guard has ruled it out") {
+                /// A guard's decision settles the hash for the bar interval, so later polls reporting it missing do not reach
+                /// the inspection at all - and send nothing
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+                try await fixture.mockLibSessionCache
+                    .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                    .thenReturn(LibSession.ConfigRecoveryInspection(data: []))
+
+                await fixture.recoveryRound()
+                await fixture.recoveryRound()
+
+                await fixture.mockLibSessionCache
+                    .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                expect(fixture.storesSent.value).to(equal(0))
+            }
+
+            // MARK: -- sends nothing for a swarm another swarm's poll made level
+            it("sends nothing for a swarm another swarm's poll made level") {
+                /// The user swarm is level; the group swarm has never been polled. Its detection must not ride on the other
+                /// swarm's precondition
+                try await fixture.foreground()
+                try await fixture.stubRecovery(partCount: 1, obsoleteHashes: [], outcome: .landed)
+
+                await fixture.recoveryRound(swarmPublicKey: fixture.groupSwarm)
+
+                expect(fixture.storesSent.value).to(equal(0))
+                await fixture.mockLibSessionCache
+                    .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                    .wasNotCalled(timeout: .milliseconds(100))
+
+                /// Control: the level swarm, same stubs, does send
+                await fixture.recoveryRound()
+                expect(fixture.storesSent.value).to(equal(1))
+            }
+
+            // MARK: -- raises the expired flag when a keys repair fails
+            it("raises the expired flag when a keys repair fails") {
+                /// Every keys hash is gone and this device holds their bytes, so the poll withheld the flag while the repair
+                /// ran. The repair did not land, so the user cannot decrypt - and the flag is the only signal they get
+                try await fixture.foreground()
+                try await fixture.insertGroup(expired: false)
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.stubKeysRepair(missing: ["K1"], outcome: .subRequestFailed)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["K1"], missing: ["K1"], withBytes: ["K1"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(1))
+                await expect { try await fixture.groupExpiredFlag() }.to(equal(true))
+            }
+
+            // MARK: -- clears the expired flag when a keys repair lands
+            it("clears the expired flag when a keys repair lands") {
+                /// This device already holds the hash it just put back and will never handle it again, so nothing else would
+                /// clear its own flag
+                try await fixture.foreground()
+                try await fixture.insertGroup(expired: true)
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.stubKeysRepair(missing: ["K1"], outcome: .landed)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["K1"], missing: ["K1"], withBytes: ["K1"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(1))
+                await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
+            }
+
+            // MARK: -- leaves the expired flag down when a keys repair fails while another keys hash survives
+            it("leaves the expired flag down when a keys repair fails while another keys hash survives") {
+                /// One surviving keys hash means every member can still decrypt, so the failed repair of the missing one must
+                /// not raise the banner
+                try await fixture.foreground()
+                try await fixture.insertGroup(expired: false)
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.stubKeysRepair(missing: ["K1"], outcome: .subRequestFailed)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["K1", "K2"], missing: ["K1"], withBytes: ["K1"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                /// Premise: the repair was attempted and failed, so only the survivor keeps the flag down
+                expect(fixture.storesSent.value).to(equal(1))
+                await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
+            }
+
             // MARK: -- does nothing when the detection offered no candidates
             it("does nothing when the detection offered no candidates") {
                 try await fixture.foreground()
@@ -1653,6 +2029,12 @@ private class ConfigRecoveryTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
+            .then { [storesSent, requestsSent, sentBodies] args in
+                let body: String = ((args[2] as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
+                storesSent.add(body.components(separatedBy: "\"method\":\"store\"").count - 1)
+                requestsSent.add(1)
+                sentBodies.append(body)
+            }
             .thenReturn((Network.ResponseInfo(code: 200, headers: [:]), responseData))
 
         /// One config with `partCount` parts, and whichever obsolete hashes the test needs swept (or none)
@@ -1769,6 +2151,410 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             serverHash: hash,
             serverTimestampMs: 1234567890,
             data: Data([1, 2, 3])
+        )
+    }
+
+    /// Store sub-requests sent to the swarm across every round so far, counted from each request's body as it goes out
+    ///
+    /// Counted at the network rather than read back from a verify, so a round that sends nothing reads as zero instead of
+    /// failing an "at least one call" check
+    let storesSent: Counter = Counter()
+
+    /// Every request the round sent, of any kind
+    let requestsSent: Counter = Counter()
+
+    /// The body of every request sent, in order
+    let sentBodies: Recorder = Recorder()
+
+    final class Recorder: @unchecked Sendable {
+        private let lock: NSLock = NSLock()
+        private var items: [String] = []
+
+        var value: [String] { lock.withLock { items } }
+
+        func append(_ item: String) { lock.withLock { items.append(item) } }
+    }
+
+    final class Counter: @unchecked Sendable {
+        private let lock: NSLock = NSLock()
+        private var count: Int = 0
+
+        var value: Int { lock.withLock { count } }
+
+        func add(_ amount: Int) { lock.withLock { count += amount } }
+    }
+
+    /// A keys config that holds `HASH-KEYS` as an active hash and no bytes behind it, with the message it was loaded from
+    struct KeysWithoutBytes {
+        let cache: LibSession.Cache
+        let message: Data
+    }
+
+    func keysWithoutBytes() throws -> KeysWithoutBytes {
+        let userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        let groupSecret: Data = Data(hex: ConfigRecoveryTestFixture.groupSecretKey)
+
+        /// The admin's view, which makes the keys message and loads it back - retaining its bytes
+        let source: [ConfigDump.Variant: LibSession.Config] = try LibSession.createGroupState(
+            groupSessionId: groupSessionId,
+            userED25519SecretKey: userEdSecretKey,
+            groupIdentityPrivateKey: groupSecret
+        )
+
+        guard case .groupKeys(let sourceKeys, let sourceInfo, let sourceMembers) = source[.groupKeys] else {
+            throw LibSessionError.unableToCreateConfigObject(groupSwarm)
+        }
+
+        var member: config_group_member = config_group_member()
+        member.set(\.session_id, to: userSwarm)
+        member.set(\.admin, to: true)
+        groups_members_set(sourceMembers, &member)
+
+        var pushPtr: UnsafePointer<UInt8>? = nil
+        var pushLen: Int = 0
+
+        guard
+            groups_keys_rekey(sourceKeys, sourceInfo, sourceMembers, &pushPtr, &pushLen),
+            let pushPtr: UnsafePointer<UInt8> = pushPtr
+        else { throw LibSessionError.failedToRekeyGroup }
+
+        let message: Data = Data(bytes: pushPtr, count: pushLen)
+        var messageBytes: [UInt8] = Array(message)
+        var cHash: [CChar] = "HASH-KEYS".cString(using: .utf8)!
+        _ = groups_keys_load_message(
+            sourceKeys,
+            &cHash,
+            &messageBytes,
+            messageBytes.count,
+            1234567890,
+            sourceInfo,
+            sourceMembers
+        )
+        try LibSessionError.throwIfNeeded(sourceKeys)
+
+        var dumpPtr: UnsafeMutablePointer<UInt8>? = nil
+        var dumpLen: Int = 0
+        groups_keys_dump(sourceKeys, &dumpPtr, &dumpLen)
+
+        guard let dumpPtr: UnsafeMutablePointer<UInt8> = dumpPtr else {
+            throw LibSessionError.unableToCreateConfigObject(groupSwarm)
+        }
+
+        let dump: [UInt8] = Array(UnsafeBufferPointer(start: dumpPtr, count: dumpLen))
+        free(dumpPtr)
+        var oldDump: [UInt8] = try ConfigRecoveryTestFixture.removingRetainedBytes(fromKeysDump: dump)
+
+        /// The same keys reloaded from the old-format dump, with fresh info and members configs for it to key
+        var secretKey: [UInt8] = userEdSecretKey
+        var groupPublicKey: [UInt8] = groupSessionId.publicKey
+        var groupSecretKey: [UInt8] = Array(groupSecret)
+        var error: [CChar] = [CChar](repeating: 0, count: 256)
+        var infoConf: UnsafeMutablePointer<config_object>? = nil
+        var membersConf: UnsafeMutablePointer<config_object>? = nil
+        var keysConf: UnsafeMutablePointer<config_group_keys>? = nil
+        _ = groups_info_init(&infoConf, &groupPublicKey, &groupSecretKey, nil, 0, &error)
+        _ = groups_members_init(&membersConf, &groupPublicKey, &groupSecretKey, nil, 0, &error)
+        let result: Int32 = groups_keys_init(
+            &keysConf,
+            &secretKey,
+            &groupPublicKey,
+            &groupSecretKey,
+            infoConf,
+            membersConf,
+            &oldDump,
+            oldDump.count,
+            &error
+        )
+
+        guard
+            result == 0,
+            let keysConf: UnsafeMutablePointer<config_group_keys> = keysConf,
+            let infoConf: UnsafeMutablePointer<config_object> = infoConf,
+            let membersConf: UnsafeMutablePointer<config_object> = membersConf
+        else { throw LibSessionError.unableToCreateConfigObject(String(cString: error)) }
+
+        let cache: LibSession.Cache = LibSession.Cache(
+            userSessionId: SessionId(.standard, hex: TestConstants.publicKey),
+            using: dependencies
+        )
+        cache.setConfig(
+            for: .groupKeys,
+            sessionId: groupSessionId,
+            to: .groupKeys(keysConf, info: infoConf, members: membersConf)
+        )
+        cache.setConfig(for: .groupInfo, sessionId: groupSessionId, to: .groupInfo(infoConf))
+        cache.setConfig(for: .groupMembers, sessionId: groupSessionId, to: .groupMembers(membersConf))
+
+        /// Its own `userGroups`, holding the group's secret key - the round's auth comes from there
+        var userEdSK: [UInt8] = userEdSecretKey
+        var groupsConf: UnsafeMutablePointer<config_object>!
+        _ = user_groups_init(&groupsConf, &userEdSK, nil, 0, nil)
+        var userGroup: ugroups_group_info = ugroups_group_info()
+        var cGroupId: [CChar] = groupSwarm.cString(using: .utf8)!
+        _ = user_groups_get_or_construct_group(groupsConf, &userGroup, &cGroupId)
+        userGroup.set(\.secretkey, to: groupSecret)
+        userGroup.have_secretkey = true
+        _ = user_groups_set_group(groupsConf, &userGroup)
+        cache.setConfig(
+            for: .userGroups,
+            sessionId: SessionId(.standard, hex: TestConstants.publicKey),
+            to: .userGroups(groupsConf)
+        )
+
+        return KeysWithoutBytes(cache: cache, message: message)
+    }
+
+    /// A Keys dump with its retained message bytes - the `C` entry of the top-level dict - taken out
+    ///
+    /// The raw encodings are copied rather than re-serialised, so what comes back is byte-for-byte what code from before
+    /// retention wrote for the same state
+    static func removingRetainedBytes(fromKeysDump dump: [UInt8]) throws -> [UInt8] {
+        struct Malformed: Error {}
+
+        /// The index just past the element starting at `index`
+        func end(of index: Int) throws -> Int {
+            guard index < dump.count else { throw Malformed() }
+
+            switch dump[index] {
+                case UInt8(ascii: "i"):
+                    guard let e: Int = dump[index...].firstIndex(of: UInt8(ascii: "e")) else { throw Malformed() }
+                    return e + 1
+
+                case UInt8(ascii: "l"), UInt8(ascii: "d"):
+                    var cursor: Int = index + 1
+                    while cursor < dump.count, dump[cursor] != UInt8(ascii: "e") { cursor = try end(of: cursor) }
+                    guard cursor < dump.count else { throw Malformed() }
+                    return cursor + 1
+
+                default:
+                    guard let colon: Int = dump[index...].firstIndex(of: UInt8(ascii: ":")) else { throw Malformed() }
+                    guard let length: Int = Int(String(decoding: dump[index..<colon], as: UTF8.self)) else { throw Malformed() }
+                    return colon + 1 + length
+            }
+        }
+
+        guard dump.first == UInt8(ascii: "d") else { throw Malformed() }
+
+        var result: [UInt8] = [UInt8(ascii: "d")]
+        var cursor: Int = 1
+
+        while cursor < dump.count, dump[cursor] != UInt8(ascii: "e") {
+            let keyEnd: Int = try end(of: cursor)
+            let valueEnd: Int = try end(of: keyEnd)
+
+            if Array(dump[cursor..<keyEnd]) != Array("1:C".utf8) {
+                result.append(contentsOf: dump[cursor..<valueEnd])
+            }
+
+            cursor = valueEnd
+        }
+
+        result.append(UInt8(ascii: "e"))
+        return result
+    }
+
+    /// A keys message as a fetch hands it back, carrying the real bytes
+    func realKeysMessage(_ data: Data) -> ConfigMessageReceiveJob.Details.MessageInfo {
+        return ConfigMessageReceiveJob.Details.MessageInfo(
+            namespace: .configGroupKeys,
+            serverHash: "HASH-KEYS",
+            serverTimestampMs: 1234567890,
+            data: data
+        )
+    }
+
+    /// Whether the group's stored keys dump now carries `message`'s bytes
+    func storedKeysDumpContains(_ message: Data) async throws -> Bool {
+        let dump: Data? = try await mockStorage.read { [groupSwarm] db in
+            try ConfigDump
+                .filter(ConfigDump.Columns.publicKey == groupSwarm)
+                .filter(ConfigDump.Columns.variant == ConfigDump.Variant.groupKeys)
+                .fetchOne(db)?
+                .data
+        }
+
+        return (dump?.range(of: message) != nil)
+    }
+
+    /// A merge through a real cache persists the dump, which also replicates it to the notification extension
+    func stubDumpReplication() async throws {
+        let extensionHelper: MockExtensionHelper = MockExtensionHelper.create(using: dependencies)
+        dependencies.set(singleton: .extensionHelper, to: extensionHelper)
+        try await extensionHelper.when { $0.replicate(dump: .any, replaceExisting: .any) }.thenReturn(())
+    }
+
+    /// A real contacts config large enough to push as three parts, pushed and confirmed, in a cache of its own
+    ///
+    /// Contacts filled with pseudo-random names, nicknames, profile URLs and keys, so compression cannot fold them back
+    /// under a part's size. Seeded, so the part count is the same on every run
+    func threePartContacts() throws -> (cache: LibSession.Cache, hashes: [String]) {
+        var userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var error: [CChar] = [CChar](repeating: 0, count: 256)
+        var conf: UnsafeMutablePointer<config_object>?
+        _ = contacts_init(&conf, &userEdSecretKey, nil, 0, &error)
+
+        guard let conf: UnsafeMutablePointer<config_object> = conf else {
+            throw LibSessionError.unableToCreateConfigObject("contacts")
+        }
+
+        var random: ARC4RandomNumberGenerator = ARC4RandomNumberGenerator(seed: 1000)
+
+        for _ in 0..<500 {
+            var cSessionId: [CChar] = "05\(random.nextBytes(count: 32).toHexString())".cString(using: .utf8)!
+            var contact: contacts_contact = contacts_contact()
+
+            guard contacts_get_or_construct(conf, &contact, &cSessionId) else {
+                throw LibSessionError.getOrConstructFailedUnexpectedly
+            }
+
+            contact.set(\.name, to: random.nextBytes(count: 50).toHexString())
+            contact.set(\.nickname, to: random.nextBytes(count: 50).toHexString())
+            contact.set(\.profile_pic.url, to: random.nextBytes(count: 111).toHexString())
+            contact.set(\.profile_pic.key, to: random.nextBytes(count: 32))
+            contacts_set(conf, &contact)
+        }
+
+        let config: LibSession.Config = .contacts(conf)
+        let pushed: LibSession.PendingPushes? = try config.push(variant: .contacts)
+        let parts: Int = (pushed?.pushData.first?.data.count ?? 0)
+        let hashes: [String] = (0..<parts).map { "HASH-CONTACTS-\($0)" }
+        try config.confirmPushed(seqNo: (pushed?.pushData.first?.seqNo ?? 0), hashes: hashes)
+
+        let cache: LibSession.Cache = LibSession.Cache(
+            userSessionId: SessionId(.standard, hex: TestConstants.publicKey),
+            using: dependencies
+        )
+        cache.setConfig(for: .contacts, sessionId: SessionId(.standard, hex: TestConstants.publicKey), to: config)
+
+        return (cache, hashes)
+    }
+
+    /// Route the recovery round through `cache` instead of the mock
+    func useRealLibSession(_ cache: LibSession.Cache) {
+        dependencies.set(cache: .libSession, to: cache)
+    }
+
+    /// Give the admin cache's `userGroups` entry the group's secret key, which is where the round's auth comes from
+    func giveAdminGroupAuth() {
+        var userGroup: ugroups_group_info = ugroups_group_info()
+        var cGroupId: [CChar] = groupSwarm.cString(using: .utf8)!
+
+        guard user_groups_get_group(userGroupsConf, &userGroup, &cGroupId) else { return }
+
+        userGroup.set(\.secretkey, to: Data(hex: ConfigRecoveryTestFixture.groupSecretKey))
+        userGroup.have_secretkey = true
+        _ = user_groups_set_group(userGroupsConf, &userGroup)
+    }
+
+    /// Give the member cache member auth - its own `userGroups` config holding auth data - and a crypto that signs anything
+    ///
+    /// A fresh `userGroups` config rather than the admin cache's: one config registered in two caches is freed twice
+    func giveMemberGroupAuth() async throws {
+        var userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var groupsConf: UnsafeMutablePointer<config_object>!
+        _ = user_groups_init(&groupsConf, &userEdSecretKey, nil, 0, nil)
+
+        var userGroup: ugroups_group_info = ugroups_group_info()
+        var cGroupId: [CChar] = groupSwarm.cString(using: .utf8)!
+        _ = user_groups_get_or_construct_group(groupsConf, &userGroup, &cGroupId)
+        userGroup.set(\.auth_data, to: Data(repeating: 1, count: 100))
+        userGroup.have_auth_data = true
+        _ = user_groups_set_group(groupsConf, &userGroup)
+
+        memberLibSessionCache.setConfig(
+            for: .userGroups,
+            sessionId: SessionId(.standard, hex: TestConstants.publicKey),
+            to: .userGroups(groupsConf)
+        )
+
+        let crypto: MockCrypto = MockCrypto.create(using: dependencies)
+        dependencies.set(singleton: .crypto, to: crypto)
+        try await crypto
+            .when { try $0.tryGenerate(.signatureSubaccount(config: .any, verificationBytes: .any, memberAuthData: .any)) }
+            .thenReturn(Authentication.Signature.subaccount(subaccount: [], subaccountSig: [], signature: []))
+    }
+
+    /// Store the group's thread and `ClosedGroup` row, with the expired flag as given
+    func insertGroup(expired: Bool) async throws {
+        try await mockStorage.write { [groupSwarm, dependencies] db in
+            _ = try SessionThread.upsert(
+                db,
+                id: groupSwarm,
+                variant: .group,
+                values: SessionThread.TargetValues(creationDateTimestamp: .setTo(0), shouldBeVisible: .useExisting),
+                using: dependencies
+            )
+            try ClosedGroup(
+                threadId: groupSwarm,
+                name: "TestGroup",
+                formationTimestamp: 0,
+                shouldPoll: true,
+                invited: false,
+                expired: expired
+            ).upsert(db)
+        }
+    }
+
+    /// The group's expired flag as stored
+    func groupExpiredFlag() async throws -> Bool? {
+        return try await mockStorage.read { [groupSwarm] db in
+            try ClosedGroup
+                .filter(id: groupSwarm)
+                .select(.expired)
+                .asRequest(of: Bool.self)
+                .fetchOne(db)
+        }
+    }
+
+    /// A report from the group's poll: `keys` are its active keys hashes, `missing` of them are gone, and this device holds
+    /// bytes for `withBytes`. The group's info hash is held and present
+    func groupKeysReport(keys: Set<String>, missing: Set<String>, withBytes: Set<String>) -> ConfigRecovery.DetectionReport {
+        return ConfigRecovery.DetectionReport(
+            detection: .checked(missingHashes: missing),
+            activeHashesByVariant: [.groupKeys: keys, .groupInfo: ["I1"]],
+            recoverableKeysHashes: withBytes
+        )
+    }
+
+    /// Make the round's inspection hand back the retained bytes for `missing` keys hashes, and the store answer `outcome`
+    func stubKeysRepair(missing: Set<String>, outcome: StoreOutcome) async throws {
+        try await stubRecovery(partCount: 1, obsoleteHashes: [], outcome: outcome)
+        try await mockLibSessionCache
+            .when { $0.authData(groupSessionId: .any) }
+            .thenReturn(
+                GroupAuthData(groupIdentityPrivateKey: Data(hex: ConfigRecoveryTestFixture.groupSecretKey), authData: nil)
+            )
+        try await mockLibSessionCache
+            .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+            .thenReturn(
+                LibSession.ConfigRecoveryInspection(
+                    data: [
+                        LibSession.ConfigRecoveryData(
+                            variant: .groupKeys,
+                            missingHashes: missing,
+                            allHashes: missing,
+                            data: [Data([7])],
+                            seqNo: 0,
+                            obsoleteHashes: []
+                        )
+                    ]
+                )
+            )
+    }
+
+    /// Run one recovery round for `swarmPublicKey` with `missing` reported gone from a `userProfile` config, at `now`
+    func recoveryRound(
+        missing: Set<String> = ["H2"],
+        variant: ConfigDump.Variant = .userProfile,
+        swarmPublicKey: String? = nil,
+        at now: Date? = nil
+    ) async {
+        if let now: Date = now { dependencies.dateNow = now }
+
+        await ConfigRecovery.recoverIfNeeded(
+            report(missing: missing, activeHashesByVariant: [variant: missing]),
+            swarmPublicKey: (swarmPublicKey ?? userSwarm),
+            using: dependencies
         )
     }
 
