@@ -1400,7 +1400,7 @@ class DeveloperSettingsNetworkViewModel: SessionListScreenContent.ViewModelType,
             try? await dependencies[singleton: .storage].write { [dependencies] db in
                 let userSessionId: SessionId = dependencies[cache: .general].sessionId
                 
-                _ = try SnodeReceivedMessageInfo.deleteAll(db)
+                try SnodeReceivedMessageInfo.deleteAllCursors(db, using: dependencies)
                 _ = try SessionThread.deleteAll(db)
                 _ = try MessageDeduplication.deleteAll(db)
                 _ = try ClosedGroup.deleteAll(db)
@@ -1445,7 +1445,8 @@ class DeveloperSettingsNetworkViewModel: SessionListScreenContent.ViewModelType,
                     .defaulting(to: "Anonymous"),
                 using: dependencies
             )
-            await updatedOnboarding?.completeRegistration()
+            do { try await updatedOnboarding?.completeRegistration() }
+            catch { Log.error("[DevSettings] Unable to complete registration: \(error)") }
         }
         
         /// Re-enable developer mode
