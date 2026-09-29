@@ -112,15 +112,15 @@ public extension Singleton {
 
 public extension ConfigRecovery {
     actor ForceRekeyStore: ConfigForceRekeyStoreType {
-        private var rekeyedUntil: [String: Date] = [:]
+        private var rekeyCooldowns: [String: ConfigRecovery.Window] = [:]
 
         public func beginRekey(swarmPublicKey: String, now: Date, interval: TimeInterval) -> Bool {
-            if let until: Date = rekeyedUntil[swarmPublicKey], now < until { return false }
+            if rekeyCooldowns[swarmPublicKey]?.contains(now) == true { return false }
 
             /// Claimed before the rekey rather than after: a rekey that fails must still bound the next attempt, or a
             /// persistently failing group rekeys on every poll
-            rekeyedUntil[swarmPublicKey] = now.addingTimeInterval(interval)
-            rekeyedUntil = rekeyedUntil.filter { _, expiry in expiry > now }
+            rekeyCooldowns[swarmPublicKey] = ConfigRecovery.Window(start: now, interval: interval)
+            rekeyCooldowns = rekeyCooldowns.filter { _, cooldown in cooldown.contains(now) }
 
             return true
         }

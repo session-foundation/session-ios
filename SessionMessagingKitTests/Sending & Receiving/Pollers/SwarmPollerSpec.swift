@@ -543,7 +543,9 @@ class SwarmPollerSpec: AsyncSpec {
 
                 // MARK: ---- does not ask again on the next poll
                 it("does not ask again on the next poll") {
-                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                    /// Both extends fail, so the second poll sends one too and the backfill is refused by its bar rather than
+                    /// by the TTL cooldown
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], extendFails: true)
 
                     _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
@@ -551,6 +553,7 @@ class SwarmPollerSpec: AsyncSpec {
                         .toNot(throwError())
 
                     /// Three nodes asked once, not twice - the failure bars the next attempt for an hour
+                    expect(fixture.expiresSent.value).to(equal(2))
                     expect(fixture.backfillReads.value).to(equal(3))
                 }
             }
@@ -788,12 +791,14 @@ class SwarmPollerSpec: AsyncSpec {
 
             // MARK: -- does not ask again on the next poll once every node had nothing
             it("does not ask again on the next poll once every node had nothing") {
-                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                /// Both extends fail, so the second poll sends one too and only the bar can refuse its backfill
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], extendFails: true)
                 _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
                     .toNot(throwError())
                 _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
                     .toNot(throwError())
 
+                expect(fixture.expiresSent.value).to(equal(2))
                 expect(fixture.backfillReads.value).to(equal(3))
             }
 
@@ -887,6 +892,187 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- still treats the local state as level with the swarm
                 it("still treats the local state as level with the swarm") {
                     try await fixture.assertSupplementalKeepsGroupLevel(asAdmin: false)
+                }
+            }
+        }
+
+        // MARK: - a group poll's keys backfill under the config TTL cooldown
+        ///
+        /// The rekey needs a failed backfill and a detection from the same poll, and only a poll that sends the config TTL
+        /// extension can detect. So the backfill runs only on those polls, and every timer that can hold recovery off reads a
+        /// clock moved backwards as lapsed
+        describe("a group poll's keys backfill under the config TTL cooldown") {
+            // MARK: -- backfills on the first poll after launch
+            it("backfills on the first poll after launch") {
+                /// Nothing has started the cooldown or the bar yet, so the first poll extends and backfills
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.expiresSent.value).to(equal(1))
+                expect(fixture.backfillReads.value).to(equal(3))
+            }
+
+            // MARK: -- fetches keys only on polls that send an extend, and rekeys once the two line up
+            it("fetches keys only on polls that send an extend, and rekeys once the two line up") {
+                /// The bar and the cooldown are started five seconds apart: the first extend fails, so the bar starts at 0
+                /// and the cooldown at 5, when the retried extend succeeds. From then on the bar lapses five seconds before
+                /// the next extend is due. A backfill free to run on that poll in between would fail there without a
+                /// detection, restart its bar, and be barred again on the extend poll - every hour, so the rekey would never
+                /// get its chance
+                let start: Date = fixture.dependencies.dateNow
+                var readsPerPoll: [Int] = []
+                var extendsPerPoll: [Int] = []
+
+                func poll(at offset: TimeInterval) async throws {
+                    let reads: Int = fixture.backfillReads.value
+                    let extends: Int = fixture.expiresSent.value
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    readsPerPoll.append(fixture.backfillReads.value - reads)
+                    extendsPerPoll.append(fixture.expiresSent.value - extends)
+                }
+
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], extendFails: true)
+                try await poll(at: 0)
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                try await poll(at: 5)
+                try await poll(at: 3600)
+                try await poll(at: 3605)
+                try await poll(at: 7200)
+
+                expect(extendsPerPoll).to(equal([1, 1, 0, 1, 0]))
+                expect(readsPerPoll).to(equal([3, 0, 0, 3, 0]))
+                await fixture.mockLibSessionCache
+                    .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
+            }
+
+            // MARK: -- retries a failed extend and detects only from the poll whose extend answered
+            it("retries a failed extend and detects only from the poll whose extend answered") {
+                /// A failed extend doesn't start the cooldown, so the next poll sends it again. The backfill ran with the
+                /// first, and its bar holds it off the second
+                try await fixture.insertGroup(expired: false)
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], extendFails: true)
+                _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.expiresSent.value).to(equal(1))
+                expect(fixture.backfillReads.value).to(equal(3))
+                await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
+
+                fixture.advanceTime(by: 5)
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.expiresSent.value).to(equal(2))
+                expect(fixture.backfillReads.value).to(equal(0))
+                await expect { try await fixture.groupExpiredFlag() }.to(equal(true))
+            }
+
+            // MARK: -- when the clock moves backwards
+            ///
+            /// Each timer is recorded by a first poll, then the clock is moved back by more than its interval. The next poll must
+            /// act as though the timer had lapsed
+            context("when the clock moves backwards") {
+                // MARK: ---- backfills again despite the backfill bar
+                it("backfills again despite the backfill bar") {
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], isAdmin: false)
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    fixture.advanceTime(by: -(2 * 60 * 60))
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.expiresSent.value).to(equal(2))
+                    expect(fixture.backfillReads.value).to(equal(6))
+                }
+
+                // MARK: ---- rekeys again despite the rekey cooldown
+                it("rekeys again despite the rekey cooldown") {
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    fixture.advanceTime(by: -(48 * 60 * 60))
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                        .wasCalled(exactly: 2, timeout: .milliseconds(500))
+                }
+
+                // MARK: ---- re-stores a hash again despite its bar
+                it("re-stores a hash again despite its bar") {
+                    try await fixture.stubGroupPollWithKeysExpired(
+                        answers: [.empty],
+                        bytesHeld: { _ in ["K1"] },
+                        present: ["K1"],
+                        foreground: true,
+                        inspection: LibSession.ConfigRecoveryInspection(
+                            data: [
+                                LibSession.ConfigRecoveryData(
+                                    variant: .groupInfo,
+                                    missingHashes: ["I1"],
+                                    allHashes: ["I1"],
+                                    data: [Data([1])],
+                                    seqNo: 1,
+                                    obsoleteHashes: []
+                                )
+                            ]
+                        )
+                    )
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// Premise: the store landed, so the hash is barred rather than left to retry
+                    expect(fixture.storesSent.value).to(equal(1))
+
+                    fixture.advanceTime(by: -(2 * 60 * 60))
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.storesSent.value).to(equal(2))
+                }
+
+                // MARK: ---- retries a failed store despite the backoff
+                it("retries a failed store despite the backoff") {
+                    /// The user poll's store isn't answered as landed, so the swarm is backed off rather than the hash barred
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty, expireMissing: ["H2"])
+                    try await fixture.mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+                    try await fixture.mockLibSessionCache
+                        .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .thenReturn(
+                            LibSession.ConfigRecoveryInspection(
+                                data: [
+                                    LibSession.ConfigRecoveryData(
+                                        variant: .userProfile,
+                                        missingHashes: ["H2"],
+                                        allHashes: ["H2"],
+                                        data: [Data([1, 2, 3])],
+                                        seqNo: 1,
+                                        obsoleteHashes: []
+                                    )
+                                ]
+                            )
+                        )
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// Premise: the store went out and was left to retry
+                    expect(fixture.storesSent.value).to(equal(1))
+                    await expect { await fixture.recoveryStore.hashesEligibleForRecovery(["H2"], now: fixture.dependencies.dateNow) }
+                        .to(equal(["H2"]))
+
+                    fixture.advanceTime(by: -(2 * 60))
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.storesSent.value).to(equal(2))
                 }
             }
         }

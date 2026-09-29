@@ -192,6 +192,23 @@ public enum ConfigRecovery {
     /// to give up on it. Capping the interval rather than the count is what keeps this a deferral rather than a budget
     private static let maxFailureBackoff: TimeInterval = (30 * 60)
 
+    /// A period that starts at `start` and lasts `interval`, which every recovery bar, backoff and cooldown is kept as
+    ///
+    /// Judged by the time elapsed since it started rather than by comparing `now` to an end date, so a clock moved backwards
+    /// reads as lapsed. An end date would keep the window shut for however far the clock moved - hours for a bar, days for
+    /// the rekey cooldown - holding recovery off for a group that needs it, where letting it run early costs one redundant
+    /// attempt
+    struct Window {
+        let start: Date
+        let interval: TimeInterval
+
+        func contains(_ now: Date) -> Bool {
+            let elapsed: TimeInterval = now.timeIntervalSince(start)
+
+            return (elapsed >= 0 && elapsed < interval)
+        }
+    }
+
     /// Apply what the latest detection said about a group's keys config to its `expired` flag
     ///
     /// A keys config does have a recovery path, which is why the flag is not applied on sight. libSession retains each
@@ -702,14 +719,14 @@ public extension ConfigRecovery {
     /// Deliberately not persisted. The barred-hash entries are time-bounded so they expire on their own, and everything else
     /// describes this process's view of the swarm, which a relaunch should re-establish rather than inherit
     actor Store: ConfigRecoveryStoreType {
-        /// When each hash stops being barred from another store attempt
+        /// When each hash was barred from another store attempt, and for how long
         ///
         /// Time-bounded, not session-scoped. A session can outlive the 30-day TTL, and in that window a hash barred after a
         /// successful store can expire again - a session-scoped bar would block the recovery that would put it back.
         ///
         /// Note: Not keyed by swarm - the storage server derives a message hash from the pubkey, namespace and
         /// ciphertext, so the same hash can't belong to two swarms
-        private var barredUntil: [String: Date] = [:]
+        private var hashBars: [String: Window] = [:]
 
         /// Swarms whose contents we have fully taken in, each stamped with the poll it happened in
         ///
@@ -742,30 +759,30 @@ public extension ConfigRecovery {
         /// Swarms with a recovery attempt in flight
         private var inProgress: Set<String> = []
 
-        /// When each swarm may next be attempted, after a failure
-        private var nextAttempt: [String: Date] = [:]
+        /// How long each swarm is deferred after a failure, from when it failed
+        private var backoffs: [String: Window] = [:]
 
         /// Consecutive failed rounds per swarm, which sets how far the next retry is deferred
         private var consecutiveFailures: [String: Int] = [:]
 
-        /// When each swarm may next be re-polled for keys-message bytes it is missing
+        /// When each swarm was last re-polled for keys-message bytes it is missing, and for how long it is barred from another
         ///
-        /// Separate from `barredUntil`, deliberately. That map bars a hash from being *re-stored*, and reusing it here
+        /// Separate from `hashBars`, deliberately. That map bars a hash from being *re-stored*, and reusing it here
         /// would bar the very hashes a successful backfill just made recoverable - so a backfill would block the re-store it
         /// exists to enable. Same one-hour interval, different subject
-        private var keysBackfillBarredUntil: [String: Date] = [:]
+        private var keysBackfillBars: [String: Window] = [:]
 
 
         // MARK: - Functions
 
         public func beginKeysBackfill(swarmPublicKey: String, now: Date, interval: TimeInterval) -> Bool {
-            if let barredUntil: Date = keysBackfillBarredUntil[swarmPublicKey], now < barredUntil { return false }
+            if keysBackfillBars[swarmPublicKey]?.contains(now) == true { return false }
 
             /// Recorded before the fetch, not after it, so a swarm whose keys are genuinely gone is barred by the attempt
             /// rather than by its result. Recording on success only would leave exactly that group re-polling the namespace
             /// on every poll forever, which is the case this bar exists for
-            keysBackfillBarredUntil[swarmPublicKey] = now.addingTimeInterval(interval)
-            keysBackfillBarredUntil = keysBackfillBarredUntil.filter { _, expiry in expiry > now }
+            keysBackfillBars[swarmPublicKey] = Window(start: now, interval: interval)
+            keysBackfillBars = keysBackfillBars.filter { _, bar in bar.contains(now) }
 
             return true
         }
@@ -812,11 +829,7 @@ public extension ConfigRecovery {
         }
 
         public func hashesEligibleForRecovery(_ hashes: Set<String>, now: Date) -> Set<String> {
-            return hashes.filter { hash in
-                guard let barredUntil: Date = barredUntil[hash] else { return true }
-
-                return (now >= barredUntil)
-            }
+            return hashes.filter { hash in hashBars[hash]?.contains(now) != true }
         }
 
         public func beginRecovery(
@@ -831,7 +844,7 @@ public extension ConfigRecovery {
             guard !inProgress.contains(swarmPublicKey) else { return nil }
             guard inProgress.count < maxConcurrentSwarms else { return nil }
 
-            if let nextAttempt: Date = nextAttempt[swarmPublicKey], now < nextAttempt { return nil }
+            if backoffs[swarmPublicKey]?.contains(now) == true { return nil }
 
             let eligibleHashes: Set<String> = hashesEligibleForRecovery(candidateHashes, now: now)
 
@@ -872,14 +885,14 @@ public extension ConfigRecovery {
             /// group can be rejoined, a destroyed one replaced, and a dirty config settles and becomes clean. Re-examining a
             /// rejection is free - the guards reject before any network call - so there was never a cost justifying permanence
             claimedHashes.subtracting(retryableHashes).subtracting(uninspectedHashes).forEach { hash in
-                barredUntil[hash] = now.addingTimeInterval(barInterval)
+                hashBars[hash] = Window(start: now, interval: barInterval)
             }
 
             /// Drop entries whose bar has lapsed, so the map cannot grow without bound across a long session
             ///
             /// It would otherwise accumulate one entry per hash ever settled, and the hashes rotate - a re-pushed config
             /// occupies new ones - so this is genuine growth rather than the same keys being overwritten
-            barredUntil = barredUntil.filter { _, expiry in expiry > now }
+            hashBars = hashBars.filter { _, bar in bar.contains(now) }
 
             /// Defer the next round when something is left to retry, doubling per consecutive failure up to the ceiling
             ///
@@ -892,7 +905,7 @@ public extension ConfigRecovery {
                 guard !storedHashes.isEmpty || uninspectedHashes.isEmpty else { return }
 
                 consecutiveFailures.removeValue(forKey: swarmPublicKey)
-                nextAttempt.removeValue(forKey: swarmPublicKey)
+                backoffs.removeValue(forKey: swarmPublicKey)
                 return
             }
 
@@ -908,7 +921,7 @@ public extension ConfigRecovery {
                 baseBackoff * pow(2, TimeInterval(failures - 1)),
                 maxBackoff
             )
-            nextAttempt[swarmPublicKey] = now.addingTimeInterval(interval)
+            backoffs[swarmPublicKey] = Window(start: now, interval: interval)
         }
     }
 }

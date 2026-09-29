@@ -65,7 +65,7 @@ extension SwarmPollerType {
     /// **Note:** The returned messages will have already been processed by the `Poller`, they are only returned
     /// for cases where we need explicit/custom behaviours to occur (eg. Onboarding)
     public func poll(forceSynchronousProcessing: Bool) async throws -> PollResult<PollResponse> {
-        let outcome: (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken) = try await performPoll(
+        let outcome: (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool) = try await performPoll(
             forceSynchronousProcessing: forceSynchronousProcessing
         )
 
@@ -103,8 +103,14 @@ extension SwarmPollerType {
         /// It also runs after the two consumers above rather than before: this poll's report was built from the byte set
         /// as it stood at the start, so anything captured now is for the next poll's report to use. That ordering is what
         /// makes this feed the ordinary re-store path rather than duplicate it
+        ///
+        /// It runs only on a poll that sent the config TTL extension, because that is the only poll that can detect anything,
+        /// and the rekey below needs a failed backfill and a detection from the same poll. Left to its own hourly bar, the
+        /// backfill drifts off the extension's hourly cooldown - one starts when the attempt does, the other when the extension
+        /// succeeds - and the two stop landing on the same poll, so the rekey never gets its chance
         let backfill: ConfigRecovery.KeysBackfillOutcome = await {
             guard namespaces.contains(.configGroupKeys) else { return .notAttempted }
+            guard outcome.sentConfigTtlExtension else { return .notAttempted }
 
             /// Captured strongly on purpose - the closures are consumed inside this same `await`, so there is no retain
             /// cycle to break and a weak capture would only introduce a silent "returned nothing" path
@@ -190,7 +196,7 @@ extension SwarmPollerType {
 
     private func performPoll(
         forceSynchronousProcessing: Bool
-    ) async throws -> (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken) {
+    ) async throws -> (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool) {
         /// Open the poll before anything else runs, because the token has to name the poll that is about to happen
         ///
         /// Minting this at the end instead would produce a check that can never refuse. The token would name the poll
@@ -240,6 +246,9 @@ extension SwarmPollerType {
         /// Captured by the detection callback below and returned to `poll`, which hands it to the two things that act on it
         var detectionReport: ConfigRecovery.DetectionReport = .noDetection
 
+        /// Whether this poll carried the config TTL extension, which a poll inside the extension's cooldown does not
+        var sentConfigTtlExtension: Bool = false
+
         /// Whether a synchronous config merge took everything in, captured for the same reason - it is discovered inside a
         /// database write and applied afterwards, because the recovery store is an actor
         var configMergeWasComplete: Bool?
@@ -271,6 +280,7 @@ extension SwarmPollerType {
                     recoverableKeysHashes: recoverableKeysHashes
                 )
             },
+            onConfigTtlExtensionSent: { sentConfigTtlExtension = true },
             from: snode,
             authMethod: authMethod,
             using: dependencies
@@ -331,7 +341,7 @@ extension SwarmPollerType {
 
         /// No need to do anything if there are no messages
         guard rawMessageCount > 0 else {
-            return (PollResult(response: []), detectionReport, pollToken)
+            return (PollResult(response: []), detectionReport, pollToken, sentConfigTtlExtension)
         }
         
         /// Process the response
@@ -371,7 +381,7 @@ extension SwarmPollerType {
         }
         
         /// If we don't want to forcible process the response synchronously then just finish immediately
-        guard forceSynchronousProcessing else { return (processedResponse.pollResult, detectionReport, pollToken) }
+        guard forceSynchronousProcessing else { return (processedResponse.pollResult, detectionReport, pollToken, sentConfigTtlExtension) }
         
         /// We want to try to handle the receive jobs immediately in the background
         await withThrowingTaskGroup(of: Void.self) { [dependencies] group in
@@ -391,7 +401,7 @@ extension SwarmPollerType {
             }
         }
         
-        return (processedResponse.pollResult, detectionReport, pollToken)
+        return (processedResponse.pollResult, detectionReport, pollToken, sentConfigTtlExtension)
     }
 }
 

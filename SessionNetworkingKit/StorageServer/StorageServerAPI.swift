@@ -21,6 +21,7 @@ public extension Network.StorageServer {
         refreshingConfigHashes: [String] = [],
         updateExpiryDates: ([UInt64: [String]], Dependencies) async -> Void,
         onExpiryDetection: ((ConfigExpiryDetection, Dependencies) async -> Void)? = nil,
+        onConfigTtlExtensionSent: (() -> Void)? = nil,
         from snode: LibSession.Snode,
         authMethod: AuthenticationMethod,
         using dependencies: Dependencies
@@ -49,6 +50,10 @@ public extension Network.StorageServer {
                     using: dependencies
                 )
             )
+
+            /// Reported when the extension goes out rather than when it succeeds, since a failed one is retried on the next poll
+            /// and work that has to line up with it needs to retry alongside it
+            onConfigTtlExtensionSent?()
         }
         
         /// Add the various `getMessages` requests
