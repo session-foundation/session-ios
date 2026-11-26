@@ -18,6 +18,14 @@ public extension Singleton {
 public class DonationsManager {
     public static let modalVariant: DonationCTAModal.Variant = .ongoingAppeal
     
+    /// Whether the CTA modal is shown without being asked for: on its schedule after the conversation list appears, and after a
+    /// positive app review. The Settings "Donate" row and the Developer Settings "Show Donations CTA Modal" action present it on
+    /// request regardless
+    ///
+    /// While this is `false` the automatic triggers neither read nor write any donation state, so setting it to `true` resumes the
+    /// schedule where each user left it
+    public static let isAutomaticCTAEnabled: Bool = false
+    
     /// If a trigger reset hasn't occurred since this date then we will do so when creating the `DonationsManager` and store the
     /// reset date in `UserDefaults` to avoid subsequent requests unless this date is moved further into the future
     private static let donationTriggersResetDate: Date = Date(timeIntervalSince1970: 1783296000)
@@ -30,12 +38,17 @@ public class DonationsManager {
     ]
     
     private let dependencies: Dependencies
+    private let automaticCTAEnabled: Bool
     @MainActor private var forceShowWasToggledThisSession: Bool = false
     
     // MARK: - Initialization
     
-    public init(using dependencies: Dependencies) {
+    public init(
+        automaticCTAEnabled: Bool = DonationsManager.isAutomaticCTAEnabled,
+        using dependencies: Dependencies
+    ) {
         self.dependencies = dependencies
+        self.automaticCTAEnabled = automaticCTAEnabled
         
         /// If we haven't reset the triggers since `donationTriggersResetDate` then we should do so
         if dependencies[defaults: .standard, key: .donationsCTAModalLastResetTimestamp] < DonationsManager.donationTriggersResetDate.timeIntervalSince1970 {
@@ -64,6 +77,8 @@ public class DonationsManager {
     // MARK: - Functions
     
     @MainActor public func conversationListDidAppear() {
+        guard automaticCTAEnabled else { return }
+        
         /// If the user has opened or copied the donations url then we shouldn't show the CTA modal again
         guard
             dependencies[defaults: .standard, key: .donationsUrlOpenCount] == 0 &&
@@ -119,6 +134,8 @@ public class DonationsManager {
     }
     
     @MainActor public func positiveReviewChosen() {
+        guard automaticCTAEnabled else { return }
+        
         dependencies[defaults: .standard, key: .donationsCTAModalShouldForceShow] = true
         forceShowWasToggledThisSession = true
     }
