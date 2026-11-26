@@ -357,6 +357,8 @@ internal extension LibSessionCacheType {
             user_groups_erase_group(conf, &cGroupId)
         }
 
+        var swarmsLosingAuth: [Network.PushNotification.SwarmInfo] = []
+        
         try groups.forEach { group in
             switch (existingGroups[group.groupSessionId], existingGroupSessionIds.contains(group.groupSessionId)) {
                 case (.none, _), (_, false):
@@ -374,6 +376,20 @@ internal extension LibSessionCacheType {
                     )
                     
                 case (.some(let existingGroup), _):
+                    /// Once this clears the group's stored auth (we were kicked, or it was destroyed, on another device) nothing can
+                    /// sign an unsubscribe for it later, so it has to happen while that auth and the keys config are still available
+                    if
+                        group.authData == nil,
+                        group.groupIdentityPrivateKey == nil,
+                        let authMethod: AuthenticationMethod = try? Authentication.with(
+                            groupSessionId: SessionId(.group, hex: group.groupSessionId),
+                            groupIdentityPrivateKey: existingGroup.groupIdentityPrivateKey,
+                            authData: existingGroup.authData
+                        )
+                    {
+                        swarmsLosingAuth.append((SessionId(.group, hex: group.groupSessionId), authMethod))
+                    }
+                    
                     /// Otherwise update the existing group
                     ///
                     /// **Note:** We only include the `name` value here if the user was kicked from the group (as we update the value
@@ -446,6 +462,8 @@ internal extension LibSessionCacheType {
                 db.addEvent(group, forKey: .groupInfo(groupId: group.groupSessionId))
             }
         }
+        
+        ClosedGroup.unsubscribeFromPushNotifications(swarms: swarmsLosingAuth, using: dependencies)
         
         // Remove any groups which are no longer in the config
         let groupSessionIdsToRemove: Set<String> = existingGroupSessionIds

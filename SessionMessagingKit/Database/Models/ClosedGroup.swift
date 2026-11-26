@@ -240,6 +240,50 @@ public extension ClosedGroup {
         }
     }
     
+    /// Must be called while the groups' auth is still available: the request is prepared (and so signed) synchronously, because
+    /// a group member's signature needs the group's keys config, which removing the group unloads before a detached task would
+    /// get to run
+    static func unsubscribeFromPushNotifications(
+        swarms: [Network.PushNotification.SwarmInfo],
+        using dependencies: Dependencies
+    ) {
+        guard
+            !swarms.isEmpty,
+            let token: String = dependencies[defaults: .standard, key: .deviceToken]
+        else { return }
+        
+        /// One signature failing would fail the whole request, so drop any group we can't sign for (eg. an invited group with no
+        /// keys config loaded) rather than lose the others
+        let signableSwarms: [Network.PushNotification.SwarmInfo] = swarms.filter { _, authMethod in
+            (try? authMethod.generateSignature(with: [], using: dependencies)) != nil
+        }
+        
+        if signableSwarms.count < swarms.count {
+            Log.warn(.pushNotificationAPI, "Skipping unsubscribe for \(swarms.count - signableSwarms.count) group(s) we can't sign for.")
+        }
+        
+        guard !signableSwarms.isEmpty else { return }
+        
+        do {
+            let request: Network.PreparedRequest<Network.PushNotification.UnsubscribeResponse> = try Network.PushNotification.preparedUnsubscribe(
+                token: Data(hex: token),
+                swarms: signableSwarms,
+                using: dependencies
+            )
+            
+            Task.detached(priority: .userInitiated) { [dependencies] in
+                _ = try? await Network.PushNotification.unsubscribe(
+                    request,
+                    swarms: signableSwarms,
+                    using: dependencies
+                )
+            }
+        }
+        catch {
+            Log.warn(.pushNotificationAPI, "Skipping unsubscribe for \(signableSwarms.count) group(s) due to error: \(error).")
+        }
+    }
+    
     static func removeData(
         _ db: ObservingDatabase,
         threadIds: [String],
@@ -312,29 +356,53 @@ public extension ClosedGroup {
             }
             
             /// Bulk unsubscripe from updated groups being removed
-            if dataToRemove.contains(.pushNotifications) && threadVariants.contains(where: { $0.variant == .group }) {
-                if let token: String = dependencies[defaults: .standard, key: .deviceToken] {
-                    let swarms: [(sessionId: SessionId, authMethod: AuthenticationMethod)] = threadVariants
-                        .filter { $0.variant == .group }
-                        .compactMap { info in
-                            let authMethod: AuthenticationMethod? = try? Authentication.with(
-                                swarmPublicKey: info.id,
-                                using: dependencies
+            if
+                dataToRemove.contains(.pushNotifications) &&
+                threadVariants.contains(where: { $0.variant == .group }) &&
+                dependencies[defaults: .standard, key: .deviceToken] != nil
+            {
+                let groupIds: [String] = threadVariants
+                    .filter { $0.variant == .group }
+                    .map { $0.id }
+                
+                /// When the group was removed by another device the `userGroups` config no longer has its auth by the time this
+                /// runs, so fall back to the copy on the `ClosedGroup` row (cleared by `.authDetails` further down, so this must run
+                /// first) - otherwise the subscription is never removed and pushes for the group keep arriving
+                let storedAuth: [String: ClosedGroup] = ((try? ClosedGroup.fetchAll(db, ids: groupIds)) ?? [])
+                    .reduce(into: [:]) { result, next in result[next.threadId] = next }
+                let groupAuth: [(groupId: String, swarm: Network.PushNotification.SwarmInfo?)] = groupIds.map { groupId in
+                    let groupSessionId: SessionId = SessionId(.group, hex: groupId)
+                    let authMethod: AuthenticationMethod? = (
+                        (try? Authentication.with(swarmPublicKey: groupId, using: dependencies)) ??
+                        storedAuth[groupId].flatMap { group in
+                            try? Authentication.with(
+                                groupSessionId: groupSessionId,
+                                groupIdentityPrivateKey: group.groupIdentityPrivateKey,
+                                authData: group.authData
                             )
-                            
-                            return authMethod.map { (SessionId(.group, hex: info.id), $0) }
                         }
+                    )
                     
-                    if !swarms.isEmpty {
-                        Task.detached(priority: .userInitiated) { [dependencies] in
-                            try? await Network.PushNotification.unsubscribe(
-                                token: Data(hex: token),
-                                swarms: swarms,
-                                using: dependencies
-                            )
-                        }
-                    }
+                    return (groupId, authMethod.map { (groupSessionId, $0) })
                 }
+                let swarms: [Network.PushNotification.SwarmInfo] = groupAuth.compactMap { $0.swarm }
+                
+                /// Every path that clears a group's stored auth (being kicked or the group being destroyed, whether handled here or
+                /// learnt through another device's `userGroups` update) unsubscribes at that point, so only a group without a row
+                /// is unexpected
+                let skippedGroupIds: [String] = groupAuth.filter { $0.swarm == nil }.map { $0.groupId }
+                let numGroupsWithClearedAuth: Int = skippedGroupIds.filter { storedAuth[$0] != nil }.count
+                let numGroupsWithoutRow: Int = (skippedGroupIds.count - numGroupsWithClearedAuth)
+                
+                if numGroupsWithClearedAuth > 0 {
+                    Log.info(.pushNotificationAPI, "Skipping unsubscribe for \(numGroupsWithClearedAuth) removed group(s) whose auth was already cleared.")
+                }
+                
+                if numGroupsWithoutRow > 0 {
+                    Log.warn(.pushNotificationAPI, "Skipping unsubscribe for \(numGroupsWithoutRow) removed group(s) with no auth data.")
+                }
+                
+                ClosedGroup.unsubscribeFromPushNotifications(swarms: swarms, using: dependencies)
             }
         }
         
