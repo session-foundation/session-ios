@@ -387,6 +387,47 @@ class MessageDeduplicationSpec: AsyncSpec {
                         timeout: .milliseconds(250)
                     )
                 }
+
+                // MARK: ---- does not write a dedupe file for a record whose transaction rolled back
+                it("does not write a dedupe file for a record whose transaction rolled back") {
+                    /// A later poll checks these files, so one written for a message that was never stored would make it drop the
+                    /// message as a duplicate when it is fetched again
+                    _ = try? await mockStorage.write { db in
+                        try MessageDeduplication.insert(
+                            db,
+                            threadId: "testThreadId",
+                            threadVariant: .contact,
+                            uniqueIdentifier: "rolledBackId",
+                            message: mockMessage,
+                            serverExpirationTimestamp: 1234567890,
+                            ignoreDedupeFiles: false,
+                            using: dependencies
+                        )
+                        throw TestError.mock
+                    }
+                    try await mockStorage.write { db in
+                        try MessageDeduplication.insert(
+                            db,
+                            threadId: "testThreadId",
+                            threadVariant: .contact,
+                            uniqueIdentifier: "committedId",
+                            message: mockMessage,
+                            serverExpirationTimestamp: 1234567890,
+                            ignoreDedupeFiles: false,
+                            using: dependencies
+                        )
+                    }
+
+                    let records: [MessageDeduplication] = try await mockStorage
+                        .read { db in try MessageDeduplication.fetchAll(db) }
+                    expect(records.map { $0.uniqueIdentifier }).to(equal(["committedId"]))
+                    await mockExtensionHelper
+                        .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "committedId") }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    await mockExtensionHelper
+                        .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "rolledBackId") }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
             }
             
             // MARK: -- when inserting a call message

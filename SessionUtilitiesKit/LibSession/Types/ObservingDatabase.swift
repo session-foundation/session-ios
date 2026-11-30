@@ -47,8 +47,16 @@ public class ObservingDatabase: Equatable {
         /// If there is already an entry for `dedupeId` then don't do anything (this allows us to schedule an action to run at most once
         /// per commit (eg. scheduling a job to run after receiving messages)
         guard postCommitActions[dedupeId] == nil else { return }
-        
+
         postCommitActions[dedupeId] = closure
+    }
+
+    /// Runs `closure` if the transaction this is called within rolls back, including when its commit fails (eg. a cancelled write);
+    /// a savepoint rolling back does not trigger it
+    ///
+    /// **Note:** The closure runs on the writer queue as part of the rollback, so it must not access the database
+    public func afterRollback(closure: @escaping @Sendable () -> Void) {
+        originalDb.afterNextTransaction(onCommit: { _ in }, onRollback: { _ in closure() })
     }
 }
 

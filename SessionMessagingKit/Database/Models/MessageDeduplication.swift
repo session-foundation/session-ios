@@ -108,12 +108,24 @@ public extension MessageDeduplication {
         )
         
         /// Register dedupe files to be written
+        let callMessage: CallMessage? = message as? CallMessage
         dependencies[singleton: .messageDeduplicationBatchFileWriter].addPendingWrite(
             threadId: threadId,
             uniqueIdentifier: uniqueIdentifier,
-            callMessage: message as? CallMessage
+            callMessage: callMessage
         )
-        
+
+        /// The pending write lives outside the database and is flushed after the next commit that inserts a record, so it has to be
+        /// dropped if this transaction rolls back - otherwise a dedupe file would be written for a message which was never stored,
+        /// and polls would drop that message as a duplicate when it is fetched again
+        db.afterRollback { [dependencies] in
+            dependencies[singleton: .messageDeduplicationBatchFileWriter].removePendingWrite(
+                threadId: threadId,
+                uniqueIdentifier: uniqueIdentifier,
+                callMessage: callMessage
+            )
+        }
+
         db.afterCommit(dedupeId: BatchFileWriter.dedupeId) {
             Task(priority: .utility) {
                 await dependencies[singleton: .messageDeduplicationBatchFileWriter].processPendingWrites()
