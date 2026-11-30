@@ -428,6 +428,40 @@ class MessageDeduplicationSpec: AsyncSpec {
                         .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "rolledBackId") }
                         .wasNotCalled(timeout: .milliseconds(100))
                 }
+                
+                // MARK: ---- does not write a dedupe file for a record whose transaction is still open when files are flushed
+                ///
+                /// Files are flushed from a separate task after a commit, which can run while a later write is still in progress
+                it("does not write a dedupe file for a record whose transaction is still open when files are flushed") {
+                    let inserted: DispatchSemaphore = DispatchSemaphore(value: 0)
+                    let proceed: DispatchSemaphore = DispatchSemaphore(value: 0)
+                    let writing: Task<Void, Never> = Task {
+                        _ = try? await mockStorage.write { db in
+                            try MessageDeduplication.insert(
+                                db,
+                                threadId: "testThreadId",
+                                threadVariant: .contact,
+                                uniqueIdentifier: "openId",
+                                message: mockMessage,
+                                serverExpirationTimestamp: 1234567890,
+                                ignoreDedupeFiles: false,
+                                using: dependencies
+                            )
+                            inserted.signal()
+                            proceed.wait()
+                            throw TestError.mock
+                        }
+                    }
+                    await Task.detached { inserted.wait() }.value
+                    
+                    await dependencies[singleton: .messageDeduplicationBatchFileWriter].processPendingWrites()
+                    proceed.signal()
+                    await writing.value
+                    
+                    await mockExtensionHelper
+                        .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "openId") }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
             }
             
             // MARK: -- when inserting a call message

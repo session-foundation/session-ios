@@ -107,24 +107,22 @@ public extension MessageDeduplication {
             using: dependencies
         )
         
-        /// Register dedupe files to be written
-        let callMessage: CallMessage? = message as? CallMessage
-        dependencies[singleton: .messageDeduplicationBatchFileWriter].addPendingWrite(
+        /// Register the dedupe file to be written once this transaction commits
+        ///
+        /// The write is staged rather than queued: a dedupe file written for a message which was never stored (because its transaction
+        /// rolled back) would make polls drop that message as a duplicate when it is fetched again. Staged writes only become visible to
+        /// `processPendingWrites` when the transaction commits, so a flush running while this transaction is still open can't pick them
+        /// up, and they are discarded if it rolls back
+        let batchFileWriter: MessageDeduplicationBatchFileWriterType = dependencies[singleton: .messageDeduplicationBatchFileWriter]
+        batchFileWriter.addPendingWrite(
             threadId: threadId,
             uniqueIdentifier: uniqueIdentifier,
-            callMessage: callMessage
+            callMessage: message as? CallMessage
         )
-
-        /// The pending write lives outside the database and is flushed after the next commit that inserts a record, so it has to be
-        /// dropped if this transaction rolls back - otherwise a dedupe file would be written for a message which was never stored,
-        /// and polls would drop that message as a duplicate when it is fetched again
-        db.afterRollback { [dependencies] in
-            dependencies[singleton: .messageDeduplicationBatchFileWriter].removePendingWrite(
-                threadId: threadId,
-                uniqueIdentifier: uniqueIdentifier,
-                callMessage: callMessage
-            )
-        }
+        db.afterTransaction(
+            onCommit: { batchFileWriter.commitStagedWrites() },
+            onRollback: { batchFileWriter.discardStagedWrites() }
+        )
 
         db.afterCommit(dedupeId: BatchFileWriter.dedupeId) {
             Task(priority: .utility) {
@@ -476,6 +474,14 @@ private extension MessageDeduplication {
             )
         }
         
+        nonisolated public func commitStagedWrites() {
+            syncState.commitStaged()
+        }
+        
+        nonisolated public func discardStagedWrites() {
+            syncState.discardStaged()
+        }
+        
         nonisolated public func removePendingWrite(
             threadId: String,
             uniqueIdentifier: String,
@@ -519,16 +525,33 @@ private extension MessageDeduplication {
         }
     }
     
+    /// **Note:** A single staging set is enough because GRDB runs one write transaction at a time, and each process (app or
+    /// extension) has its own instance
     private final class BatchFileWriterSyncState {
         private let lock: NSLock = NSLock()
+        private var _stagedWrites: Set<PendingWrite> = []
         private var _pendingWrites: Set<PendingWrite> = []
         
         fileprivate func addPendingWrite(_ pendingWrite: PendingWrite) {
-            _ = lock.withLock { _pendingWrites.insert(pendingWrite) }
+            _ = lock.withLock { _stagedWrites.insert(pendingWrite) }
         }
         
         fileprivate func removePendingWrite(_ pendingWrite: PendingWrite) {
-            _ = lock.withLock { _pendingWrites.remove(pendingWrite) }
+            lock.withLock {
+                _stagedWrites.remove(pendingWrite)
+                _pendingWrites.remove(pendingWrite)
+            }
+        }
+        
+        fileprivate func commitStaged() {
+            lock.withLock {
+                _pendingWrites.formUnion(_stagedWrites)
+                _stagedWrites = []
+            }
+        }
+        
+        fileprivate func discardStaged() {
+            lock.withLock { _stagedWrites = [] }
         }
         
         fileprivate func popAll() -> Set<PendingWrite> {
@@ -561,5 +584,7 @@ public protocol MessageDeduplicationBatchFileWriterType: Actor {
         uniqueIdentifier: String,
         callMessage: CallMessage?
     )
+    nonisolated func commitStagedWrites()
+    nonisolated func discardStagedWrites()
     func processPendingWrites() async
 }

@@ -51,12 +51,17 @@ public class ObservingDatabase: Equatable {
         postCommitActions[dedupeId] = closure
     }
 
-    /// Runs `closure` if the transaction this is called within rolls back, including when its commit fails (eg. a cancelled write);
-    /// a savepoint rolling back does not trigger it
+    /// Runs `onCommit` or `onRollback` when the transaction this is called within ends. A rollback includes a commit which fails
+    /// (eg. a cancelled write); a savepoint rolling back does not trigger either
     ///
-    /// **Note:** The closure runs on the writer queue as part of the rollback, so it must not access the database
-    public func afterRollback(closure: @escaping @Sendable () -> Void) {
-        originalDb.afterNextTransaction(onCommit: { _ in }, onRollback: { _ in closure() })
+    /// Unlike `afterCommit` these run during the commit or rollback itself, before the write returns to its caller
+    ///
+    /// **Note:** The closures run on the writer queue as part of the commit or rollback, so they must not access the database
+    public func afterTransaction(
+        onCommit: @escaping @Sendable () -> Void,
+        onRollback: @escaping @Sendable () -> Void
+    ) {
+        originalDb.afterNextTransaction(onCommit: { _ in onCommit() }, onRollback: { _ in onRollback() })
     }
 }
 
