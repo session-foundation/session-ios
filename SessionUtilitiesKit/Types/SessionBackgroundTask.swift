@@ -81,6 +81,13 @@ public enum SessionBackgroundTask {
 
         let taskId: UIBackgroundTaskIdentifier = dependencies[singleton: .appContext].beginBackgroundTask {
             onExpiration()
+            
+            /// iOS expires every background task together just before it suspends the app, so stop the database holding the
+            /// SQLite write lock before giving the time back - a write still open at suspension gets the app killed with `0xdead10cc`
+            if dependencies[singleton: .appContext].isInBackground {
+                dependencies[singleton: .storage].suspendImmediately()
+            }
+            
             endTask()
         }
         taskIdBox.withLock { $0 = taskId }
