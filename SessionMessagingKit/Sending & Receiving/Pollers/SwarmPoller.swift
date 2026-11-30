@@ -123,9 +123,13 @@ extension SwarmPollerType {
             return PollResult(response: [])
         }
         
+        /// Don't start processing a response for a poll which was cancelled while the request was in flight (eg. a background fetch
+        /// running out of time), as it would only open a write transaction for the cancellation to roll back
+        try Task.checkCancellation()
+
         /// Process the response
         let processedResponse: (configMessageJobs: [Job], standardMessageJobs: [Job], pollResult: PollResult<SwarmPoller.PollResponse>) = try await dependencies[singleton: .storage].write { [destination, shouldStoreMessages, dependencies] db in
-            SwarmPoller.processPollResponse(
+            try SwarmPoller.processPollResponse(
                 db,
                 cat: .poller,
                 source: .snode(snode),
@@ -183,7 +187,7 @@ public enum SwarmPoller {
         sortedMessages: [(namespace: Network.StorageServer.Namespace, messages: [Network.StorageServer.Message], lastHash: String?)],
         cursorResetGeneration: UInt64? = nil,
         using dependencies: Dependencies
-    ) -> ([Job], [Job], PollResult<SwarmPoller.PollResponse>) {
+    ) throws -> ([Job], [Job], PollResult<SwarmPoller.PollResponse>) {
         /// No need to do anything if there are no messages
         let rawMessageCount: Int = sortedMessages.map { $0.messages.count }.reduce(0, +)
         
@@ -230,9 +234,9 @@ public enum SwarmPoller {
         
         /// Since the hashes are still accurate we can now process the messages
         let currentUserSessionId: SessionId = dependencies[cache: .general].sessionId
-        let allProcessedMessages: [ProcessedMessage] = sortedMessages
+        let allProcessedMessages: [ProcessedMessage] = try sortedMessages
             .compactMap { namespace, messages, _ -> [ProcessedMessage]? in
-                let processedMessages: [ProcessedMessage] = messages.compactMap { message -> ProcessedMessage? in
+                let processedMessages: [ProcessedMessage] = try messages.compactMap { message -> ProcessedMessage? in
                     do {
                         let processedMessage: ProcessedMessage = try MessageReceiver.parse(
                             data: message.data,
@@ -269,6 +273,8 @@ public enum SwarmPoller {
                         return processedMessage
                     }
                     catch {
+                        guard !error.abortsPollProcessing else { throw error }
+
                         /// For some error cases we want to update the last hash so do so
                         if (error as? MessageError)?.shouldUpdateLastHash == true {
                             hadValidHashUpdate = (message.info?.storeUpdatedLastHash(db, unlessResetSince: cursorResetGeneration, using: dependencies) == true)
@@ -283,10 +289,6 @@ public enum SwarmPoller {
                                 MessageError.selfSend:
                                 break
                             
-                            case DatabaseError.SQLITE_ABORT:
-                                messageErrors[message.hash] = error
-                                Log.warn(cat, "Failed to the database being suspended (running in background with no background task).")
-                                
                             default:
                                 invalidMessageCount += 1
                                 messageErrors[message.hash] = error
@@ -373,6 +375,15 @@ public enum SwarmPoller {
                         }
                     }
                     catch {
+                        /// The extension's dedupe files must survive an abandoned write (the messages will be fetched again), so only
+                        /// cancel the pending writes of the dedupe inserts the savepoint rolled back
+                        guard !error.abortsPollProcessing else {
+                            if forceSynchronousProcessing {
+                                processedMessages.forEach { MessageDeduplication.removePendingWrite($0, using: dependencies) }
+                            }
+                            throw error
+                        }
+                        
                         /// If we deferred the dedupe inserts then the savepoint rolled them back so cancel their pending file writes too
                         ///
                         /// Cancelling the pending write only discards the record *this* run would have created - the extension saved its
@@ -396,7 +407,7 @@ public enum SwarmPoller {
                 }
                 else {
                     /// Individually process non-config messages
-                    processedMessages.forEach { processedMessage in
+                    try processedMessages.forEach { processedMessage in
                         guard case .standard(let threadId, let threadVariant, let messageInfo, _) = processedMessage else {
                             return
                         }
@@ -447,6 +458,8 @@ public enum SwarmPoller {
                             /// The savepoint rolled back the dedupe insert and any partial handling, but the pending dedupe file write is
                             /// registered outside the transaction scope so cancel it explicitly to keep the two consistent
                             MessageDeduplication.removePendingWrite(processedMessage, using: dependencies)
+
+                            guard !error.abortsPollProcessing else { throw error }
 
                             switch error {
                                 /// Ignore duplicate & selfSend message errors (the message was already handled previously so there's
@@ -583,5 +596,20 @@ public enum SwarmPoller {
                 messageErrors: messageErrors
             )
         )
+    }
+}
+
+// MARK: - Convenience
+
+private extension Error {
+    /// Whether this error means the whole poll write is being abandoned rather than this one message failing: the write was
+    /// cancelled (eg. a background fetch ran out of time), interrupted, or the database was suspended. Every later statement in
+    /// the transaction fails the same way and the transaction is rolled back, so processing the remaining messages only holds
+    /// the write lock for longer - which is what gets the app killed with `0xdead10cc` when it is suspended
+    var abortsPollProcessing: Bool {
+        switch self {
+            case is CancellationError, DatabaseError.SQLITE_INTERRUPT, DatabaseError.SQLITE_ABORT: return true
+            default: return false
+        }
     }
 }

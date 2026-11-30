@@ -26,7 +26,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- removes the orphan dedupe record so the message can be reprocessed by a later poll
                 it("removes the orphan dedupe record so the message can be reprocessed by a later poll") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -56,7 +56,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- reports the failure against the message's server hash
                 it("reports the failure against the message's server hash") {
                     let result: PollResult<SwarmPoller.PollResponse> = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -110,7 +110,7 @@ class SwarmPollerSpec: AsyncSpec {
                         )
                     
                     let result: PollResult<SwarmPoller.PollResponse> = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -135,12 +135,109 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when the write is cancelled part way through the messages
+            context("when the write is cancelled part way through the messages") {
+                beforeEach {
+                    try await fixture.mockCrypto
+                        .when {
+                            try $0.tryGenerate(
+                                .decodedMessage(
+                                    encodedMessage: Data.any,
+                                    origin: .swarm(
+                                        publicKey: .any,
+                                        namespace: .groupMessages,
+                                        serverHash: .any,
+                                        serverTimestampMs: .any,
+                                        serverExpirationTimestamp: .any
+                                    )
+                                )
+                            )
+                        }
+                        .thenThrow(CancellationError())
+                }
+
+                // MARK: ---- stops at the first message and rethrows the cancellation
+                it("stops at the first message and rethrows the cancellation") {
+                    var thrownError: Error?
+
+                    do {
+                        _ = try await fixture.mockStorage.write { db in
+                            try SwarmPoller.processPollResponse(
+                                db,
+                                cat: .poller,
+                                source: .snode(fixture.snode),
+                                swarmPublicKey: fixture.groupId.hexString,
+                                shouldStoreMessages: true,
+                                ignoreDedupeFiles: false,
+                                forceSynchronousProcessing: false,
+                                sortedMessages: [(
+                                    namespace: .groupMessages,
+                                    messages: [
+                                        fixture.message(hash: "TestHash1"),
+                                        fixture.message(hash: "TestHash2"),
+                                        fixture.message(hash: "TestHash3")
+                                    ],
+                                    lastHash: nil
+                                )],
+                                using: fixture.dependencies
+                            )
+                        }
+                    }
+                    catch { thrownError = error }
+
+                    expect(thrownError).to(beAKindOf(CancellationError.self))
+                    await fixture.mockCrypto
+                        .verify {
+                            try $0.tryGenerate(
+                                .decodedMessage(
+                                    encodedMessage: Data.any,
+                                    origin: .swarm(
+                                        publicKey: .any,
+                                        namespace: .groupMessages,
+                                        serverHash: .any,
+                                        serverTimestampMs: .any,
+                                        serverExpirationTimestamp: .any
+                                    )
+                                )
+                            )
+                        }
+                        .wasCalled(exactly: 1)
+                }
+
+                // MARK: ---- keeps the extension's dedupe records on the notification extension import path
+                it("keeps the extension's dedupe records on the notification extension import path") {
+                    /// The messages will be fetched again, so removing the records the extension saved would let a later poll show
+                    /// notifications for messages the extension already handled
+                    _ = try? await fixture.mockStorage.write { db in
+                        try SwarmPoller.processPollResponse(
+                            db,
+                            cat: .poller,
+                            source: .pushNotification,
+                            swarmPublicKey: fixture.groupId.hexString,
+                            shouldStoreMessages: true,
+                            ignoreDedupeFiles: true,
+                            forceSynchronousProcessing: true,
+                            sortedMessages: [(
+                                namespace: .groupMessages,
+                                messages: [fixture.message(hash: "TestHash1"), fixture.message(hash: "TestHash2")],
+                                lastHash: nil
+                            )],
+                            using: fixture.dependencies
+                        )
+                    }
+
+                    await fixture.mockExtensionHelper
+                        .verify { try $0.removeDedupeRecord(threadId: .any, uniqueIdentifier: .any) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+            }
+
             // MARK: -- when a config message fails to merge on the notification extension import path
             context("when a config message fails to merge on the notification extension import path") {
                 // MARK: ---- removes the orphan dedupe record so the config message can be reprocessed by a later poll
                 it("removes the orphan dedupe record so the config message can be reprocessed by a later poll") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -175,7 +272,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- does not remove the dedupe record
                 it("does not remove the dedupe record") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .snode(fixture.snode),
@@ -203,7 +300,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- does not remove the dedupe record
                 it("does not remove the dedupe record") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
