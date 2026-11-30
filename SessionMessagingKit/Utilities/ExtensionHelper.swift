@@ -1169,10 +1169,10 @@ public class ExtensionHelper: ExtensionHelperType {
         /// Now that we've done all the File I/O and file decryption we can make any database changes needed
         if !allConversationMessages.isEmpty {
             try await dependencies[singleton: .storage].write { [dependencies] db in
-                allConversationMessages.forEach { conversation in
+                try allConversationMessages.forEach { conversation in
                     /// Process any config messages
                     if !conversation.configMessages.isEmpty {
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .cat,
                             source: .pushNotification,
@@ -1188,7 +1188,7 @@ public class ExtensionHelper: ExtensionHelperType {
                     
                     /// Process any standard messages
                     if !conversation.standardMessages.isEmpty {
-                        let (_, _, result) = SwarmPoller.processPollResponse(
+                        let (_, _, result) = try SwarmPoller.processPollResponse(
                             db,
                             cat: .cat,
                             source: .pushNotification,
