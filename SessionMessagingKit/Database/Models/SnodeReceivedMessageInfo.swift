@@ -107,9 +107,25 @@ public extension SnodeReceivedMessageInfo {
         swarmPublicKey: String,
         using dependencies: Dependencies
     ) throws -> SnodeReceivedMessageInfo? {
+        return try lastNotExpiredRequest(
+            for: snode,
+            namespace: namespace,
+            swarmPublicKey: swarmPublicKey,
+            using: dependencies
+        ).fetchOne(db)
+    }
+
+    /// This lookup runs for every namespace on every poll, so it relies on the `snodeReceivedMessageInfo_on_lookup` index
+    /// (see `_055_AddSnodeReceivedMessageInfoLookupIndex`) - a change to its filters needs that index changed to match
+    internal static func lastNotExpiredRequest(
+        for snode: LibSession.Snode,
+        namespace: Network.StorageServer.Namespace,
+        swarmPublicKey: String,
+        using dependencies: Dependencies
+    ) -> QueryInterfaceRequest<SnodeReceivedMessageInfo> {
         let currentOffsetTimestampMs: Int64 = dependencies.networkOffsetTimestampMs()
 
-        return try SnodeReceivedMessageInfo
+        return SnodeReceivedMessageInfo
             .filter(SnodeReceivedMessageInfo.Columns.wasDeletedOrInvalid == false)
             .filter(
                 SnodeReceivedMessageInfo.Columns.swarmPublicKey == swarmPublicKey &&
@@ -118,7 +134,6 @@ public extension SnodeReceivedMessageInfo {
             )
             .filter(SnodeReceivedMessageInfo.Columns.expirationDateMs > currentOffsetTimestampMs)
             .order(Column.rowID.desc)
-            .fetchOne(db)
     }
     
     static func handlePotentialDeletedOrInvalidHash(
