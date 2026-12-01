@@ -757,7 +757,7 @@ final class ConversationVC: BaseVC, LibSessionRespondingViewController, UISearch
                     try? await viewModel.dependencies[singleton: .storage].write { db in
                         try SessionThread.deleteOrLeave(
                             db,
-                            type: .deleteContactConversationAndContact,
+                            type: .deleteContactConversationIfDraft,
                             threadId: state.threadInfo.id,
                             threadVariant: state.threadInfo.variant,
                             using: dependencies
