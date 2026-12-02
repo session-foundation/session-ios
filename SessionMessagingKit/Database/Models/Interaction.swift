@@ -1624,7 +1624,9 @@ public extension Interaction {
         switch (shouldDeleteAll, hasAttachmentsFilter) {
             case (true, _), (_, .none): break
             case (_, .some(let requireAttachments)):
+                /// The explicit `select` is required as `asRequest(of:)` would otherwise decode the first column (`albumIndex`)
                 let interactionIdsWithAttachments: Set<Int64> = try InteractionAttachment
+                    .select(InteractionAttachment.Columns.interactionId)
                     .filter(info.map { $0.id }.contains(InteractionAttachment.Columns.interactionId))
                     .asRequest(of: Int64.self)
                     .fetchSet(db)
