@@ -446,16 +446,16 @@ public enum MessageReceiver {
         // Only check the current visibility state if we should become visible for this message type
         guard shouldBecomeVisible else { return }
         
-        // Only update the `shouldBeVisible` flag if the thread is currently not visible
-        // as we don't want to trigger a config update if not needed
-        let isCurrentlyVisible: Bool = try SessionThread
+        /// Only update the thread if it's hidden or still flagged as a draft as we don't want to trigger a config update if not needed
+        ///
+        /// **Note:** A thread can be both visible and a draft if it was created as a draft before this was prevented, it needs to stop
+        /// being a draft or leaving the conversation will delete it
+        let needsUpdate: Bool = try SessionThread
             .filter(id: threadId)
-            .select(.shouldBeVisible)
-            .asRequest(of: Bool.self)
-            .fetchOne(db)
-            .defaulting(to: false)
+            .filter(SessionThread.Columns.shouldBeVisible == false || SessionThread.Columns.isDraft == true)
+            .isNotEmpty(db)
 
-        guard !isCurrentlyVisible else { return }
+        guard needsUpdate else { return }
         
         try SessionThread.update(
             db,
