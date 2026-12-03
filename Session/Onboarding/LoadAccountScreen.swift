@@ -40,7 +40,8 @@ struct LoadAccountScreen: View {
                     EnterRecoveryPasswordScreen(
                         $recoveryPassword,
                         error: $errorString,
-                        continueWithMnemonic: continueWithMnemonic
+                        continueWithMnemonic: continueWithMnemonic,
+                        exportLogs: { HelpViewModel.shareLogs(using: dependencies) }
                     )
                 }
                 else {
@@ -66,6 +67,19 @@ struct LoadAccountScreen: View {
                 errorString = source.genericErrorMessage
                 try await Task.sleep(for: .seconds(1))
                 await MainActor.run { onError?() }
+                return
+            }
+            
+            /// Tell the user here, while they can still enter a different recovery password, rather than after the rest of the
+            /// flow. A read which fails carries on: completing the restore runs the same check and refuses then
+            let databaseContainsOtherAccountData: Bool = (
+                (try? await dependencies[singleton: .onboarding].databaseContainsOtherAccountData()) == true
+            )
+            
+            guard !databaseContainsOtherAccountData else {
+                await MainActor.run {
+                    Onboarding.showOtherAccountDataAlert(onDismiss: onError, using: dependencies)
+                }
                 return
             }
             
@@ -110,15 +124,18 @@ struct EnterRecoveryPasswordScreen: View{
     @Binding var error: String?
     
     var continueWithMnemonic: (() -> Void)?
+    var exportLogs: (() -> Void)?
     
     init(
         _ recoveryPassword: Binding<String>,
         error: Binding<String?>,
-        continueWithMnemonic: (() -> Void)?
+        continueWithMnemonic: (() -> Void)?,
+        exportLogs: (() -> Void)?
     ) {
         self._recoveryPassword = recoveryPassword
         self._error = error
         self.continueWithMnemonic = continueWithMnemonic
+        self.exportLogs = exportLogs
     }
     
     var body: some View{
@@ -183,10 +200,27 @@ struct EnterRecoveryPasswordScreen: View{
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Values.veryLargeSpacing)
-            .padding(.bottom, Values.largeButtonHeight)
+            .padding(.bottom, Values.largeButtonHeight + Values.largeSpacing)
             
-            VStack() {
+            VStack(spacing: Values.smallSpacing) {
                 Spacer()
+                
+                /// A user who reaches this screen because their account went missing has no other way to get logs to support,
+                /// so it has to be offered here - and named the same as everywhere else, so support can point to it in one sentence
+                Button {
+                    exportLogs?()
+                } label: {
+                    Text("helpReportABugExportLogs".localized())
+                        .font(.system(size: Values.smallFontSize))
+                        .foregroundColor(themeColor: .textSecondary)
+                        .padding(.vertical, Values.verySmallSpacing)
+                }
+                .accessibility(
+                    Accessibility(
+                        identifier: "Export logs",
+                        label: "Export logs"
+                    )
+                )
                 
                 Button {
                     continueWithMnemonic?()

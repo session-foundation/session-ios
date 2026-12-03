@@ -26,7 +26,7 @@ extension MessageReceiver {
         currentUserSessionIds: Set<String>,
         using dependencies: Dependencies
     ) throws -> InsertedInteractionInfo {
-        let isMainAppActive: Bool = dependencies[defaults: .appGroup, key: .isMainAppActive]
+        let isMainAppActive: Bool = dependencies.isMainAppActive
         
         // Update profile if needed
         if let profile = message.profile {
@@ -579,7 +579,7 @@ extension MessageReceiver {
             case .react:
                 // Determine whether the app is active based on the prefs rather than the UIApplication state to avoid
                 // requiring main-thread execution
-                let isMainAppActive: Bool = dependencies[defaults: .appGroup, key: .isMainAppActive]
+                let isMainAppActive: Bool = dependencies.isMainAppActive
                 let userSessionId: SessionId = dependencies[cache: .general].sessionId
                 try Reaction(
                     interactionId: interactionId,
@@ -788,8 +788,9 @@ extension MessageReceiver {
         /// A scalar view cannot be indexed into the middle of a surrogate pair, so this also replaces the
         /// boundary-walking the UTF-16 version needed.
         let scalars: String.UnicodeScalarView = text.unicodeScalars
+        /// With Pro switched off nothing is restricted for lacking it, so the Pro limit applies to every sender
         let characterLimit: Int = (
-            proIsEntitled ?
+            !dependencies[feature: .sessionProEnabled] || proIsEntitled ?
                 SessionPro.ProCharacterLimit :
                 SessionPro.CharacterLimit
         )
