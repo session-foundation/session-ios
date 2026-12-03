@@ -340,7 +340,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             task.setTaskCompleted(success: hadValidMessages)
         }
         
-        task.expirationHandler = {
+        task.expirationHandler = { [dependencies] in
+            /// The fetch is about to lose its background time, and cancelling `fetchTask` doesn't stop a write which is already
+            /// running, so release the database's write lock first (see `Storage.suspendImmediately`)
+            dependencies[singleton: .storage].suspendImmediately()
             fetchTask.cancel()
         }
     }
