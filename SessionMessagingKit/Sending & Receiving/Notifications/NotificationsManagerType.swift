@@ -48,12 +48,32 @@ public protocol NotificationsManagerType {
     )
     
     func cancelNotifications(identifiers: [String])
+    func cancelNotifications(threadIds: Set<String>)
     func clearAllNotifications()
 }
 
 public extension NotificationsManagerType {
     func settings(threadVariant: SessionThread.Variant) -> Preferences.NotificationSettings {
         return settings(threadId: nil, threadVariant: threadVariant)
+    }
+    
+    /// Notifications aren't all identified by their thread (eg. the generic notification uses the push request id) so match them
+    /// on the thread in their `userInfo`, which is what opening a notification uses
+    func cancelNotifications(threadIds: Set<String>) {
+        guard !threadIds.isEmpty else { return }
+        
+        UNUserNotificationCenter.current().getDeliveredNotifications { [self] notifications in
+            let identifiers: [String] = notifications
+                .filter { notification in
+                    (notification.request.content.userInfo[NotificationUserInfoKey.threadId] as? String)
+                        .map { threadIds.contains($0) } == true
+                }
+                .map { $0.request.identifier }
+            
+            guard !identifiers.isEmpty else { return }
+            
+            cancelNotifications(identifiers: identifiers)
+        }
     }
 }
 
@@ -477,6 +497,7 @@ public struct NoopNotificationsManager: NotificationsManagerType, NoopDependency
         extensionBaseUnreadCount: Int?
     ) {}
     public func cancelNotifications(identifiers: [String]) {}
+    public func cancelNotifications(threadIds: Set<String>) {}
     public func clearAllNotifications() {}
 }
 

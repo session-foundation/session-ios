@@ -3080,6 +3080,410 @@ class MessageReceiverGroupsSpec: AsyncSpec {
                         .wasCalled(exactly: 1, timeout: .milliseconds(100))
                 }
                 
+                // MARK: ---- and the user groups config no longer has the group's auth
+                context("and the user groups config no longer has the group's auth") {
+                    beforeEach {
+                        try await fixture.mockUserDefaults
+                            .when { $0.string(forKey: UserDefaults.StringKey.deviceToken.rawValue) }
+                            .thenReturn(Data([5, 4, 3, 2, 1]).toHexString())
+                        try await fixture.mockLibSessionCache
+                            .when { $0.authData(groupSessionId: .any) }
+                            .thenReturn(GroupAuthData(groupIdentityPrivateKey: nil, authData: nil))
+                    }
+                    
+                    // MARK: ------ unsubscribes using the auth stored for the group
+                    it("unsubscribes using the auth stored for the group") {
+                        try await fixture.mockStorage.write { db in
+                            try MessageReceiver.handleGroupDelete(
+                                db,
+                                groupSessionId: fixture.groupId,
+                                plaintext: fixture.deleteMessage,
+                                serverTimestampMs: nil,
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .server(
+                                        method: .post,
+                                        server: Network.PushNotification.server,
+                                        queryParameters: [:],
+                                        headers: [:],
+                                        x25519PublicKey: Network.PushNotification.serverPublicKey
+                                    ),
+                                    body: try! JSONEncoder(using: fixture.dependencies).encode(
+                                        Network.PushNotification.UnsubscribeRequest(
+                                            subscriptions: [
+                                                Network.PushNotification.UnsubscribeRequest.Subscription(
+                                                    serviceInfo: Network.PushNotification.ServiceInfo(
+                                                        token: Data([5, 4, 3, 2, 1]).toHexString()
+                                                    ),
+                                                    authMethod: Authentication.groupMember(
+                                                        groupSessionId: fixture.groupId,
+                                                        authData: Data([1, 2, 3])
+                                                    ),
+                                                    timestamp: 1234567890
+                                                )
+                                            ]
+                                        )
+                                    ),
+                                    category: .standard,
+                                    requestTimeout: Network.defaultTimeout,
+                                    overallTimeout: nil
+                                )
+                            }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+                    
+                    // MARK: ------ signs the unsubscribe before the group state can be removed
+                    it("signs the unsubscribe before the group state can be removed") {
+                        /// A group member's signature needs the group's keys config, which the user groups merge unloads as soon as
+                        /// `removeData` returns, so the signature has to be generated synchronously within it (a detached task can
+                        /// win that race in a spec, so check the thread rather than the timing)
+                        final class SignatureRecorder: @unchecked Sendable {
+                            private let lock: NSLock = NSLock()
+                            private var _removingThread: Thread?
+                            private var _signedOnRemovingThread: [Bool] = []
+                            var signedOnRemovingThread: [Bool] { lock.withLock { _signedOnRemovingThread } }
+                            func startRemoving() { lock.withLock { _removingThread = Thread.current } }
+                            func recordSignature() {
+                                lock.withLock { _signedOnRemovingThread.append(Thread.current === _removingThread) }
+                            }
+                        }
+                        let recorder: SignatureRecorder = SignatureRecorder()
+                        try await fixture.mockCrypto
+                            .when { $0.generate(.signatureSubaccount(config: .any, verificationBytes: .any, memberAuthData: .any)) }
+                            .thenReturn { _ in
+                                recorder.recordSignature()
+                                
+                                return Authentication.Signature.subaccount(
+                                    subaccount: "TestSubAccount".bytes,
+                                    subaccountSig: "TestSubAccountSignature".bytes,
+                                    signature: "TestSignature".bytes
+                                )
+                            }
+                        
+                        try await fixture.mockStorage.write { db in
+                            recorder.startRemoving()
+                            try ClosedGroup.removeData(
+                                db,
+                                threadIds: [fixture.groupId.hexString],
+                                dataToRemove: [.poller, .pushNotifications, .messages, .members, .authDetails],
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: .any,
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                        expect(recorder.signedOnRemovingThread).toNot(beEmpty())
+                        expect(recorder.signedOnRemovingThread).to(allPass(beTrue()))
+                    }
+                    
+                    // MARK: ------ skips the unsubscribe without a warning when the group's stored auth was already cleared
+                    it("skips the unsubscribe without a warning when the group's stored auth was already cleared") {
+                        /// Being kicked or the group being destroyed clears the stored auth after unsubscribing, so deleting what's
+                        /// left of the group later is expected to have nothing to unsubscribe with
+                        let mockLogger: MockLogger = MockLogger()
+                        Log.setup(with: mockLogger)
+                        await expect { Log.loggerExists(withPrefix: mockLogger.primaryPrefix) }
+                            .toEventually(beTrue(), timeout: .milliseconds(100))
+                        
+                        try await fixture.mockStorage.write { db in
+                            try ClosedGroup.updateAll(db, ClosedGroup.Columns.authData.set(to: nil))
+                            try MessageReceiver.handleGroupDelete(
+                                db,
+                                groupSessionId: fixture.groupId,
+                                plaintext: fixture.deleteMessage,
+                                serverTimestampMs: nil,
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await expect { await mockLogger.logs.filter { $0.level == .info }.map { $0.message } }
+                            .toEventually(
+                                contain("Skipping unsubscribe for 1 removed group(s) whose auth was already cleared."),
+                                timeout: .milliseconds(100)
+                            )
+                        let warnings: [String] = await mockLogger.logs.filter { $0.level == .warn }.map { $0.message }
+                        expect(warnings).toNot(containElementSatisfying { $0.hasPrefix("Skipping unsubscribe") })
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: .any,
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasNotCalled()
+                    }
+                    
+                    // MARK: ------ warns and skips the unsubscribe when the group has no stored auth at all
+                    it("warns and skips the unsubscribe when the group has no stored auth at all") {
+                        let mockLogger: MockLogger = MockLogger()
+                        Log.setup(with: mockLogger)
+                        await expect { Log.loggerExists(withPrefix: mockLogger.primaryPrefix) }
+                            .toEventually(beTrue(), timeout: .milliseconds(100))
+                        
+                        try await fixture.mockStorage.write { db in
+                            try ClosedGroup.deleteAll(db)
+                            try ClosedGroup.removeData(
+                                db,
+                                threadIds: [fixture.groupId.hexString],
+                                dataToRemove: [.pushNotifications],
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await expect { await mockLogger.logs.filter { $0.level == .warn }.map { $0.message } }
+                            .toEventually(
+                                contain("Skipping unsubscribe for 1 removed group(s) with no auth data."),
+                                timeout: .milliseconds(100)
+                            )
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: .any,
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasNotCalled()
+                    }
+                    
+                    // MARK: ------ still unsubscribes the other groups when one can't be signed for
+                    it("still unsubscribes the other groups when one can't be signed for") {
+                        let adminGroupId: SessionId = SessionId(.group, hex: String(repeating: "cd", count: 32))
+                        let adminKey: Data = Data(repeating: 1, count: 64)
+                        try await fixture.mockCrypto
+                            .when { try $0.tryGenerate(.signatureSubaccount(config: .any, verificationBytes: .any, memberAuthData: .any)) }
+                            .thenThrow(TestError.mock)
+                        try await fixture.mockStorage.write { db in
+                            try SessionThread.upsert(
+                                db,
+                                id: adminGroupId.hexString,
+                                variant: .group,
+                                values: SessionThread.TargetValues(
+                                    creationDateTimestamp: .setTo(1234567890),
+                                    shouldBeVisible: .setTo(true)
+                                ),
+                                using: fixture.dependencies
+                            )
+                            try ClosedGroup(
+                                threadId: adminGroupId.hexString,
+                                name: "TestGroup2",
+                                formationTimestamp: 1234567890,
+                                shouldPoll: true,
+                                groupIdentityPrivateKey: adminKey,
+                                authData: nil,
+                                invited: false
+                            ).upsert(db)
+                        }
+                        
+                        try await fixture.mockStorage.write { db in
+                            try ClosedGroup.removeData(
+                                db,
+                                threadIds: [fixture.groupId.hexString, adminGroupId.hexString],
+                                dataToRemove: [.pushNotifications],
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: try! JSONEncoder(using: fixture.dependencies).encode(
+                                        Network.PushNotification.UnsubscribeRequest(
+                                            subscriptions: [
+                                                Network.PushNotification.UnsubscribeRequest.Subscription(
+                                                    serviceInfo: Network.PushNotification.ServiceInfo(
+                                                        token: Data([5, 4, 3, 2, 1]).toHexString()
+                                                    ),
+                                                    authMethod: Authentication.groupAdmin(
+                                                        groupSessionId: adminGroupId,
+                                                        ed25519SecretKey: Array(adminKey)
+                                                    ),
+                                                    timestamp: 1234567890
+                                                )
+                                            ]
+                                        )
+                                    ),
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+                    
+                    // MARK: ------ clears the group's notifications
+                    it("clears the group's notifications") {
+                        try await fixture.mockStorage.write { db in
+                            try MessageReceiver.handleGroupDelete(
+                                db,
+                                groupSessionId: fixture.groupId,
+                                plaintext: fixture.deleteMessage,
+                                serverTimestampMs: nil,
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await fixture.mockNotificationsManager
+                            .verify { $0.cancelNotifications(threadIds: [fixture.groupId.hexString]) }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+                }
+                
+                // MARK: ---- and another device's user groups update reaches this device
+                context("and another device's user groups update reaches this device") {
+                    beforeEach {
+                        try await fixture.mockUserDefaults
+                            .when { $0.string(forKey: UserDefaults.StringKey.deviceToken.rawValue) }
+                            .thenReturn(Data([5, 4, 3, 2, 1]).toHexString())
+                        try await fixture.mockLibSessionCache.when { $0.configNeedsDump(.any) }.thenReturn(true)
+                    }
+                    
+                    func unsubscribeRequestBody() -> Data {
+                        return try! JSONEncoder(using: fixture.dependencies).encode(
+                            Network.PushNotification.UnsubscribeRequest(
+                                subscriptions: [
+                                    Network.PushNotification.UnsubscribeRequest.Subscription(
+                                        serviceInfo: Network.PushNotification.ServiceInfo(
+                                            token: Data([5, 4, 3, 2, 1]).toHexString()
+                                        ),
+                                        authMethod: Authentication.groupMember(
+                                            groupSessionId: fixture.groupId,
+                                            authData: Data([1, 2, 3])
+                                        ),
+                                        timestamp: 1234567890
+                                    )
+                                ]
+                            )
+                        )
+                    }
+                    
+                    // MARK: ------ unsubscribes before clearing the stored auth of a group we were kicked from
+                    it("unsubscribes before clearing the stored auth of a group we were kicked from") {
+                        var cGroupId: [CChar] = fixture.groupId.hexString.cString(using: .utf8)!
+                        var userGroup: ugroups_group_info = ugroups_group_info()
+                        _ = user_groups_get_group(fixture.userGroupsConfig.conf, &userGroup, &cGroupId)
+                        ugroups_group_set_kicked(&userGroup)
+                        user_groups_set_group(fixture.userGroupsConfig.conf, &userGroup)
+                        
+                        try await fixture.mockStorage.write { db in
+                            try fixture.mockLibSessionCache.handleUserGroupsUpdate(
+                                db,
+                                in: fixture.userGroupsConfig,
+                                oldState: [:]
+                            )
+                        }
+                        
+                        let storedAuthData: Data? = try await fixture.mockStorage.read { db in
+                            try ClosedGroup.fetchOne(db, id: fixture.groupId.hexString)?.authData
+                        }
+                        expect(storedAuthData).to(beNil())
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: unsubscribeRequestBody(),
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+                    
+                    // MARK: ------ does not unsubscribe a group which keeps its auth
+                    it("does not unsubscribe a group which keeps its auth") {
+                        var cGroupId: [CChar] = fixture.groupId.hexString.cString(using: .utf8)!
+                        var userGroup: ugroups_group_info = ugroups_group_info()
+                        _ = user_groups_get_group(fixture.userGroupsConfig.conf, &userGroup, &cGroupId)
+                        userGroup.set(\.auth_data, to: Data(repeating: 1, count: 100))
+                        userGroup.have_auth_data = true
+                        user_groups_set_group(fixture.userGroupsConfig.conf, &userGroup)
+                        
+                        try await fixture.mockStorage.write { db in
+                            try fixture.mockLibSessionCache.handleUserGroupsUpdate(
+                                db,
+                                in: fixture.userGroupsConfig,
+                                oldState: [:]
+                            )
+                        }
+                        
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: .any,
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasNotCalled()
+                    }
+                    
+                    // MARK: ------ unsubscribes and clears the notifications of a group it removes
+                    it("unsubscribes and clears the notifications of a group it removes") {
+                        var cGroupId: [CChar] = fixture.groupId.hexString.cString(using: .utf8)!
+                        user_groups_erase_group(fixture.userGroupsConfig.conf, &cGroupId)
+                        try await fixture.mockAppContext.when { $0.mainWindow }.thenReturn(nil)
+                        try await fixture.mockLibSessionCache
+                            .when { $0.authData(groupSessionId: .any) }
+                            .thenReturn(GroupAuthData(groupIdentityPrivateKey: nil, authData: nil))
+                        
+                        try await fixture.mockStorage.write { db in
+                            try fixture.mockLibSessionCache.handleUserGroupsUpdate(
+                                db,
+                                in: fixture.userGroupsConfig,
+                                oldState: [:]
+                            )
+                        }
+                        
+                        let threads: [SessionThread] = try await fixture.mockStorage.read { db in try SessionThread.fetchAll(db) }
+                        expect(threads).to(beEmpty())
+                        await fixture.mockNetwork
+                            .verify {
+                                try await $0.send(
+                                    endpoint: Network.PushNotification.Endpoint.unsubscribe,
+                                    destination: .any,
+                                    body: unsubscribeRequestBody(),
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                        await fixture.mockNotificationsManager
+                            .verify { $0.cancelNotifications(threadIds: [fixture.groupId.hexString]) }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+                }
+                
                 // MARK: ---- and the group is an invitation
                 context("and the group is an invitation") {
                     beforeEach {
