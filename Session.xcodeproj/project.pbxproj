@@ -8545,7 +8545,6 @@
 				FDE754AC2C9B967E002A2623 /* FileMetadataSpec.swift in Sources */,
 				FDCF0100000000000000000A /* UpdateExpiryRequestSpec.swift in Sources */,
 				FDA1E0022F0A11B000A11B02 /* FileServerParsedDownloadUrlSpec.swift in Sources */,
-				FDCF0100000000000000000A /* UpdateExpiryRequestSpec.swift in Sources */,
 				FDCF01000000000000000006 /* ConfigExpiryDetectionSpec.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
