@@ -816,7 +816,14 @@ public actor Storage {
         do {
             let output: DatabaseResult = try await withTaskCancellationHandler(
                 operation: { try await operationTask.value },
-                onCancel: { operationTask.cancel() }
+                onCancel: { [syncState] in
+                    /// While SQLite access is suspended a write is rolled back by GRDB at its next statement, and cancelling it would
+                    /// stop that (it would throw `CancellationError` instead, keeping the transaction open until it returned). This is
+                    /// what happens when a background task expires: its handler suspends, then cancels the work
+                    guard !info.isWrite || !syncState.isSQLiteSuspended else { return }
+
+                    operationTask.cancel()
+                }
             )
             
             /// Update the state flags

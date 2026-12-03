@@ -442,6 +442,20 @@ class StorageSpec: AsyncSpec {
                     await write.finish()
                 }
                 
+                // MARK: ---- releases the write lock when the caller of a suspended write is cancelled
+                ///
+                /// An expiring background task suspends the database and then cancels its work, and a cancelled write throws
+                /// `CancellationError` instead of being rolled back, so the cancellation must not reach a write while suspended
+                it("releases the write lock when the caller of a suspended write is cancelled") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false, pauseAfterStart: 0.5)
+                    await write.waitUntilStarted()
+                    storage.suspendImmediately(waitingUpTo: 0)
+                    write.cancel()
+                    
+                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .seconds(1))
+                    await write.finish()
+                }
+                
                 // MARK: ---- still waits for running writes when the database was already suspended
                 ///
                 /// Backgrounding usually suspends the database before any background task expires, and the expiry is the last chance
@@ -532,6 +546,10 @@ private final class StorageSpecLongWrite: @unchecked Sendable {
     
     func finish() async {
         await task?.value
+    }
+    
+    func cancel() {
+        task?.cancel()
     }
 }
 
