@@ -3335,6 +3335,23 @@ class MessageReceiverGroupsSpec: AsyncSpec {
                             }
                             .wasCalled(exactly: 1, timeout: .milliseconds(100))
                     }
+                    
+                    // MARK: ------ clears the group's notifications
+                    it("clears the group's notifications") {
+                        try await fixture.mockStorage.write { db in
+                            try MessageReceiver.handleGroupDelete(
+                                db,
+                                groupSessionId: fixture.groupId,
+                                plaintext: fixture.deleteMessage,
+                                serverTimestampMs: nil,
+                                using: fixture.dependencies
+                            )
+                        }
+                        
+                        await fixture.mockNotificationsManager
+                            .verify { $0.cancelNotifications(threadIds: [fixture.groupId.hexString]) }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
                 }
                 
                 // MARK: ---- and another device's user groups update reaches this device
@@ -3430,8 +3447,8 @@ class MessageReceiverGroupsSpec: AsyncSpec {
                             .wasNotCalled()
                     }
                     
-                    // MARK: ------ unsubscribes from a group it removes
-                    it("unsubscribes from a group it removes") {
+                    // MARK: ------ unsubscribes and clears the notifications of a group it removes
+                    it("unsubscribes and clears the notifications of a group it removes") {
                         var cGroupId: [CChar] = fixture.groupId.hexString.cString(using: .utf8)!
                         user_groups_erase_group(fixture.userGroupsConfig.conf, &cGroupId)
                         try await fixture.mockAppContext.when { $0.mainWindow }.thenReturn(nil)
@@ -3460,6 +3477,9 @@ class MessageReceiverGroupsSpec: AsyncSpec {
                                     overallTimeout: .any
                                 )
                             }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                        await fixture.mockNotificationsManager
+                            .verify { $0.cancelNotifications(threadIds: [fixture.groupId.hexString]) }
                             .wasCalled(exactly: 1, timeout: .milliseconds(100))
                     }
                 }

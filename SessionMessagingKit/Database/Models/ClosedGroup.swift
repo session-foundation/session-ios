@@ -488,6 +488,13 @@ public extension ClosedGroup {
             }
         }
         
+        /// Any notification still showing for these groups would open a conversation (or messages) that no longer exists
+        if dataToRemove.contains(.thread) || dataToRemove.contains(.messages) {
+            db.afterCommit { [dependencies] in
+                dependencies[singleton: .notificationsManager].cancelNotifications(threadIds: Set(threadIds))
+            }
+        }
+        
         // Ignore if called from the config handling
         if dataToRemove.contains(.userGroup) {
             try LibSession.remove(
