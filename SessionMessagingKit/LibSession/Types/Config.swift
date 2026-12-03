@@ -316,9 +316,16 @@ public extension LibSession {
                                 membersConf
                             )
                             
-                            // If we got an error then throw it
-                            try LibSessionError.throwIfNeeded(conf)
-                            
+                            /// A message that fails to load is skipped rather than thrown, so it can't stop the messages after it
+                            /// from loading. Every group member can store to this namespace, so one malformed message would
+                            /// otherwise stop every key after it in the same batch loading, on each retry too
+                            ///
+                            /// **Note:** Reading the error clears it, so it doesn't carry over to the next message
+                            if let error: LibSessionError = LibSessionError(conf) {
+                                Log.warn(.libSession, "Skipping \(Network.StorageServer.Namespace.configGroupKeys) message which failed to load: \(error)")
+                                return (false, message.serverTimestampMs)
+                            }
+
                             return (result, message.serverTimestampMs)
                         }
                         .filter { success, _ in success }
