@@ -51,17 +51,19 @@ public class ObservingDatabase: Equatable {
         postCommitActions[dedupeId] = closure
     }
 
-    /// Runs `onCommit` or `onRollback` when the transaction this is called within ends. A rollback includes a commit which fails
-    /// (eg. a cancelled write); a savepoint rolling back does not trigger either
+    /// Runs `onCommit` or `onRollback` when the transaction this is called within ends. A savepoint rolling back does not trigger either
     ///
-    /// Unlike `afterCommit` these run during the commit or rollback itself, before the write returns to its caller
+    /// Unlike `afterCommit` these run during the commit or rollback itself, on the writer queue, before the write returns to its caller.
+    /// `onCommit` gets the connection so it can read what was committed; neither closure may write
     ///
-    /// **Note:** The closures run on the writer queue as part of the commit or rollback, so they must not access the database
+    /// **Warning:** GRDB doesn't notify transaction observers when SQLite rolls a transaction back itself (eg. after a statement is
+    /// interrupted), so neither closure runs for that transaction - and since the hook is still registered, it runs when the *next*
+    /// transaction ends instead. Callers must not assume `onCommit` means their own transaction committed
     public func afterTransaction(
-        onCommit: @escaping @Sendable () -> Void,
+        onCommit: @escaping @Sendable (Database) -> Void,
         onRollback: @escaping @Sendable () -> Void
     ) {
-        originalDb.afterNextTransaction(onCommit: { _ in onCommit() }, onRollback: { _ in onRollback() })
+        originalDb.afterNextTransaction(onCommit: onCommit, onRollback: { _ in onRollback() })
     }
 }
 

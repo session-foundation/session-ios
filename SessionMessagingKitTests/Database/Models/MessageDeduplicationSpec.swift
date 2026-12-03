@@ -462,6 +462,52 @@ class MessageDeduplicationSpec: AsyncSpec {
                         .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "openId") }
                         .wasNotCalled(timeout: .milliseconds(100))
                 }
+                
+                // MARK: ---- does not write a dedupe file for a record whose transaction SQLite rolled back itself
+                ///
+                /// GRDB doesn't notify transaction observers of a rollback SQLite performs itself (here a conflicting `INSERT OR ROLLBACK`,
+                /// in practice a statement interrupted by a cancellation or a database suspension), so the commit of the next transaction
+                /// must not flush the abandoned record's file
+                it("does not write a dedupe file for a record whose transaction SQLite rolled back itself") {
+                    _ = try? await mockStorage.write { db in
+                        try MessageDeduplication.insert(
+                            db,
+                            threadId: "testThreadId",
+                            threadVariant: .contact,
+                            uniqueIdentifier: "autoRolledBackId",
+                            message: mockMessage,
+                            serverExpirationTimestamp: 1234567890,
+                            ignoreDedupeFiles: false,
+                            using: dependencies
+                        )
+                        try? db.execute(sql: """
+                            INSERT OR ROLLBACK INTO messageDeduplication (threadId, uniqueIdentifier, expirationTimestampSeconds, shouldDeleteWhenDeletingThread)
+                            VALUES ('testThreadId', 'autoRolledBackId', 0, 0)
+                        """)
+                    }
+                    try await mockStorage.write { db in
+                        try MessageDeduplication.insert(
+                            db,
+                            threadId: "testThreadId",
+                            threadVariant: .contact,
+                            uniqueIdentifier: "committedId",
+                            message: mockMessage,
+                            serverExpirationTimestamp: 1234567890,
+                            ignoreDedupeFiles: false,
+                            using: dependencies
+                        )
+                    }
+                    
+                    let records: [MessageDeduplication] = try await mockStorage
+                        .read { db in try MessageDeduplication.fetchAll(db) }
+                    expect(records.map { $0.uniqueIdentifier }).to(equal(["committedId"]))
+                    await mockExtensionHelper
+                        .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "committedId") }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    await mockExtensionHelper
+                        .verify { try $0.createDedupeRecord(threadId: "testThreadId", uniqueIdentifier: "autoRolledBackId") }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
             }
             
             // MARK: -- when inserting a call message

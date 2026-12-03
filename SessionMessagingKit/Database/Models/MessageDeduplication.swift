@@ -111,18 +111,26 @@ public extension MessageDeduplication {
         ///
         /// The write is staged rather than queued: a dedupe file written for a message which was never stored (because its transaction
         /// rolled back) would make polls drop that message as a duplicate when it is fetched again. Staged writes only become visible to
-        /// `processPendingWrites` when the transaction commits, so a flush running while this transaction is still open can't pick them
-        /// up, and they are discarded if it rolls back
+        /// `processPendingWrites` when a transaction commits, so a flush running while this transaction is still open can't pick them up
+        ///
+        /// Only staged writes whose record exists after the commit are kept. GRDB doesn't notify transaction observers when SQLite rolls a
+        /// transaction back itself (eg. a statement interrupted by a cancellation or a database suspension), so the rollback hook can't be
+        /// relied on - that transaction's writes stay staged, and its hook stays registered and fires with the next transaction instead
         let batchFileWriter: MessageDeduplicationBatchFileWriterType = dependencies[singleton: .messageDeduplicationBatchFileWriter]
-        batchFileWriter.addPendingWrite(
+        let needsTransactionHook: Bool = batchFileWriter.addPendingWrite(
             threadId: threadId,
             uniqueIdentifier: uniqueIdentifier,
             callMessage: message as? CallMessage
         )
-        db.afterTransaction(
-            onCommit: { batchFileWriter.commitStagedWrites() },
-            onRollback: { batchFileWriter.discardStagedWrites() }
-        )
+        
+        /// One hook per transaction: GRDB checks every registered transaction observer on every statement, so one per record would make a
+        /// large batch quadratic
+        if needsTransactionHook {
+            db.afterTransaction(
+                onCommit: { db in batchFileWriter.commitStagedWrites(db) },
+                onRollback: { batchFileWriter.discardStagedWrites() }
+            )
+        }
 
         db.afterCommit(dedupeId: BatchFileWriter.dedupeId) {
             Task(priority: .utility) {
@@ -460,12 +468,13 @@ private extension MessageDeduplication {
         
         // MARK: - Functions
         
-        nonisolated public func addPendingWrite(
+        /// Returns whether the calling transaction still needs to register the hook which commits (or discards) staged writes
+        @discardableResult nonisolated public func addPendingWrite(
             threadId: String,
             uniqueIdentifier: String,
             callMessage: CallMessage?
-        ) {
-            syncState.addPendingWrite(
+        ) -> Bool {
+            return syncState.addPendingWrite(
                 PendingWrite(
                     threadId: threadId,
                     uniqueIdentifier: uniqueIdentifier,
@@ -474,8 +483,15 @@ private extension MessageDeduplication {
             )
         }
         
-        nonisolated public func commitStagedWrites() {
-            syncState.commitStaged()
+        nonisolated public func commitStagedWrites(_ db: Database) {
+            syncState.commitStaged { pendingWrite in
+                let noRecord: Bool? = try? MessageDeduplication
+                    .filter(MessageDeduplication.Columns.threadId == pendingWrite.threadId)
+                    .filter(MessageDeduplication.Columns.uniqueIdentifier == pendingWrite.uniqueIdentifier)
+                    .isEmpty(db)
+                
+                return (noRecord == false)
+            }
         }
         
         nonisolated public func discardStagedWrites() {
@@ -532,8 +548,19 @@ private extension MessageDeduplication {
         private var _stagedWrites: Set<PendingWrite> = []
         private var _pendingWrites: Set<PendingWrite> = []
         
-        fileprivate func addPendingWrite(_ pendingWrite: PendingWrite) {
-            _ = lock.withLock { _stagedWrites.insert(pendingWrite) }
+        /// Whether a transaction hook which will commit or discard the staged writes is registered. It stays set until a hook runs,
+        /// including a hook left behind by a transaction SQLite rolled back without GRDB noticing, which then runs with the next one
+        private var _hasTransactionHook: Bool = false
+        
+        fileprivate func addPendingWrite(_ pendingWrite: PendingWrite) -> Bool {
+            return lock.withLock {
+                _stagedWrites.insert(pendingWrite)
+                
+                guard !_hasTransactionHook else { return false }
+                
+                _hasTransactionHook = true
+                return true
+            }
         }
         
         fileprivate func removePendingWrite(_ pendingWrite: PendingWrite) {
@@ -543,15 +570,19 @@ private extension MessageDeduplication {
             }
         }
         
-        fileprivate func commitStaged() {
+        fileprivate func commitStaged(keeping wasCommitted: (PendingWrite) -> Bool) {
             lock.withLock {
-                _pendingWrites.formUnion(_stagedWrites)
+                _pendingWrites.formUnion(_stagedWrites.filter(wasCommitted))
                 _stagedWrites = []
+                _hasTransactionHook = false
             }
         }
         
         fileprivate func discardStaged() {
-            lock.withLock { _stagedWrites = [] }
+            lock.withLock {
+                _stagedWrites = []
+                _hasTransactionHook = false
+            }
         }
         
         fileprivate func popAll() -> Set<PendingWrite> {
@@ -574,17 +605,17 @@ public extension Singleton {
 // MARK: - MessageDeduplicationBatchFileWriterType
 
 public protocol MessageDeduplicationBatchFileWriterType: Actor {
-    nonisolated func addPendingWrite(
+    @discardableResult nonisolated func addPendingWrite(
         threadId: String,
         uniqueIdentifier: String,
         callMessage: CallMessage?
-    )
+    ) -> Bool
     nonisolated func removePendingWrite(
         threadId: String,
         uniqueIdentifier: String,
         callMessage: CallMessage?
     )
-    nonisolated func commitStagedWrites()
+    nonisolated func commitStagedWrites(_ db: Database)
     nonisolated func discardStagedWrites()
     func processPendingWrites() async
 }
