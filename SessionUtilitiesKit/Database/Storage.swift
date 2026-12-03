@@ -215,7 +215,12 @@ public actor Storage {
 
         /// Load in the SQLCipher keys
         config.prepareDatabase { [dependencies] db in
-            var keySpec: Data = try dependencies[singleton: .keychain].getOrGenerateEncryptionKey(
+            /// GRDB's automatic checkpoints keep the WAL from growing but never shrink the file, and suspension no longer runs a
+            /// `.truncate` checkpoint, so without this the file would stay at its largest size. SQLite truncates it to this size
+            /// whenever a checkpoint lets the WAL restart (the limit matches the default auto-checkpoint of 1000 4 KB pages)
+            try db.execute(sql: "PRAGMA journal_size_limit = 4194304")
+
+var keySpec: Data = try dependencies[singleton: .keychain].getOrGenerateEncryptionKey(
                 forKey: .dbCipherKeySpec,
                 length: Storage.SQLCipherKeySpecLength,
                 cat: .storage,
@@ -460,8 +465,10 @@ public actor Storage {
                 await _state.send(.readyForUse)
                 
             case .failure(let error):
-                /// Only log and transition into `migrationsFailed` if we aren't suspended
-                guard await _state.getCurrent() != .suspended else { break }
+                /// Only log and transition into `migrationsFailed` if we aren't suspended - `suspendImmediately` suspends SQLite access
+                /// (failing the migration) before the state changes, so the flag has to be checked too, or `migrationsFailed` could
+                /// replace the suspension and leave nothing to resume it
+                guard await _state.getCurrent() != .suspended, !syncState.isSQLiteSuspended else { break }
                 
                 let completedMigrations: [String] = (try? await dbWriter
                     .read { [migrator] db in try migrator.completedMigrations(db) })
@@ -515,8 +522,8 @@ public actor Storage {
     public func suspendDatabaseAccess() async {
         let currentState: State = await _state.getCurrent()
         guard currentState != .suspended else { return }
-        
-        Storage.suspendSQLiteAccess()
+
+        suspendSQLiteAccess()
         preSuspendState = currentState
         syncState.update(state: .set(to: .suspended))
         await _state.send(.suspended)
@@ -539,11 +546,22 @@ public actor Storage {
         /// Writes are cancelled only after a short grace period: a cancelled database access throws `CancellationError` from every
         /// later statement *instead of* performing GRDB's suspension rollback, so a write whose caller swallows errors would keep its
         /// transaction (and the write lock) until it returned. Left uncancelled, its next statement rolls the transaction back
-        currentCalls.filter { !$0.isWrite }.forEach { $0.cancel() }
+        let reads: Set<CallInfo> = currentCalls.filter { !$0.isWrite }
+        let writes: Set<CallInfo> = currentCalls.filter { $0.isWrite }
+        reads.forEach { $0.cancel() }
+        currentCalls.subtract(reads)
         await Storage.waitForWritesToStop(syncState, upTo: Storage.suspendedWriteGracePeriod)
-        currentCalls.forEach { $0.cancel() }
-        currentCalls = []
-        
+
+        /// The actor is free during the grace period, so the database may have been resumed meanwhile - in which case the calls running
+        /// now belong to the resumed database and must be left alone
+        guard await _state.getCurrent() == .suspended else {
+            Log.info(.storage, "Database access was resumed before the suspension finished.")
+            return
+        }
+
+        writes.forEach { $0.cancel() }
+        currentCalls.subtract(writes)
+
         /// Log the successful suspension
         Log.info(.storage, "Database suspended successfully for \(id) (db: \(fileInfoString(at: Storage.databasePath)), shm: \(fileInfoString(at: Storage.databasePathShm)), wal: \(fileInfoString(at: Storage.databasePathWal))).")
         
@@ -563,7 +581,7 @@ public actor Storage {
             .pendingMigrations :
             preSuspendState
         )
-        Storage.resumeSQLiteAccess()
+        resumeSQLiteAccess()
         syncState.update(state: .set(to: resumeState))
         await _state.send(resumeState)
         Log.info(.storage, "Database access resumed.")
@@ -582,7 +600,10 @@ public actor Storage {
     ///
     /// The rest of the suspension (state change, cancelling calls, notifying observers) follows asynchronously
     nonisolated public func suspendImmediately(waitingUpTo timeout: TimeInterval = 1) {
-        Storage.suspendSQLiteAccess()
+        /// Every expiring background task calls this at once, and the handlers run one after another on the main thread, so only the
+        /// first suspension waits for in-flight writes
+        guard suspendSQLiteAccess() else { return }
+
         syncState.setPendingSuspension(Task { await suspendDatabaseAccess() })
 
         let deadline: Date = Date().addingTimeInterval(timeout)
@@ -600,8 +621,12 @@ public actor Storage {
     /// statement which could take the write lock, keeping its own transaction tracking consistent
     ///
     /// **Note:** These notifications apply to every GRDB database opened with `observesSuspensionNotifications`, which is only this one
-    nonisolated private static func suspendSQLiteAccess() {
+    /// Returns whether this call suspended it (`false` if SQLite access was already suspended)
+    @discardableResult nonisolated private func suspendSQLiteAccess() -> Bool {
+        guard syncState.setSQLiteSuspended(true) else { return false }
+
         NotificationCenter.default.post(name: Database.suspendNotification, object: nil)
+        return true
     }
 
     /// Waits off the cooperative pool so it still waits when the calling task has been cancelled (eg. a background fetch which
@@ -618,7 +643,8 @@ public actor Storage {
         }
     }
     
-    nonisolated private static func resumeSQLiteAccess() {
+    nonisolated private func resumeSQLiteAccess() {
+        syncState.setSQLiteSuspended(false)
         NotificationCenter.default.post(name: Database.resumeNotification, object: nil)
     }
 
@@ -641,6 +667,9 @@ public actor Storage {
         )
         await _state.send(.noDatabaseConnection)
         dbWriter = nil
+
+        /// The suspension belonged to the closed connection, a database opened later starts unsuspended
+        syncState.setSQLiteSuspended(false)
     }
     
     public func resetAllStorage() async {
@@ -948,11 +977,23 @@ public final class StorageSyncState: @unchecked Sendable {
     private var _state: Storage.State = .notSetup
     private var _testDbWriter: DatabaseWriter? = nil
     private var _activeWriteCount: Int = 0
-    private var _pendingSuspension: Task<Void, Never>?
+    private var _isSQLiteSuspended: Bool = false
+private var _pendingSuspension: Task<Void, Never>?
     
     public var hasValidDatabaseConnection: Bool { lock.withLock { _hasValidDatabaseConnection } }
     var hasActiveWrite: Bool { lock.withLock { _activeWriteCount > 0 } }
-    
+    var isSQLiteSuspended: Bool { lock.withLock { _isSQLiteSuspended } }
+
+    /// Returns whether the value changed
+    @discardableResult func setSQLiteSuspended(_ value: Bool) -> Bool {
+        lock.withLock {
+            guard _isSQLiteSuspended != value else { return false }
+
+            _isSQLiteSuspended = value
+            return true
+        }
+    }
+
     func writeStarted() { lock.withLock { _activeWriteCount += 1 } }
     func writeEnded() { lock.withLock { _activeWriteCount -= 1 } }
     func setPendingSuspension(_ task: Task<Void, Never>) { lock.withLock { _pendingSuspension = task } }

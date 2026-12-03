@@ -386,8 +386,85 @@ class StorageSpec: AsyncSpec {
                     }
                     expect(count).to(equal(1))
                 }
+                
+                // MARK: ---- is not marked as failed when an immediate suspension interrupts a migration
+                ///
+                /// `suspendImmediately` suspends SQLite access before the state changes, so a migration failing from it must still end
+                /// up suspended (and resumable) rather than `migrationsFailed`, which nothing would ever resume
+                it("is not marked as failed when an immediate suspension interrupts a migration") {
+                    var config: Configuration = Configuration()
+                    config.observesSuspensionNotifications = true
+                    let pool: DatabasePool = try DatabasePool(
+                        path: directory.appendingPathComponent("migrating.sqlite").path,
+                        configuration: config
+                    )
+                    let migratingStorage: Storage = Storage.createForTesting(writer: pool, using: dependencies)
+                    let migrating: Task<Void, Error> = Task {
+                        try await migratingStorage.perform(migrations: [StorageSpecInterruptedMigration.self])
+                    }
+                    await Task.detached { StorageSpecInterruptedMigration.started.wait() }.value
+                    
+                    migratingStorage.suspendImmediately(waitingUpTo: 0)
+                    StorageSpecInterruptedMigration.finish.signal()
+                    _ = try? await migrating.value
+                    
+                    await expect { await migratingStorage.state.first() }.toEventually(equal(.suspended))
+                    await migratingStorage.resumeDatabaseAccess()
+                    await expect { await migratingStorage.state.first() }.to(equal(.pendingMigrations))
+                }
+                
+                // MARK: ---- leaves calls alone when resumed during the grace period
+                ///
+                /// Writes are only cancelled once the grace period ends, and the database can be resumed before then
+                it("leaves calls alone when resumed during the grace period") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    let suspending: Task<Void, Never> = Task { await storage.suspendDatabaseAccess() }
+                    _ = await storage.state.first(where: { $0 == .suspended })
+                    await storage.resumeDatabaseAccess()
+                    
+                    /// Still running when the grace period ends
+                    let count: Int? = try await storage.read { db in
+                        usleep(400_000)
+                        return try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM storageSpecRows")
+                    }
+                    
+                    expect(count).toNot(beNil())
+                    await suspending.value
+                    await expect { await storage.state.first() }.to(equal(.readyForUse))
+                    await write.finish()
+                }
+                
+                // MARK: ---- only waits once when several expiring tasks suspend together
+                it("only waits once when several expiring tasks suspend together") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    storage.suspendImmediately(waitingUpTo: 0.3)
+                    
+                    let start: Date = Date()
+                    storage.suspendImmediately(waitingUpTo: 0.3)
+                    
+                    expect(Date().timeIntervalSince(start)).to(beLessThan(0.1))
+                    await write.finish()
+                }
             }
         }
+    }
+}
+
+// MARK: - StorageSpecInterruptedMigration
+
+private enum StorageSpecInterruptedMigration: Migration {
+    static let identifier: String = "StorageSpecInterruptedMigration"
+    static let minExpectedRunDuration: TimeInterval = 0
+    static let createdTables: [(TableRecord & FetchableRecord).Type] = []
+    static let started: DispatchSemaphore = DispatchSemaphore(value: 0)
+    static let finish: DispatchSemaphore = DispatchSemaphore(value: 0)
+
+    static func migrate(_ db: ObservingDatabase, using dependencies: Dependencies) throws {
+        started.signal()
+        finish.wait()
+        try db.execute(sql: "CREATE TABLE storageSpecInterruptedTable (id INTEGER PRIMARY KEY)")
     }
 }
 
