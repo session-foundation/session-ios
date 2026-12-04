@@ -54,6 +54,11 @@ public extension ConfigRecovery {
         pollToken: ConfigRecovery.PollToken,
         using dependencies: Dependencies
     ) async {
+        /// Foreground only. A rekey is the one write here every member sees, so it is held to at least the rule the cheap,
+        /// repeatable re-store is. The backfill is gated the same way, so a background poll never produces the failure this
+        /// needs; checking here as well keeps the rule this function's own rather than its caller's
+        guard dependencies[singleton: .appContext].isAppForegroundAndActive else { return }
+
         /// Levelness reached during this poll, not at any earlier point. A device level only as of an older poll may have
         /// missed a member added since, and `rekey` encrypts the new key to exactly the members view it is handed
         guard await dependencies[singleton: .configRecovery].localStateIsLevelWithSwarm(

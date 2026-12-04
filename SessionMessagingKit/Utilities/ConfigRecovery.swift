@@ -309,6 +309,11 @@ public enum ConfigRecovery {
         fetchKeysMessages: (LibSession.Snode) async throws -> [ConfigMessageReceiveJob.Details.MessageInfo],
         using dependencies: Dependencies
     ) async -> KeysBackfillOutcome {
+        /// Foreground only, like the re-store. A whole-swarm read is the costliest request this feature makes and the one
+        /// most likely to be cut off part-way in a background window. Checked before the bar is claimed, so a background poll
+        /// leaves the next foreground one free to run
+        guard dependencies[singleton: .appContext].isAppForegroundAndActive else { return .notAttempted }
+
         /// The trigger is bytes-absent, not keys-related: a hash we already hold bytes for needs nothing, and firing
         /// anyway would issue a namespace read on every poll for every healthy group
         let missingBytes: Set<String> = dependencies.mutate(cache: .libSession) { cache in

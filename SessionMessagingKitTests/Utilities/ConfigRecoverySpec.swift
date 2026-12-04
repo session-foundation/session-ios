@@ -890,6 +890,26 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(fetchCount).to(equal(0))
             }
 
+            // MARK: -- does not fetch in the background, and leaves the bar for the foreground
+            it("does not fetch in the background, and leaves the bar for the foreground") {
+                /// A whole-swarm read is the costliest request this feature makes and the likeliest to be cut off in a
+                /// background window
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+                try await fixture.mockAppContext
+                    .when { $0.reportedApplicationState }
+                    .thenReturn(UIApplication.State.background)
+
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.notAttempted))
+                expect(fetchCount).to(equal(0))
+
+                /// Refused before the bar is claimed, so the foreground poll straight after is free to run. Without this half
+                /// a refusal that also spent the hour would pass
+                try await fixture.foreground()
+
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.failed))
+                expect(fetchCount).to(equal(1))
+            }
+
             // MARK: -- feeds the ordinary re-store path rather than replacing it
             it("feeds the ordinary re-store path rather than replacing it") {
                 /// The backfill restores the input and recovery does the work. A backfill that also re-stored would
@@ -1182,6 +1202,39 @@ class ConfigRecoverySpec: AsyncSpec {
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
+            // MARK: -- does not rekey in the background, and spends no cooldown on it
+            it("does not rekey in the background, and spends no cooldown on it") {
+                /// Every other precondition holds, so the app state is the only thing refusing it
+                try await fixture.stubRekey(isAdmin: true)
+                try await fixture.mockAppContext
+                    .when { $0.reportedApplicationState }
+                    .thenReturn(UIApplication.State.background)
+                let token: ConfigRecovery.PollToken = await fixture.beginLevelPoll()
+
+                await ConfigRecovery.forceRekeyIfPossible(
+                    swarmPublicKey: fixture.groupSwarm,
+                    pollToken: token,
+                    using: fixture.dependencies
+                )
+
+                await fixture.mockLibSessionCache
+                    .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
+                    .wasNotCalled(timeout: .milliseconds(100))
+
+                /// The same poll in the foreground rekeys, so the refusal did not claim the day-long cooldown
+                try await fixture.foreground()
+
+                await ConfigRecovery.forceRekeyIfPossible(
+                    swarmPublicKey: fixture.groupSwarm,
+                    pollToken: token,
+                    using: fixture.dependencies
+                )
+
+                await fixture.mockLibSessionCache
+                    .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
+            }
+
             // MARK: -- bounds rekeys rather than one per admin per poll
             it("bounds rekeys rather than one per admin per poll") {
                 /// Several admins reach this in the same window - they poll the same swarm and see the same missing keys - and
@@ -1361,6 +1414,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 keys = try fixture.keysWithoutBytes()
                 fixture.useRealLibSession(keys.cache)
                 try await fixture.stubDumpReplication()
+                try await fixture.foreground()
 
                 /// Premise: the hash is active and nothing is held for it
                 expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys]).to(contain("HASH-KEYS"))
@@ -2176,8 +2230,10 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     /// Stub the byte-holding picture the backfill reads: which keys hashes are active, which already have bytes, and which
     /// have bytes once a merge has run
     ///
-    /// The `groupInfo` hash is always present because a device holding *only* keys hashes is a different case
+    /// The `groupInfo` hash is always present because a device holding *only* keys hashes is a different case. The app is in
+    /// the foreground, the only place the backfill runs
     func stubBackfill(activeKeys: Set<String>, withBytes: Set<String>) async throws {
+        try await foreground()
         try await mockLibSessionCache
             .when { $0.activeHashesByVariant(for: .any) }
             .thenReturn([.groupKeys: activeKeys, .groupInfo: ["I1"]])
@@ -2190,9 +2246,11 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             .thenReturn(withBytes)
     }
 
-    /// Everything the force rekey reads: whether we are an admin, and a rekey path that records rather than performs
+    /// Everything the force rekey reads: whether we are an admin, and a rekey path that records rather than performs. The app
+    /// is in the foreground, the only place the rekey runs
     func stubRekey(isAdmin: Bool) async throws {
         dependencies.set(singleton: .configForceRekey, to: forceRekeyStore)
+        try await foreground()
 
         try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(isAdmin)
         try await mockLibSessionCache.when { $0.recoverableKeysHashes(for: .any) }.thenReturn([])

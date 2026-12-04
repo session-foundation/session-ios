@@ -747,6 +747,40 @@ class SwarmPollerSpec: AsyncSpec {
                         .wasNotCalled(timeout: .milliseconds(100))
                 }
             }
+
+            // MARK: -- when the poll that sends the extend runs in the background
+            context("when the poll that sends the extend runs in the background") {
+                // MARK: ---- detects there, and backfills and rekeys only on a later foreground poll
+                it("detects there, and backfills and rekeys only on a later foreground poll") {
+                    /// The background poll's extend lands, so the next extend is an hour away - the foreground poll that sends
+                    /// it is the first with both a detection and a backfill
+                    try await fixture.insertGroup(expired: false)
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], foreground: false)
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// Premise: it detected, and was level as of itself - neither is what holds the rekey off
+                    expect(fixture.expiresSent.value).to(equal(1))
+                    await expect { try await fixture.groupExpiredFlag() }.to(equal(true))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupId.hexString) }
+                        .to(beTrue())
+                    expect(fixture.backfillReads.value).to(equal(0))
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+
+                    fixture.advanceTime(by: 3601)
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.expiresSent.value).to(equal(2))
+                    expect(fixture.backfillReads.value).to(equal(3))
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(500))
+                }
+            }
         }
 
         // MARK: - a group poll deciding the expired flag
@@ -760,7 +794,7 @@ class SwarmPollerSpec: AsyncSpec {
                 it("flags the group expired and re-stores nothing") {
                     /// There is nothing to put back and nothing to wait for. A member, so no rekey clouds the result
                     try await fixture.insertGroup(expired: false)
-                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty], isAdmin: false, foreground: true)
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty], isAdmin: false)
 
                     _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
@@ -801,7 +835,6 @@ class SwarmPollerSpec: AsyncSpec {
                         answers: [.empty],
                         bytesHeld: { _ in ["K1"] },
                         present: ["K1"],
-                        foreground: true,
                         inspection: LibSession.ConfigRecoveryInspection(
                             data: [
                                 LibSession.ConfigRecoveryData(
@@ -898,7 +931,6 @@ class SwarmPollerSpec: AsyncSpec {
                 try await fixture.stubGroupPollWithKeysExpired(
                     answers: [.has([(hash: "K1", data: Data([1, 2, 3]))])],
                     bytesHeld: { reads in (reads <= 2 ? [] : ["K1"]) },
-                    foreground: true,
                     inspection: SwarmPollerTestFixture.keysInspection(missing: ["K1"])
                 )
                 _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
@@ -913,7 +945,6 @@ class SwarmPollerSpec: AsyncSpec {
                 try await fixture.stubGroupPollWithKeysExpired(
                     answers: [.empty],
                     bytesHeld: { _ in ["K1"] },
-                    foreground: true,
                     inspection: SwarmPollerTestFixture.keysInspection(missing: ["K1"])
                 )
                 _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
@@ -1093,7 +1124,6 @@ class SwarmPollerSpec: AsyncSpec {
                         answers: [.empty],
                         bytesHeld: { _ in ["K1"] },
                         present: ["K1"],
-                        foreground: true,
                         inspection: LibSession.ConfigRecoveryInspection(
                             data: [
                                 LibSession.ConfigRecoveryData(
@@ -1875,6 +1905,9 @@ private class SwarmPollerTestFixture: FixtureBase {
     ///
     /// A poll inside the TTL cooldown sends no `expire`, and is answered without one, as the server would. `extendFails`
     /// answers the `expire` with a 500 instead, which leaves the poll without a detection and doesn't start the cooldown
+    ///
+    /// The app is in the foreground unless `foreground` says otherwise, because the backfill and the rekey act only there -
+    /// a background poll runs detection and nothing else
     func stubGroupPollWithKeysExpired(
         answers: [KeysReadAnswer],
         struckOff: Set<Int> = [],
@@ -1884,7 +1917,7 @@ private class SwarmPollerTestFixture: FixtureBase {
         keys: Set<String> = ["K1"],
         present: Set<String> = ["I1"],
         isAdmin: Bool = true,
-        foreground: Bool = false,
+        foreground: Bool = true,
         inspection: LibSession.ConfigRecoveryInspection = LibSession.ConfigRecoveryInspection()
     ) async throws {
         try await stubPollDependencies()
