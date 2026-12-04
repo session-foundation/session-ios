@@ -779,6 +779,40 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when this admin's backfill has already failed twice
+            context("when this admin's backfill has already failed twice") {
+                // MARK: ---- keeps asking, and rekeys once a poll is level
+                it("keeps asking, and rekeys once a poll is level") {
+                    /// The first two polls an hour apart miss a namespace, so neither is level and the rekey refuses both -
+                    /// leaving two failed backfills an hour apart, which is where a member gives up
+                    for _ in 0..<2 {
+                        try await fixture.stubGroupPollWithKeysExpired(
+                            answers: [.empty, .empty, .empty],
+                            failedNamespace: .configGroupInfo
+                        )
+                        _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                            .toNot(throwError())
+
+                        expect(fixture.backfillReads.value).to(equal(3))
+                        fixture.advanceTime(by: 3601)
+                    }
+
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+
+                    try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty])
+                    _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.expiresSent.value).to(equal(3))
+                    expect(fixture.backfillReads.value).to(equal(3))
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .groupKeys, sessionId: .any, change: { _ in }) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(500))
+                }
+            }
+
             // MARK: -- when the poll that sends the extend runs in the background
             context("when the poll that sends the extend runs in the background") {
                 // MARK: ---- detects there, and backfills and rekeys only on a later foreground poll
@@ -982,6 +1016,42 @@ class SwarmPollerSpec: AsyncSpec {
                     .toNot(throwError())
 
                 expect(fixture.storesSent.value).to(equal(1))
+            }
+        }
+
+        // MARK: - a group poll's keys backfill after giving up on a hash
+        describe("a group poll's keys backfill after giving up on a hash") {
+            beforeEach {
+                try await fixture.mockStorage.write { db in
+                    ConfigRecovery.setKeysBackfillGiveUps(
+                        db,
+                        swarmPublicKey: fixture.groupId.hexString,
+                        to: ConfigRecovery.KeysBackfillGiveUps(givenUp: ["K1"])
+                    )
+                }
+            }
+
+            // MARK: -- does not ask for it while detection finds it missing
+            it("does not ask for it while detection finds it missing") {
+                try await fixture.stubGroupPollWithKeysExpired(answers: [.empty, .empty, .empty], isAdmin: false)
+                _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.expiresSent.value).to(equal(1))
+                expect(fixture.backfillReads.value).to(equal(0))
+            }
+
+            // MARK: -- asks for it again in the poll whose detection sees it on the swarm
+            it("asks for it again in the poll whose detection sees it on the swarm") {
+                try await fixture.stubGroupPollWithKeysExpired(
+                    answers: [.empty, .empty, .empty],
+                    present: ["I1", "K1"],
+                    isAdmin: false
+                )
+                _ = try await require { try await fixture.everyNamespaceGroupPoller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                expect(fixture.backfillReads.value).to(equal(3))
             }
         }
 

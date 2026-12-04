@@ -112,10 +112,18 @@ extension SwarmPollerType {
             guard namespaces.contains(.configGroupKeys) else { return .notAttempted }
             guard outcome.sentConfigTtlExtension else { return .notAttempted }
 
+            /// Before the backfill, so a hash this poll's detection saw on the swarm is asked for again in the same poll
+            await ConfigRecovery.forgetStaleKeysBackfillGiveUps(
+                outcome.detection,
+                swarmPublicKey: destination.target,
+                using: dependencies
+            )
+
             /// Captured strongly on purpose - the closures are consumed inside this same `await`, so there is no retain
             /// cycle to break and a weak capture would only introduce a silent "returned nothing" path
             return await ConfigRecovery.backfillKeysIfNeeded(
                 swarmPublicKey: destination.target,
+                keysVerdict: outcome.detection.keysVerdict,
                 /// The whole swarm, strikes included. A node that timed out on the last attempt has strikes for it, and
                 /// leaving it out would turn "we did not hear from it" into "it was not there"
                 swarm: {
@@ -160,9 +168,9 @@ extension SwarmPollerType {
     /// Re-read one node's whole keys namespace, deliberately without a `lastHash`
     ///
     /// There is no retrieve-by-hash API, so re-reading the namespace from scratch is the mechanism: passing our last hash
-    /// would return only what has arrived since, which is precisely the set we already have bytes for. Only until the group's
-    /// bytes are captured - the trigger is self-clearing, so no migration flag or version check is needed to stop it running
-    /// forever.
+    /// would return only what has arrived since, which is precisely the set we already have bytes for. It stops for a hash once
+    /// its bytes are captured or once the backfill gives up on it, so no migration flag or version check is needed to stop it
+    /// running forever.
     ///
     /// The retrieve layer directly, never the poll's wrapper: this must not move the namespace's stored `lastHash`, which
     /// belongs to the poll that consumes messages in order

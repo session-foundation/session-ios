@@ -68,6 +68,12 @@ public enum ConfigRecovery {
         /// the repair there would raise the banner on a group whose members can all still decrypt
         public let keysHashesDecidingExpiry: Set<String>
 
+        /// The keys hashes this detection found still on the swarm
+        ///
+        /// A hash the keys backfill has given up on is asked for again once it is seen here, so a later loss of it gets a
+        /// fresh start rather than inheriting the old verdict
+        public let keysHashesSeenPresent: Set<String>
+
         /// A detection that says nothing - the response couldn't answer, or nothing answered at all
         ///
         /// Note: Deliberately not called `none`; that shadows `Optional.none` at any use site where the contextual type is
@@ -80,11 +86,13 @@ public enum ConfigRecovery {
         public init(
             keysVerdict: KeysVerdict,
             recoverableMissingHashes: Set<String>,
-            keysHashesDecidingExpiry: Set<String> = []
+            keysHashesDecidingExpiry: Set<String> = [],
+            keysHashesSeenPresent: Set<String> = []
         ) {
             self.keysVerdict = keysVerdict
             self.recoverableMissingHashes = recoverableMissingHashes
             self.keysHashesDecidingExpiry = keysHashesDecidingExpiry
+            self.keysHashesSeenPresent = keysHashesSeenPresent
         }
 
         public init(
@@ -131,6 +139,7 @@ public enum ConfigRecovery {
                     missingKeysHashes.intersection(recoverableKeysHashes) :
                     []
             )
+            self.keysHashesSeenPresent = keysHashes.subtracting(missingHashes)
         }
 
         /// This report with `hashes` no longer offered for a re-store; what it says about the keys config is unchanged
@@ -138,7 +147,8 @@ public enum ConfigRecovery {
             return DetectionReport(
                 keysVerdict: keysVerdict,
                 recoverableMissingHashes: recoverableMissingHashes.subtracting(hashes),
-                keysHashesDecidingExpiry: keysHashesDecidingExpiry
+                keysHashesDecidingExpiry: keysHashesDecidingExpiry,
+                keysHashesSeenPresent: keysHashesSeenPresent
             )
         }
 
@@ -304,16 +314,21 @@ public enum ConfigRecovery {
     /// This feeds recovery rather than replacing it. It restores the input; the ordinary re-store path does the work when
     /// a later poll finds those hashes missing.
     ///
+    /// A hash every node has twice said it lacks, an interval apart, is given up on and not asked for again (see
+    /// `KeysBackfillGiveUps`), except by an admin whose every keys hash is gone.
+    ///
     /// Asks every member of the swarm in turn, stopping once nothing is missing. One node lacking the message says nothing
     /// about the others, and the outcome decides whether an admin may rekey - so `failed` needs an answer from every node
     /// `swarm` names. That list must not shed a node for failing to answer: a node that timed out last attempt is exactly the
     /// one whose answer is still missing, so it has to be asked again rather than dropped from the count
     ///
     /// - Parameters:
+    ///   - keysVerdict: what this poll's detection said about the group's keys config
     ///   - swarm: the nodes to ask, in order - the whole swarm, including nodes with strikes against them
     ///   - fetchKeysMessages: one node's whole keys namespace, read without a `lastHash`
     @discardableResult public static func backfillKeysIfNeeded(
         swarmPublicKey: String,
+        keysVerdict: KeysVerdict,
         swarm: () async throws -> [LibSession.Snode],
         fetchKeysMessages: (LibSession.Snode) async throws -> [ConfigMessageReceiveJob.Details.MessageInfo],
         using dependencies: Dependencies
@@ -325,10 +340,30 @@ public enum ConfigRecovery {
 
         /// The trigger is bytes-absent, not keys-related: a hash we already hold bytes for needs nothing, and firing
         /// anyway would issue a namespace read on every poll for every healthy group
-        let missingBytes: Set<String> = dependencies.mutate(cache: .libSession) { cache in
+        let bytesAbsent: Set<String> = dependencies.mutate(cache: .libSession) { cache in
             cache.activeHashesByVariant(for: swarmPublicKey)[.groupKeys, default: []]
                 .subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
         }
+
+        guard !bytesAbsent.isEmpty else { return .notAttempted }
+
+        /// An admin whose every keys hash is gone is the one device that can rekey, and the rekey acts only on a failed
+        /// backfill from the same poll - so giving up there would leave the group with no keys and nobody to replace them
+        let keepsAskingForEveryHash: Bool = (
+            keysVerdict == .expired &&
+            dependencies.mutate(cache: .libSession) { cache in
+                (try? SessionId(from: swarmPublicKey)).map { cache.isAdmin(groupSessionId: $0) } == true
+            }
+        )
+        var givenUp: Set<String> = []
+
+        if !keepsAskingForEveryHash {
+            givenUp = ((try? await dependencies[singleton: .storage].read { db in
+                ConfigRecovery.keysBackfillGiveUps(db, swarmPublicKey: swarmPublicKey).givenUp
+            }) ?? [])
+        }
+
+        let missingBytes: Set<String> = bytesAbsent.subtracting(givenUp)
 
         guard !missingBytes.isEmpty else { return .notAttempted }
 
@@ -398,6 +433,7 @@ public enum ConfigRecovery {
         }
 
         Log.info(.cat, "Keys backfill for \(swarmPublicKey) found nothing on any of \(answered.count) node(s); \(missingBytes.count) hash(es) remain without bytes.")
+        await ConfigRecovery.recordFailedKeysBackfill(of: missingBytes, swarmPublicKey: swarmPublicKey, using: dependencies)
         return .failed
     }
 
@@ -698,6 +734,124 @@ public enum ConfigRecovery {
         guard !judgedHashes.isEmpty else { return .noVerdict }
 
         return (judgedHashes.isSubset(of: storedHashes) ? .notExpired : .expired)
+    }
+}
+
+// MARK: - Giving up on a keys backfill
+
+extension ConfigRecovery {
+    /// The keys hashes a group's backfill has stopped asking the swarm for, and those one failed attempt away from it
+    ///
+    /// A hash every node has twice said it lacks is very likely gone for good. After a rekey, libSession keeps the previous
+    /// generation's hashes active until a later generation arrives more than 60 days on, and nothing can put their messages
+    /// back, so asking anyway costs a whole-swarm read every hour on every member's device for as long as that lasts.
+    ///
+    /// Persisted, unlike the rest of the recovery state, because an app relaunched more often than the backfill's bar would
+    /// otherwise never get to two failures. That is safe because an entry only ever stops a fetch: nothing reads a given-up
+    /// hash as evidence the keys are gone
+    struct KeysBackfillGiveUps: Codable, Hashable {
+        /// When each hash's first failed backfill happened, for hashes not yet given up on
+        var firstFailures: [String: Date] = [:]
+
+        /// Hashes the backfill no longer asks for
+        var givenUp: Set<String> = []
+
+        var isEmpty: Bool { firstFailures.isEmpty && givenUp.isEmpty }
+
+        /// Count a failed backfill against each of `hashes`, giving up on any whose first failure was at least `interval` ago
+        ///
+        /// Two failures inside one interval count once. A relaunch clears the backfill's bar, so attempts can come minutes
+        /// apart, and the second then says little the first didn't. A first failure dated after `now` means the clock moved
+        /// backwards; it restarts from `now` rather than holding the count off for however far the clock moved
+        mutating func recordFailure(of hashes: Set<String>, now: Date, interval: TimeInterval) {
+            for hash in hashes where !givenUp.contains(hash) {
+                guard let firstFailure: Date = firstFailures[hash], now >= firstFailure else {
+                    firstFailures[hash] = now
+                    continue
+                }
+                guard now.timeIntervalSince(firstFailure) >= interval else { continue }
+
+                firstFailures.removeValue(forKey: hash)
+                givenUp.insert(hash)
+            }
+        }
+
+        /// Drop every entry for a hash that is no longer active, or that detection has just seen on the swarm
+        mutating func forget(keepingOnly activeHashes: Set<String>, seenPresent: Set<String>) {
+            let kept: Set<String> = activeHashes.subtracting(seenPresent)
+
+            givenUp.formIntersection(kept)
+            firstFailures = firstFailures.filter { hash, _ in kept.contains(hash) }
+        }
+    }
+
+    static func keysBackfillGiveUps(_ db: ObservingDatabase, swarmPublicKey: String) -> KeysBackfillGiveUps {
+        return (db[.keysBackfillGiveUps(swarmPublicKey)] ?? KeysBackfillGiveUps())
+    }
+
+    static func setKeysBackfillGiveUps(_ db: ObservingDatabase, swarmPublicKey: String, to giveUps: KeysBackfillGiveUps) {
+        let value: KeysBackfillGiveUps? = (giveUps.isEmpty ? nil : giveUps)
+        db[.keysBackfillGiveUps(swarmPublicKey)] = value
+    }
+
+    /// Called whenever the group's libSession state is removed - left, deleted, destroyed or kicked from
+    static func removeKeysBackfillGiveUps(_ db: ObservingDatabase, swarmPublicKey: String) {
+        setKeysBackfillGiveUps(db, swarmPublicKey: swarmPublicKey, to: KeysBackfillGiveUps())
+    }
+
+    static func recordFailedKeysBackfill(
+        of hashes: Set<String>,
+        swarmPublicKey: String,
+        using dependencies: Dependencies
+    ) async {
+        let now: Date = dependencies.dateNow
+
+        do {
+            try await dependencies[singleton: .storage].write { db in
+                var giveUps: KeysBackfillGiveUps = keysBackfillGiveUps(db, swarmPublicKey: swarmPublicKey)
+                giveUps.recordFailure(of: hashes, now: now, interval: ConfigRecovery.barInterval)
+                setKeysBackfillGiveUps(db, swarmPublicKey: swarmPublicKey, to: giveUps)
+            }
+        }
+        catch {
+            Log.warn(.cat, "Failed to record a failed keys backfill for \(swarmPublicKey) due to error: \(error).")
+        }
+    }
+
+    /// Drop the give-ups this poll shows to be stale: hashes libSession no longer holds as active, and hashes this poll's
+    /// detection saw on the swarm
+    ///
+    /// Not held to the foreground like the backfill. It touches only local state, and a detection is not kept for a later
+    /// poll, so a background poll that sees a hash is the only chance to act on it
+    static func forgetStaleKeysBackfillGiveUps(
+        _ report: DetectionReport,
+        swarmPublicKey: String,
+        using dependencies: Dependencies
+    ) async {
+        let activeKeysHashes: Set<String> = dependencies.mutate(cache: .libSession) { cache in
+            cache.activeHashesByVariant(for: swarmPublicKey)[.groupKeys, default: []]
+        }
+
+        do {
+            try await dependencies[singleton: .storage].write { db in
+                let current: KeysBackfillGiveUps = keysBackfillGiveUps(db, swarmPublicKey: swarmPublicKey)
+                var updated: KeysBackfillGiveUps = current
+                updated.forget(keepingOnly: activeKeysHashes, seenPresent: report.keysHashesSeenPresent)
+
+                guard updated != current else { return }
+
+                setKeysBackfillGiveUps(db, swarmPublicKey: swarmPublicKey, to: updated)
+            }
+        }
+        catch {
+            Log.warn(.cat, "Failed to update the keys backfill give-ups for \(swarmPublicKey) due to error: \(error).")
+        }
+    }
+}
+
+private extension KeyValueStore.DataKey {
+    static func keysBackfillGiveUps(_ swarmPublicKey: String) -> KeyValueStore.DataKey {
+        return KeyValueStore.DataKey("configRecoveryKeysBackfillGiveUps-\(swarmPublicKey)")
     }
 }
 

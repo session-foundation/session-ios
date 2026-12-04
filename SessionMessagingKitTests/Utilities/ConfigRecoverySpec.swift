@@ -853,6 +853,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 let outcome: ConfigRecovery.KeysBackfillOutcome = await ConfigRecovery.backfillKeysIfNeeded(
                     swarmPublicKey: fixture.groupSwarm,
+                    keysVerdict: .noVerdict,
                     swarm: { throw TestError.mock },
                     fetchKeysMessages: { _ in [] },
                     using: fixture.dependencies
@@ -948,6 +949,179 @@ class ConfigRecoverySpec: AsyncSpec {
                         )
                     }
                     .wasNotCalled(timeout: .milliseconds(100))
+            }
+        }
+
+        // MARK: - giving up on a keys backfill
+        ///
+        /// Every node answers every attempt here with nothing, so each attempt that runs fails, unless a test says otherwise
+        describe("giving up on a keys backfill") {
+            @TestState var fetchCount: Int! = 0
+
+            beforeEach {
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+            }
+
+            // MARK: -- stops asking for a hash after two failures an hour apart, across a relaunch
+            it("stops asking for a hash after two failures an hour apart, across a relaunch") {
+                let start: Date = fixture.now
+                var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+                for offset in [0, 3601, 7202] as [TimeInterval] {
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    outcomes.append(await fixture.backfill { _ in fetchCount += 1; return [] })
+                }
+
+                /// The relaunch empties the in-memory bar, so only the persisted give-up can refuse this one
+                fixture.relaunch()
+                fixture.dependencies.dateNow = start.addingTimeInterval(10803)
+                outcomes.append(await fixture.backfill { _ in fetchCount += 1; return [] })
+
+                expect(outcomes).to(equal([.failed, .failed, .notAttempted, .notAttempted]))
+                expect(fetchCount).to(equal(2))
+            }
+
+            // MARK: -- still asks for a hash it has not given up on
+            it("still asks for a hash it has not given up on") {
+                let start: Date = fixture.now
+                await expect { await fixture.failBackfillTwice(from: start) }.to(equal([.failed, .failed]))
+
+                try await fixture.stubBackfill(activeKeys: ["K1", "K2"], withBytes: [])
+                fixture.dependencies.dateNow = start.addingTimeInterval(7202)
+
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.failed))
+                expect(fetchCount).to(equal(1))
+            }
+
+            // MARK: -- counts two failures inside one bar once
+            it("counts two failures inside one bar once") {
+                /// A relaunch before each attempt clears the bar, as it is for an app relaunched more often than hourly
+                let start: Date = fixture.now
+                var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+                for offset in [0, 600, 3601, 3700] as [TimeInterval] {
+                    fixture.relaunch()
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    outcomes.append(await fixture.backfill { _ in fetchCount += 1; return [] })
+                }
+
+                expect(outcomes).to(equal([.failed, .failed, .failed, .notAttempted]))
+            }
+
+            // MARK: -- does not count an attempt a node did not answer
+            it("does not count an attempt a node did not answer") {
+                let start: Date = fixture.now
+                var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+                for offset in [0, 3601, 7202, 10803] as [TimeInterval] {
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    outcomes.append(
+                        await fixture.backfill { _ in
+                            fetchCount += 1
+
+                            guard fetchCount > 1 else { throw TestError.mock }
+
+                            return []
+                        }
+                    )
+                }
+
+                expect(outcomes).to(equal([.inconclusive, .failed, .failed, .notAttempted]))
+            }
+
+            // MARK: -- keeps asking as an admin whose every keys hash is missing
+            it("keeps asking as an admin whose every keys hash is missing") {
+                /// The rekey acts only on a failed backfill from its own poll, and this admin is the one device that can
+                /// rekey
+                try await fixture.mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(true)
+                let start: Date = fixture.now
+                var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+                for offset in [0, 3601, 7202, 10803] as [TimeInterval] {
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    outcomes.append(await fixture.backfill(keysVerdict: .expired) { _ in fetchCount += 1; return [] })
+                }
+
+                expect(outcomes).to(equal([.failed, .failed, .failed, .failed]))
+            }
+
+            // MARK: -- gives up as a member whose every keys hash is missing
+            it("gives up as a member whose every keys hash is missing") {
+                try await fixture.mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(false)
+                let start: Date = fixture.now
+                var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+                for offset in [0, 3601, 7202] as [TimeInterval] {
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    outcomes.append(await fixture.backfill(keysVerdict: .expired) { _ in fetchCount += 1; return [] })
+                }
+
+                expect(outcomes).to(equal([.failed, .failed, .notAttempted]))
+            }
+
+            // MARK: -- asks again for a given-up hash once detection sees it on the swarm
+            it("asks again for a given-up hash once detection sees it on the swarm") {
+                let start: Date = fixture.now
+                await expect { await fixture.failBackfillTwice(from: start) }.to(equal([.failed, .failed]))
+
+                await ConfigRecovery.forgetStaleKeysBackfillGiveUps(
+                    ConfigRecovery.DetectionReport(
+                        keysVerdict: .notExpired,
+                        recoverableMissingHashes: [],
+                        keysHashesSeenPresent: ["K1"]
+                    ),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                /// A later loss of it gets two fresh attempts before it is given up on again
+                var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+                for offset in [7202, 10803, 14404] as [TimeInterval] {
+                    fixture.dependencies.dateNow = start.addingTimeInterval(offset)
+                    outcomes.append(await fixture.backfill { _ in fetchCount += 1; return [] })
+                }
+
+                expect(outcomes).to(equal([.failed, .failed, .notAttempted]))
+            }
+
+            // MARK: -- forgets a given-up hash that leaves the active set
+            it("forgets a given-up hash that leaves the active set") {
+                /// Asked for afresh if it ever becomes active again, which is the only way the forgetting can be seen
+                let start: Date = fixture.now
+                await expect { await fixture.failBackfillTwice(from: start) }.to(equal([.failed, .failed]))
+
+                try await fixture.stubBackfill(activeKeys: ["K2"], withBytes: ["K2"])
+                await ConfigRecovery.forgetStaleKeysBackfillGiveUps(
+                    .noDetection,
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
+                fixture.dependencies.dateNow = start.addingTimeInterval(7202)
+
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.failed))
+            }
+
+            // MARK: -- forgets a group's give-ups along with its state
+            it("forgets a group's give-ups along with its state") {
+                /// Leaving, deleting, destroying and being kicked all remove the group's libSession state
+                let start: Date = fixture.now
+                await expect { await fixture.failBackfillTwice(from: start) }.to(equal([.failed, .failed]))
+
+                try await fixture.mockStorage.write { db in
+                    try ClosedGroup.removeData(
+                        db,
+                        threadIds: [fixture.groupSwarm],
+                        dataToRemove: [.libSessionState],
+                        using: fixture.dependencies
+                    )
+                }
+
+                fixture.dependencies.dateNow = start.addingTimeInterval(7202)
+
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.failed))
             }
         }
 
@@ -2307,16 +2481,36 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     /// Run the keys backfill over `nodes`, each answering with what `answer` returns for it
     @discardableResult func backfill(
         nodes: [LibSession.Snode]? = nil,
+        keysVerdict: ConfigRecovery.KeysVerdict = .noVerdict,
         answer: (LibSession.Snode) throws -> [ConfigMessageReceiveJob.Details.MessageInfo]
     ) async -> ConfigRecovery.KeysBackfillOutcome {
         let nodes: [LibSession.Snode] = (nodes ?? [node("a")])
 
         return await ConfigRecovery.backfillKeysIfNeeded(
             swarmPublicKey: groupSwarm,
+            keysVerdict: keysVerdict,
             swarm: { nodes },
             fetchKeysMessages: { try answer($0) },
             using: dependencies
         )
+    }
+
+    /// Two backfills an hour apart, from `start`, that every node answers with nothing - enough to give up on every hash
+    /// they ask for
+    func failBackfillTwice(from start: Date) async -> [ConfigRecovery.KeysBackfillOutcome] {
+        var outcomes: [ConfigRecovery.KeysBackfillOutcome] = []
+
+        for offset in [0, 3601] as [TimeInterval] {
+            dependencies.dateNow = start.addingTimeInterval(offset)
+            outcomes.append(await backfill { _ in [] })
+        }
+
+        return outcomes
+    }
+
+    /// What a relaunch does to recovery: the in-memory store starts empty, and the database keeps what was written to it
+    func relaunch() {
+        dependencies.set(singleton: .configRecovery, to: ConfigRecovery.Store())
     }
 
     /// A keys message as the backfill fetch would hand it back
