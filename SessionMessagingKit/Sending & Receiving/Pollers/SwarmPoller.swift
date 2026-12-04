@@ -72,8 +72,8 @@ extension SwarmPollerType {
         /// Both consumers are handed this poll's detection explicitly rather than reading it back out of a cache
         ///
         /// Storing a detection to be consumed later allows it to be picked up by a different poll, or dropped when nothing
-        /// consumes it - and it bought nothing, since detection repeats every poll and a hash that is still missing is simply
-        /// reported again
+        /// consumes it. Only a poll that sends the config TTL extension detects anything, about once an hour per swarm, so a
+        /// hash that is still missing is reported again by the next one
         ///
         /// The verdict already accounts for a re-store: it is `expired` only when every keys hash is missing and this device
         /// holds no bytes to put back, so there is nothing to wait for and it applies straight away
@@ -101,7 +101,7 @@ extension SwarmPollerType {
         /// moment detection would notice it. Hanging this off the detection path would look correct and repair almost nothing.
         ///
         /// It also runs after the two consumers above rather than before: this poll's report was built from the byte set
-        /// as it stood at the start, so anything captured now is for the next poll's report to use. That ordering is what
+        /// as it stood at the start, so anything captured now is for the next detection's report to use. That ordering is what
         /// makes this feed the ordinary re-store path rather than duplicate it
         ///
         /// It runs only on a poll that sent the config TTL extension, because that is the only poll that can detect anything,

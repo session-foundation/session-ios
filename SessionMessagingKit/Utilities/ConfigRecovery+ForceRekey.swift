@@ -16,7 +16,7 @@ public extension ConfigRecovery {
     ///
     /// A rekey is irreversible and every member sees it, so doing it too often is materially worse than doing it late. Several
     /// admins can reach the precondition in the same window - they poll the same swarm and see the same missing keys - and
-    /// without a bound each of them rekeys on every poll.
+    /// without a bound each of them rekeys every time it detects the loss.
     ///
     /// Long, and longer than the re-store bar, because the two bound different risks. That bar governs a redundant
     /// re-store, which sends byte-identical data and costs one request. This one governs a rekey, which makes every member on
@@ -123,7 +123,7 @@ public extension ConfigRecovery {
             if rekeyCooldowns[swarmPublicKey]?.contains(now) == true { return false }
 
             /// Claimed before the rekey rather than after: a rekey that fails must still bound the next attempt, or a
-            /// persistently failing group rekeys on every poll
+            /// persistently failing group rekeys on every detection
             rekeyCooldowns[swarmPublicKey] = ConfigRecovery.Window(start: now, interval: interval)
             rekeyCooldowns = rekeyCooldowns.filter { _, cooldown in cooldown.contains(now) }
 

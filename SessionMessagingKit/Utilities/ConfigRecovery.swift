@@ -44,9 +44,9 @@ public enum ConfigRecovery {
     /// What one poll's expiry detection found, handed straight from the poll to the two things that act on it
     ///
     /// Deliberately a parameter rather than cache state. Storing a detection and consuming it later allows a verdict to be
-    /// picked up by the wrong poll, or silently dropped when nothing consumes it - and the accumulation bought nothing, because
-    /// detection is repeated on every poll: a hash that is still missing is reported again next time. Android passes its report
-    /// the same way (`Poller.kt` → `onUserConfigsChecked(auth, report:)`), so this is the shared shape rather than an iOS one
+    /// picked up by the wrong poll, or silently dropped when nothing consumes it. The cost is cadence: detection rides on the
+    /// config TTL extension, which a swarm is sent about once an hour, so a detection that cannot be acted on in its own poll
+    /// waits for the next one. Configs expire over 30 days, so an hour is not worth the risk of acting on a stale report
     public struct DetectionReport {
         /// What this detection said about the group's keys config, if anything
         public let keysVerdict: KeysVerdict
@@ -178,7 +178,10 @@ public enum ConfigRecovery {
     /// The most swarms we will recover concurrently
     ///
     /// Recovery is not latency sensitive and the worst case (a long-offline device with every config expired) is also the case
-    /// most likely to be on a poor connection, so there is nothing to gain from fanning this out
+    /// most likely to be on a poor connection, so there is nothing to gain from fanning this out.
+    ///
+    /// A swarm over the limit is refused, not queued: it holds nothing of the detection, so it is recovered from its next one,
+    /// about an hour later
     private static let maxConcurrentSwarms: Int = 3
 
     /// The most sub-requests the storage server will accept in one batch
@@ -202,6 +205,9 @@ public enum ConfigRecovery {
     private static let barInterval: TimeInterval = (60 * 60)
 
     /// How long to defer the next round after a swarm's first failure, doubling per consecutive failure
+    ///
+    /// A retry also needs a fresh detection, which a swarm gets about once an hour, so a deferral shorter than that has no
+    /// effect in practice - the backoff only starts to bite once the doubling passes the detection interval
     private static let baseFailureBackoff: TimeInterval = 60
 
     /// The longest a retry is ever deferred
@@ -339,7 +345,7 @@ public enum ConfigRecovery {
         guard dependencies[singleton: .appContext].isAppForegroundAndActive else { return .notAttempted }
 
         /// The trigger is bytes-absent, not keys-related: a hash we already hold bytes for needs nothing, and firing
-        /// anyway would issue a namespace read on every poll for every healthy group
+        /// anyway would issue a whole-swarm read every hour for every healthy group
         let bytesAbsent: Set<String> = dependencies.mutate(cache: .libSession) { cache in
             cache.activeHashesByVariant(for: swarmPublicKey)[.groupKeys, default: []]
                 .subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
@@ -452,8 +458,8 @@ public enum ConfigRecovery {
         swarmPublicKey: String,
         using dependencies: Dependencies
     ) async {
-        /// Nothing this poll reported is a candidate, so there is nothing to act on. Detection repeats every poll, so a hash
-        /// which is still missing will be reported again - there is no state to carry forward here
+        /// Nothing this poll reported is a candidate, so there is nothing to act on. A hash which is still missing is reported
+        /// again by the swarm's next detection, about an hour later - there is no state to carry forward here
         guard !report.recoverableMissingHashes.isEmpty else { return }
 
         /// Detection runs wherever polling runs, including the background, but acting on it does not - recovery is N extra
@@ -691,8 +697,8 @@ public enum ConfigRecovery {
             /// Reached only if something *before* the batches threw - building the requests, or resolving auth. Each batch
             /// handles its own failure inline so one batch cannot condemn another's hashes.
             ///
-            /// A failed store is not an attempt spent - these stay eligible so a later poll can try again once the
-            /// per-swarm backoff has elapsed. Barring them here would withdraw recovery for a whole bar interval over a blip
+            /// A failed store is not an attempt spent - these stay eligible so the next detection can try again, subject to
+            /// the per-swarm backoff. Barring them here would withdraw recovery for a whole bar interval over a blip
             retryableHashes.formUnion(
                 recoveryData.reduce(into: Set<String>()) { $0.formUnion($1.missingHashes) }
             )
@@ -705,7 +711,7 @@ public enum ConfigRecovery {
         /// The flag is withheld while a repair is in flight, because a group being repaired is not a lost one. Afterwards:
         ///
         /// - failed → flag it. Withholding on a failed repair leaves the user unable to decrypt with no signal at all. The
-        ///   hashes stay retryable, so a later poll tries again under the usual backoff.
+        ///   hashes stay retryable, so the next detection tries again under the usual backoff.
         /// - succeeded → clear it eagerly, and this is the part that cannot be left to the reactive path. That path
         ///   clears the flag when a keys message is successfully *handled*, but this device already holds the hash it just
         ///   put back and will never re-handle it. A peer that fetches it clears *their* flag; ours would stay set forever

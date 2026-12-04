@@ -49,7 +49,7 @@ public extension Network.StorageServer.UpdateExpiryResponse {
         /// Note: This is `nil` when the response omitted the `unchanged` key entirely, which the storage server
         /// does unless the request set `extend` or `shorten` - it is deliberately not defaulted to an empty
         /// dictionary because "this node holds nothing else" and "this node didn't tell us" must not be conflated
-        /// (a hash in neither array would otherwise look expired on every poll)
+        /// (a hash in neither array would otherwise look expired on every poll that extends)
         public let unchanged: [String: UInt64]?
         public let expiry: UInt64?
 

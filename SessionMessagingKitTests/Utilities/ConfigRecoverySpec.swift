@@ -30,8 +30,8 @@ class ConfigRecoverySpec: AsyncSpec {
         // MARK: - a DetectionReport
         ///
         /// A pure value derived from one poll's `expire` response. It is deliberately not cache state: storing a detection
-        /// and consuming it later lets it be picked up by the wrong poll or dropped when nothing consumes it, and it bought
-        /// nothing because detection repeats every poll - a hash that is still missing is simply reported again.
+        /// and consuming it later lets it be picked up by the wrong poll or dropped when nothing consumes it. A hash that is
+        /// still missing is reported again by the swarm's next detection, about an hour later.
         describe("a DetectionReport") {
             // MARK: -- when the detection was conclusive
             context("when the detection was conclusive") {
@@ -883,7 +883,7 @@ class ConfigRecoverySpec: AsyncSpec {
             it("does not fetch at all when the bytes are already held") {
                 /// The trigger is bytes-absent, not keys-related. A backfill that fires regardless still passes the capture
                 /// test, so this is the test that separates "runs when it should" from "runs always" - and running always
-                /// means a namespace read every poll for every healthy group
+                /// means a whole-swarm read every hour for every healthy group
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: ["K1"])
 
                 await fixture.backfill { _ in fetchCount += 1; return [fixture.keysMessage(hash: "K1")] }
