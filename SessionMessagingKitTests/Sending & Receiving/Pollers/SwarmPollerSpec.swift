@@ -541,6 +541,37 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when a poll fetches a message for a config whose hash it found expired
+            context("when a poll fetches a message for a config whose hash it found expired") {
+                // MARK: ---- leaves that config out of the re-store and recovers the rest
+                it("leaves that config out of the re-store and recovers the rest") {
+                    /// The contacts message goes to a job, which has not run when recovery does, and it may supersede `HC`.
+                    /// The profile config fetched nothing, so `HP` is still offered - which is what shows recovery ran
+                    try await fixture.stubPoll(namespacesAnswer: .allAnsweredOneReturnedAConfig, expireMissing: ["HP", "HC"])
+                    try await fixture.mockLibSessionCache
+                        .when { $0.activeHashesByVariant(for: .any) }
+                        .thenReturn([.userProfile: ["HP"], .contacts: ["HC"]])
+                    try await fixture.mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+                    try await fixture.mockLibSessionCache
+                        .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .thenReturn(LibSession.ConfigRecoveryInspection())
+
+                    /// Level from an earlier poll, since a poll that fetches a config message to merge later marks nothing
+                    let token: ConfigRecovery.PollToken = await fixture.recoveryStore.beginPoll(swarmPublicKey: fixture.userSwarm)
+                    await fixture.recoveryStore.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: token)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await fixture.mockLibSessionCache
+                        .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: ["HP"]) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(500))
+                    await fixture.mockLibSessionCache
+                        .verify { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                }
+            }
+
             // MARK: -- when a real merge takes in fewer messages than it was given
             context("when a real merge takes in fewer messages than it was given") {
                 // MARK: ---- withdraws levelness at that poll and keeps it withdrawn

@@ -133,6 +133,15 @@ public enum ConfigRecovery {
             )
         }
 
+        /// This report with `hashes` no longer offered for a re-store; what it says about the keys config is unchanged
+        public func withholdingRecovery(of hashes: Set<String>) -> DetectionReport {
+            return DetectionReport(
+                keysVerdict: keysVerdict,
+                recoverableMissingHashes: recoverableMissingHashes.subtracting(hashes),
+                keysHashesDecidingExpiry: keysHashesDecidingExpiry
+            )
+        }
+
         /// The group is expired iff every keys hash the device asked about is MISSING - a single surviving keys hash
         /// clears it
         ///

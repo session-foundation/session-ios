@@ -83,11 +83,11 @@ extension SwarmPollerType {
             using: dependencies
         )
 
-        /// Now that the poll has fully completed, put back any config messages this node told us it no longer holds
+        /// Put back any config messages this node told us it no longer holds
         ///
-        /// This is deliberately after the poll rather than inside it - recovery must not run until our local state is known to
-        /// be level, and doing it here means a detection made during this poll can be acted on in the same pass as long as an
-        /// earlier poll already established that
+        /// After the poll rather than inside it, because recovery must not run until our local state is known to be level, and
+        /// the level mark this poll makes is only written once its response has been processed. Config messages the poll
+        /// handed to a job may not have merged yet, which is why the report leaves out the configs they belong to
         await ConfigRecovery.recoverIfNeeded(
             outcome.detection,
             swarmPublicKey: destination.target,
@@ -294,6 +294,26 @@ extension SwarmPollerType {
             }
             .sorted { lhs, rhs in lhs.namespace.processingOrder < rhs.namespace.processingOrder }
         let rawMessageCount: Int = sortedMessages.map { $0.messages.count }.reduce(0, +)
+
+        /// A config message this poll fetched is merged later by a job, unless its namespace merges inside the poll, so
+        /// recovery can run before it has been taken in - and that message may supersede the very hash detection reported
+        /// missing. Re-storing the hash then puts a superseded message back on the swarm, so those configs are left for the
+        /// next detection to decide
+        let configNamespacesMergedLater: Set<Network.StorageServer.Namespace> = Set(
+            sortedMessages
+                .filter { namespace, messages, _ in
+                    namespace.isConfigNamespace &&
+                    !namespace.shouldHandleSynchronously &&
+                    !forceSynchronousProcessing &&
+                    !messages.isEmpty
+                }
+                .map { $0.namespace }
+        )
+        detectionReport = detectionReport.withholdingRecovery(
+            of: activeHashesByVariant
+                .filter { variant, _ in configNamespacesMergedLater.contains(variant.namespace) }
+                .reduce(into: []) { result, next in result.formUnion(next.value) }
+        )
         
         /// If every config namespace we asked about answered and none of them had anything new, our local state is level with
         /// what this service node holds - which is what config recovery needs before it will re-store anything. It does
