@@ -769,7 +769,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// ...and fed what it found through the ordinary load path, which is where retention happens. Asserting the
                 /// merge rather than the fetch is the point: a fetch that never merges captures nothing
                 await fixture.mockLibSessionCache
-                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any, skippingRejectedKeysMessages: true) }
+                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
                     .wasCalled(exactly: 1, timeout: .milliseconds(500))
             }
 
@@ -798,7 +798,7 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 /// And nothing was merged, so this is the bar rather than a silent success
                 await fixture.mockLibSessionCache
-                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any, skippingRejectedKeysMessages: true) }
+                    .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
                     .wasNotCalled(timeout: .milliseconds(100))
             }
 
@@ -869,7 +869,7 @@ class ConfigRecoverySpec: AsyncSpec {
                 /// ones missing, so the attempt proves nothing
                 try await fixture.stubBackfill(activeKeys: ["K1"], withBytes: [])
                 try await fixture.mockLibSessionCache
-                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any, skippingRejectedKeysMessages: true) }
+                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
                     .thenThrow(TestError.mock)
 
                 let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill { _ in
@@ -1659,20 +1659,21 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(outcome).to(equal(.failed))
             }
 
-            // MARK: -- still stops a poll's keys merge at a message libSession rejects
-            it("still stops a poll's keys merge at a message libSession rejects") {
-                /// A poll merges without skipping, so the rejected message throws and the valid message after it is not
-                /// loaded.
-                await expect {
-                    try await fixture.mockStorage.write { db in
-                        try keys.cache.handleConfigMessages(
-                            db,
-                            swarmPublicKey: fixture.groupSwarm,
-                            messages: [fixture.rejectedKeysMessage(keys.message), fixture.realKeysMessage(keys.message)]
-                        )
-                    }
-                }.to(throwError())
-                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(beEmpty())
+            // MARK: -- reports a merge that skipped a message libSession rejects as having taken everything in
+            it("reports a merge that skipped a message libSession rejects as having taken everything in") {
+                /// This is the call a poll makes. The rejected message comes first, and the valid message after it still
+                /// loads. The rejected message could never be taken in, so it must not count as one the merge lost.
+                let tookInEverything: Bool? = try await fixture.mockStorage.write { db in
+                    try keys.cache.handleConfigMessages(
+                        db,
+                        swarmPublicKey: fixture.groupSwarm,
+                        messages: [fixture.rejectedKeysMessage(keys.message), fixture.realKeysMessage(keys.message)]
+                    )
+                }
+
+                expect(tookInEverything).to(beTrue())
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(equal(["HASH-KEYS"]))
+                await expect { try await fixture.storedKeysDumpContains(keys.message) }.to(beTrue())
             }
 
             // MARK: -- lets a later round re-store exactly the bytes it captured
@@ -2705,7 +2706,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             .when { $0.activeHashesByVariant(for: .any) }
             .thenReturn([.groupKeys: activeKeys, .groupInfo: ["I1"]])
         try await mockLibSessionCache
-            .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any, skippingRejectedKeysMessages: true) }
+            .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
             .thenReturn(true)
 
         try await mockLibSessionCache
@@ -3515,7 +3516,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     }
 
     /// One message this config can take in and one it cannot, to show a partial merge reports itself
-    func mergeOneGoodOneGarbage() throws -> (latestServerTimestampMs: Int64?, mergedCount: Int) {
+    func mergeOneGoodOneGarbage() throws -> (latestServerTimestampMs: Int64?, mergedCount: Int, rejectedCount: Int) {
         let good: Data = ((try LibSession.Config.groupInfo(groupInfoConf).push(variant: .groupInfo))?
             .pushData.first?.data.first ?? Data())
 

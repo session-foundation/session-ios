@@ -631,6 +631,10 @@ public enum SwarmPoller {
 
                             /// Reported out rather than applied here - config recovery's state lives on an actor, which this
                             /// synchronous database write cannot reach
+                            ///
+                            /// A keys message that libSession rejects does not throw here. The merge skips it, loads the rest and
+                            /// does not count it as lost. As a result, one such message, which any member can store, cannot roll
+                            /// back the other messages or withdraw recovery for the swarm.
                             let tookInEverything: Bool = try dependencies.mutate(cache: .libSession) {
                                 try $0.handleConfigMessages(
                                     db,

@@ -1109,6 +1109,121 @@ class SwarmPollerSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a group poll whose keys response holds a message libSession rejects
+        ///
+        /// Any member can store a keys message, and libSession rejects some on their bytes alone. These tests drive a real group
+        /// poll of a member device that holds nothing yet, merged by a real cache. The keys response holds two rekeys with a
+        /// rejected message between them
+        describe("a group poll whose keys response holds a message libSession rejects") {
+            // MARK: -- on an ordinary poll
+            context("on an ordinary poll") {
+                // MARK: ---- loads the keys messages before and after it, and saves them
+                it("loads the keys messages before and after it, and saves them") {
+                    let poll: SwarmPollerTestFixture.RejectedKeysPoll = try await fixture.stubPollWithRejectedKeysMessage()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(poll.keyCount).to(equal(2))
+                    expect(poll.cache.recoverableKeysHashes(for: fixture.groupId.hexString))
+                        .to(equal(["HASH-REKEY-1", "HASH-REKEY-2"]))
+                    expect(poll.cache.activeHashesByVariant(for: fixture.groupId.hexString)[.groupKeys])
+                        .toNot(contain("HASH-REJECTED"))
+
+                    /// The dump is written inside the poll's savepoint, so finding it stored shows the savepoint committed
+                    await expect { try await fixture.storedKeysDumpContains(poll.laterRekey) }.to(beTrue())
+                }
+
+                // MARK: ---- does not withdraw recovery for the swarm
+                it("does not withdraw recovery for the swarm") {
+                    let poll: SwarmPollerTestFixture.RejectedKeysPoll = try await fixture.stubPollWithRejectedKeysMessage()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupId.hexString) }
+                        .to(beTrue())
+                }
+
+                // MARK: ---- queues the info and members messages, and they merge with the keys it loaded
+                it("queues the info and members messages, and they merge with the keys it loaded") {
+                    /// An ordinary poll leaves the info and members messages to a job, so the keys merge in the poll cannot stop
+                    /// them being queued. The rejected message could still cost them the key they are encrypted with, which only
+                    /// the rekey after it carries
+                    let poll: SwarmPollerTestFixture.RejectedKeysPoll = try await fixture.stubPollWithRejectedKeysMessage()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(poll.queuedJobs.map { $0.variant }).to(equal([.configMessageReceive]))
+
+                    /// The poll left both messages to the job rather than merging either itself, which this checks first
+                    expect(poll.groupName).to(beNil())
+
+                    for job in poll.queuedJobs {
+                        _ = try await require { try await ConfigMessageReceiveJob.run(job, using: fixture.dependencies) }
+                            .toNot(throwError())
+                    }
+
+                    expect(poll.groupName).to(equal("Rejected Keys Group"))
+                    expect(poll.memberCount).to(equal(2))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupId.hexString) }
+                        .to(beTrue())
+                }
+            }
+
+            // MARK: -- on a background poll
+            context("on a background poll") {
+                // MARK: ---- merges the info and members messages in the same poll, and stays level
+                it("merges the info and members messages in the same poll, and stays level") {
+                    /// A background poll merges every config namespace inside the poll, one savepoint per namespace, which is
+                    /// the path the import of the notification extension's messages also takes
+                    let poll: SwarmPollerTestFixture.RejectedKeysPoll = try await fixture.stubPollWithRejectedKeysMessage()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    expect(poll.keyCount).to(equal(2))
+                    expect(poll.groupName).to(equal("Rejected Keys Group"))
+                    expect(poll.memberCount).to(equal(2))
+                    await expect { try await fixture.storedKeysDumpContains(poll.laterRekey) }.to(beTrue())
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupId.hexString) }
+                        .to(beTrue())
+                }
+            }
+
+            // MARK: -- on the notification extension import path
+            context("on the notification extension import path") {
+                // MARK: ---- commits the merge and removes no dedupe records
+                it("commits the merge and removes no dedupe records") {
+                    /// Config messages carry no dedupe records, so the only records this path touches are the ones a failed
+                    /// merge removes. Removing none shows the merge did not fail
+                    let poll: SwarmPollerTestFixture.RejectedKeysPoll = try await fixture.stubPollWithRejectedKeysMessage()
+
+                    try await fixture.mockStorage.write { db in
+                        SwarmPoller.processPollResponse(
+                            db,
+                            cat: .poller,
+                            source: .pushNotification,
+                            swarmPublicKey: fixture.groupId.hexString,
+                            shouldStoreMessages: true,
+                            ignoreDedupeFiles: true,
+                            forceSynchronousProcessing: true,
+                            sortedMessages: fixture.importedMessages(poll),
+                            using: fixture.dependencies
+                        )
+                    }
+
+                    expect(poll.keyCount).to(equal(2))
+                    expect(poll.groupName).to(equal("Rejected Keys Group"))
+                    await expect { try await fixture.storedKeysDumpContains(poll.laterRekey) }.to(beTrue())
+                    await fixture.mockExtensionHelper
+                        .verify { try $0.removeDedupeRecord(threadId: .any, uniqueIdentifier: .any) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+            }
+        }
+
         // MARK: - a group poll's keys backfill under the config TTL cooldown
         ///
         /// The rekey needs a failed backfill and a detection from the same poll, and only a poll that sends the config TTL
@@ -2191,18 +2306,15 @@ private class SwarmPollerTestFixture: FixtureBase {
     /// Each premise is asserted before the outcome, because every one of them failing would also leave the swarm level for
     /// the wrong reason or not level for an unrelated one: the supplemental must reach the real merge, carry no key for this
     /// device, and still be retained
-    func assertSupplementalKeepsGroupLevel(asAdmin: Bool) async throws {
-        let userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
-
-        /// The admin's view builds the group: this device and `otherMemberId` as members, one rekey so both hold a key,
-        /// then the supplemental for `otherMemberId` alone
+    /// Returns the admin's view of `groupId`, with this device and `otherMemberId` as members and no keys yet
+    func adminGroupState() throws -> [ConfigDump.Variant: LibSession.Config] {
         let adminState: [ConfigDump.Variant: LibSession.Config] = try LibSession.createGroupState(
             groupSessionId: groupId,
-            userED25519SecretKey: userEdSecretKey,
+            userED25519SecretKey: Array(Data(hex: TestConstants.edSecretKey)),
             groupIdentityPrivateKey: Data(hex: SwarmPollerTestFixture.groupSecretKey)
         )
 
-        guard case .groupKeys(let adminKeysConf, let adminInfoConf, let adminMembersConf) = adminState[.groupKeys] else {
+        guard case .groupKeys(_, _, let adminMembersConf) = adminState[.groupKeys] else {
             throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
         }
 
@@ -2214,30 +2326,293 @@ private class SwarmPollerTestFixture: FixtureBase {
             try LibSessionError.throwIfNeeded(adminMembersConf)
         }
 
+        return adminState
+    }
+
+    /// Returns a member's view of `groupId` on this device, which holds no group secret and no keys yet
+    func memberGroupState() throws -> [ConfigDump.Variant: LibSession.Config] {
+        return try LibSession.createGroupState(
+            groupSessionId: groupId,
+            userED25519SecretKey: Array(Data(hex: TestConstants.edSecretKey)),
+            groupIdentityPrivateKey: nil
+        )
+    }
+
+    /// Rekeys the group from the admin's view, and loads the rekey back into that view under `hash`
+    ///
+    /// Every device in the group loads a rekey from the swarm, the admin included. Until the admin loads its own push back,
+    /// the key is only pending, so nothing can be encrypted with it or supplemented
+    func rekey(_ adminState: [ConfigDump.Variant: LibSession.Config], hash: String) throws -> Data {
+        guard case .groupKeys(let keysConf, let infoConf, let membersConf) = adminState[.groupKeys] else {
+            throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
+        }
+
         var rekeyPtr: UnsafePointer<UInt8>? = nil
         var rekeyLen: Int = 0
 
         guard
-            groups_keys_rekey(adminKeysConf, adminInfoConf, adminMembersConf, &rekeyPtr, &rekeyLen),
+            groups_keys_rekey(keysConf, infoConf, membersConf, &rekeyPtr, &rekeyLen),
             let rekeyPtr: UnsafePointer<UInt8> = rekeyPtr
         else { throw LibSessionError.failedToRekeyGroup }
 
         let rekeyMessage: Data = Data(bytes: rekeyPtr, count: rekeyLen)
+        try loadKeysMessage(rekeyMessage, hash: hash, into: adminState)
 
-        /// Every device in the group loads the rekey from the swarm, the admin included - it loads its own push back, and
-        /// until it does the key is only pending, so there is nothing to supplement
-        func loadRekey(into state: [ConfigDump.Variant: LibSession.Config]) throws {
-            guard case .groupKeys(let keysConf, let infoConf, let membersConf) = state[.groupKeys] else {
-                throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
-            }
+        return rekeyMessage
+    }
 
-            var rekeyBytes: [UInt8] = Array(rekeyMessage)
-            var cRekeyHash: [CChar] = "HASH-REKEY".cString(using: .utf8)!
-            _ = groups_keys_load_message(keysConf, &cRekeyHash, &rekeyBytes, rekeyBytes.count, 1234567890, infoConf, membersConf)
-            try LibSessionError.throwIfNeeded(keysConf)
+    /// Loads a keys message into a view of `groupId` directly, without a poll
+    func loadKeysMessage(_ message: Data, hash: String, into state: [ConfigDump.Variant: LibSession.Config]) throws {
+        guard case .groupKeys(let keysConf, let infoConf, let membersConf) = state[.groupKeys] else {
+            throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
         }
 
-        try loadRekey(into: adminState)
+        var bytes: [UInt8] = Array(message)
+        var cHash: [CChar] = hash.cString(using: .utf8)!
+        _ = groups_keys_load_message(keysConf, &cHash, &bytes, bytes.count, 1234567890, infoConf, membersConf)
+        try LibSessionError.throwIfNeeded(keysConf)
+    }
+
+    /// Returns a cache holding `state` for `groupId`. The cache registers all three variants from one state, the way the app
+    /// registers a group, which is also what frees the shared info and members pointers exactly once
+    func realGroupCache(_ state: [ConfigDump.Variant: LibSession.Config]) -> LibSession.Cache {
+        let realCache: LibSession.Cache = LibSession.Cache(userSessionId: userSessionId, using: dependencies)
+        [ConfigDump.Variant.groupKeys, .groupInfo, .groupMembers].forEach { variant in
+            state[variant].map { realCache.setConfig(for: variant, sessionId: groupId, to: $0) }
+        }
+
+        return realCache
+    }
+
+    /// This holds what a test needs about a group poll set up by `stubPollWithRejectedKeysMessage`, whose keys response holds a
+    /// message libSession rejects
+    final class RejectedKeysPoll: @unchecked Sendable {
+        let cache: LibSession.Cache
+        let deviceState: [ConfigDump.Variant: LibSession.Config]
+        let laterRekey: Data
+        let poller: GroupPoller
+        let rejectedMessage: Data
+        let earlierRekey: Data
+        let infoMessage: Data
+        let membersMessage: Data
+        var queuedJobs: [Job] = []
+
+        init(
+            cache: LibSession.Cache,
+            deviceState: [ConfigDump.Variant: LibSession.Config],
+            poller: GroupPoller,
+            earlierRekey: Data,
+            rejectedMessage: Data,
+            laterRekey: Data,
+            infoMessage: Data,
+            membersMessage: Data
+        ) {
+            self.cache = cache
+            self.deviceState = deviceState
+            self.poller = poller
+            self.earlierRekey = earlierRekey
+            self.rejectedMessage = rejectedMessage
+            self.laterRekey = laterRekey
+            self.infoMessage = infoMessage
+            self.membersMessage = membersMessage
+        }
+
+        /// Returns how many keys this device holds
+        var keyCount: Int {
+            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return 0 }
+
+            return Int(groups_keys_size(keysConf))
+        }
+
+        /// Returns the group name this device's info config holds
+        var groupName: String? {
+            guard case .groupInfo(let infoConf) = deviceState[.groupInfo] else { return nil }
+
+            return groups_info_get_name(infoConf).map { String(cString: $0) }
+        }
+
+        /// Returns how many members this device's members config holds
+        var memberCount: Int {
+            guard case .groupMembers(let membersConf) = deviceState[.groupMembers] else { return 0 }
+
+            return Int(groups_members_size(membersConf))
+        }
+
+        /// Returns the poll's retrieve responses, one for each namespace it asks for
+        var retrieveBodies: [Data] {
+            return [
+                SwarmPollerTestFixture.retrieveBody(messages: [
+                    (hash: "HASH-REKEY-1", data: earlierRekey),
+                    (hash: "HASH-REJECTED", data: rejectedMessage),
+                    (hash: "HASH-REKEY-2", data: laterRekey)
+                ]),
+                SwarmPollerTestFixture.retrieveBody(messages: [(hash: "HASH-INFO", data: infoMessage)]),
+                SwarmPollerTestFixture.retrieveBody(messages: [(hash: "HASH-MEMBERS", data: membersMessage)])
+            ]
+        }
+    }
+
+    /// Stubs a poll of `groupId`'s keys, info and members namespaces by a member device that holds nothing yet, merged by a
+    /// real cache
+    ///
+    /// The admin rekeys twice, and the keys response holds a copy of the first rekey with a byte after its dict, which
+    /// libSession rejects, between the two. The info and members messages are encrypted with the second rekey's key, so this
+    /// device can read them only if it loaded the rekey that follows the rejected message.
+    ///
+    /// The real cache replaces the mock one, so a rejected message reaches the poller exactly as it would in the app. Nothing
+    /// may touch `mockLibSessionCache` after this, because doing so would put a mock back in its place.
+    func stubPollWithRejectedKeysMessage() async throws -> RejectedKeysPoll {
+        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let earlierRekey: Data = try rekey(adminState, hash: "HASH-REKEY-1")
+        let laterRekey: Data = try rekey(adminState, hash: "HASH-REKEY-2")
+
+        guard
+            case .groupInfo(let adminInfoConf) = adminState[.groupInfo],
+            let adminMembers: LibSession.Config = adminState[.groupMembers]
+        else { throw LibSessionError.unableToCreateConfigObject(groupId.hexString) }
+
+        var cName: [CChar] = "Rejected Keys Group".cString(using: .utf8)!
+        groups_info_set_name(adminInfoConf, &cName)
+        try LibSessionError.throwIfNeeded(adminInfoConf)
+
+        guard
+            let infoMessage: Data = try LibSession.Config.groupInfo(adminInfoConf)
+                .push(variant: .groupInfo)?
+                .pushData.first?
+                .data.first,
+            let membersMessage: Data = try adminMembers.push(variant: .groupMembers)?.pushData.first?.data.first
+        else { throw LibSessionError.unableToCreateConfigObject(groupId.hexString) }
+
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try memberGroupState()
+        let cache: LibSession.Cache = realGroupCache(deviceState)
+
+        /// Applying an info change updates the group's entry in the user's own group list, so the device needs one
+        var userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var userGroupsConf: UnsafeMutablePointer<config_object>?
+        _ = user_groups_init(&userGroupsConf, &userEdSecretKey, nil, 0, nil)
+
+        guard let userGroupsConf: UnsafeMutablePointer<config_object> = userGroupsConf else {
+            throw LibSessionError.unableToCreateConfigObject("userGroups")
+        }
+
+        var userGroup: ugroups_group_info = ugroups_group_info()
+        var cGroupId: [CChar] = groupId.hexString.cString(using: .utf8)!
+        _ = user_groups_get_or_construct_group(userGroupsConf, &userGroup, &cGroupId)
+        _ = user_groups_set_group(userGroupsConf, &userGroup)
+        cache.setConfig(for: .userGroups, sessionId: userSessionId, to: .userGroups(userGroupsConf))
+
+        let poll: RejectedKeysPoll = RejectedKeysPoll(
+            cache: cache,
+            deviceState: deviceState,
+            poller: GroupPoller(
+                pollerName: "TestGroupPoller",
+                destination: .swarm(groupId.hexString),
+                swarmDrainStrategy: .limitedReuse(count: 6),
+                namespaces: [.configGroupKeys, .configGroupInfo, .configGroupMembers],
+                failureCount: 0,
+                numConsecutiveEmptyPolls: 0,
+                shouldStoreMessages: true,
+                logStartAndStopCalls: false,
+                customAuthMethod: Authentication.groupAdmin(
+                    groupSessionId: groupId,
+                    ed25519SecretKey: Array(Data(hex: SwarmPollerTestFixture.groupSecretKey))
+                ),
+                key: nil,
+                using: dependencies
+            ),
+            earlierRekey: earlierRekey,
+            rejectedMessage: earlierRekey + Data("e".utf8),
+            laterRekey: laterRekey,
+            infoMessage: infoMessage,
+            membersMessage: membersMessage
+        )
+
+        try await insertGroup(expired: false)
+        try await stubPollDependencies()
+        try await stubSend(poll.retrieveBodies)
+
+        /// A real merge persists the dump, which also replicates it to the notification extension
+        try await mockExtensionHelper
+            .when { $0.replicate(dump: .any, replaceExisting: .any) }
+            .thenReturn(())
+
+        /// The job runner keeps each job the poll queues, so that a test can run it the way the job runner would
+        let jobRunner: MockJobRunner = MockJobRunner.create(using: dependencies)
+        dependencies.set(singleton: .jobRunner, to: jobRunner)
+        try await jobRunner
+            .when { $0.add(.any, job: .any, initialDependencies: .any) }
+            .thenReturn { [poll] args in
+                guard let job: Job = args[1] as? Job else { return nil }
+
+                poll.queuedJobs.append(job)
+                return job
+            }
+
+        dependencies.set(cache: .libSession, to: poll.cache)
+
+        return poll
+    }
+
+    /// Returns the messages the notification extension saved for this poll's group, in the form its import hands them to the
+    /// poller
+    func importedMessages(
+        _ poll: RejectedKeysPoll
+    ) -> [(namespace: Network.StorageServer.Namespace, messages: [Network.StorageServer.Message], lastHash: String?)] {
+        func message(_ hash: String, _ data: Data, _ namespace: Network.StorageServer.Namespace) -> Network.StorageServer.Message {
+            return Network.StorageServer.Message(
+                snode: nil,
+                publicKey: groupId.hexString,
+                namespace: namespace,
+                rawMessage: Network.StorageServer.GetMessagesResponse.RawMessage(
+                    base64EncodedDataString: data.base64EncodedString(),
+                    expirationMs: 9999999999999,
+                    hash: hash,
+                    timestampMs: 1234567890
+                )
+            )!
+        }
+
+        return [
+            (
+                namespace: .configGroupKeys,
+                messages: [
+                    message("HASH-REKEY-1", poll.earlierRekey, .configGroupKeys),
+                    message("HASH-REJECTED", poll.rejectedMessage, .configGroupKeys),
+                    message("HASH-REKEY-2", poll.laterRekey, .configGroupKeys)
+                ],
+                lastHash: nil
+            ),
+            (namespace: .configGroupInfo, messages: [message("HASH-INFO", poll.infoMessage, .configGroupInfo)], lastHash: nil),
+            (
+                namespace: .configGroupMembers,
+                messages: [message("HASH-MEMBERS", poll.membersMessage, .configGroupMembers)],
+                lastHash: nil
+            )
+        ]
+    }
+
+    /// Returns whether the stored keys dump for `groupId` holds the given message's bytes
+    func storedKeysDumpContains(_ message: Data) async throws -> Bool {
+        let dump: Data? = try await mockStorage.read { [groupId] db in
+            try ConfigDump
+                .filter(ConfigDump.Columns.publicKey == groupId.hexString)
+                .filter(ConfigDump.Columns.variant == ConfigDump.Variant.groupKeys)
+                .fetchOne(db)?
+                .data
+        }
+
+        return (dump?.range(of: message) != nil)
+    }
+
+    func assertSupplementalKeepsGroupLevel(asAdmin: Bool) async throws {
+        /// The admin's view builds the group: this device and `otherMemberId` as members, one rekey so both hold a key,
+        /// then the supplemental for `otherMemberId` alone
+        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let rekeyMessage: Data = try rekey(adminState, hash: "HASH-REKEY")
+
+        guard case .groupKeys(let adminKeysConf, _, _) = adminState[.groupKeys] else {
+            throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
+        }
 
         let supplemental: Data = try [SwarmPollerTestFixture.otherMemberId].withUnsafeCStrArray { cMemberIds in
             var supplementPtr: UnsafeMutablePointer<UInt8>? = nil
@@ -2260,17 +2635,9 @@ private class SwarmPollerTestFixture: FixtureBase {
         }
 
         /// The device under test: the admin's own view, or a member view with no group secret
-        let deviceState: [ConfigDump.Variant: LibSession.Config] = try {
-            guard !asAdmin else { return adminState }
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try (asAdmin ? adminState : memberGroupState())
 
-            return try LibSession.createGroupState(
-                groupSessionId: groupId,
-                userED25519SecretKey: userEdSecretKey,
-                groupIdentityPrivateKey: nil
-            )
-        }()
-
-        if !asAdmin { try loadRekey(into: deviceState) }
+        if !asAdmin { try loadKeysMessage(rekeyMessage, hash: "HASH-REKEY", into: deviceState) }
 
         guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else {
             throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
@@ -2282,12 +2649,7 @@ private class SwarmPollerTestFixture: FixtureBase {
         /// rather than a device that cannot decrypt anything at all
         expect(keysBefore).to(beGreaterThan(0))
 
-        /// Registered the way the app registers a group: all three variants from one state, which is also what frees the
-        /// shared info and members pointers exactly once
-        let realCache: LibSession.Cache = LibSession.Cache(userSessionId: userSessionId, using: dependencies)
-        [ConfigDump.Variant.groupKeys, .groupInfo, .groupMembers].forEach { variant in
-            deviceState[variant].map { realCache.setConfig(for: variant, sessionId: groupId, to: $0) }
-        }
+        let realCache: LibSession.Cache = realGroupCache(deviceState)
 
         try await stubPollDependencies()
         try await stubSend([

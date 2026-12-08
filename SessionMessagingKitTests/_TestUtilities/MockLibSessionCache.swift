@@ -182,10 +182,9 @@ class MockLibSessionCache: LibSessionCacheType, Mockable {
     func handleConfigMessages(
         _ db: ObservingDatabase,
         swarmPublicKey: String,
-        messages: [ConfigMessageReceiveJob.Details.MessageInfo],
-        skippingRejectedKeysMessages: Bool
+        messages: [ConfigMessageReceiveJob.Details.MessageInfo]
     ) throws -> Bool {
-        return try handler.mockThrowing(args: [db, swarmPublicKey, messages, skippingRejectedKeysMessages])
+        return try handler.mockThrowing(args: [db, swarmPublicKey, messages])
     }
     
     // MARK: - State Access
@@ -455,14 +454,7 @@ extension MockLibSessionCache {
             .when { try $0.replaceKeysMessageHashes(.any, swarmPublicKey: .any, timestampMs: .any) }
             .thenReturn(nil)
         try await self
-            .when {
-                try $0.handleConfigMessages(
-                    .any,
-                    swarmPublicKey: .any,
-                    messages: .any,
-                    skippingRejectedKeysMessages: .any
-                )
-            }
+            .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
             .thenReturn(true)
         try await self
             .when { $0.configRecoveryData(swarmPublicKey: .any, missingHashes: .any) }

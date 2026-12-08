@@ -413,18 +413,12 @@ public enum ConfigRecovery {
                 /// because retention lives in the config dump. A merge that captured the bytes in memory without persisting the
                 /// dump would lose them on the next launch, and the backfill would appear to have worked when it had not.
                 ///
-                /// A keys message that libSession rejects is skipped instead of failing the merge. Any member can store such a
-                /// message. Failing here would leave the valid messages in the same response unloaded and count this node as
-                /// unanswered, so the backfill could never fail, and an admin's rekey, which needs a failed backfill, could
-                /// never run.
+                /// The merge skips a keys message that libSession rejects, and any member can store one. If the merge failed on it
+                /// instead, the valid messages in the same response would stay unloaded and this node would count as unanswered.
+                /// The backfill could then never fail, and an admin's rekey, which needs a failed backfill, could never run.
                 _ = try await dependencies[singleton: .storage].write { db in
                     try dependencies.mutate(cache: .libSession) { cache in
-                        try cache.handleConfigMessages(
-                            db,
-                            swarmPublicKey: swarmPublicKey,
-                            messages: messages,
-                            skippingRejectedKeysMessages: true
-                        )
+                        try cache.handleConfigMessages(db, swarmPublicKey: swarmPublicKey, messages: messages)
                     }
                 }
 

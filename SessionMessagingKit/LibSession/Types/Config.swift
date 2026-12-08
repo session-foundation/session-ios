@@ -329,12 +329,13 @@ public extension LibSession {
         /// message must not fail a whole poll - so the timestamp alone can't distinguish "took everything in" from "took some
         /// of it in". Anything that needs to know our state is level with the swarm has to compare the counts
         ///
-        /// A keys message that libSession rejects throws out of the whole batch, leaving the messages after it unloaded, unless
-        /// `skippingRejectedKeysMessages` is set. With it set, the rejected message is skipped and is not counted as merged.
+        /// A keys message that libSession rejects is skipped, and the messages after it still load. It is counted in
+        /// `rejectedCount` rather than `mergedCount`, because it is not a message we failed to take in. libSession rejects a keys
+        /// message on its bytes alone, so it would be rejected on every later attempt too, and it never becomes an active hash
+        /// that detection could ask about.
         func merge(
-            _ messages: [ConfigMessageReceiveJob.Details.MessageInfo],
-            skippingRejectedKeysMessages: Bool = false
-        ) throws -> (latestServerTimestampMs: Int64?, mergedCount: Int) {
+            _ messages: [ConfigMessageReceiveJob.Details.MessageInfo]
+        ) throws -> (latestServerTimestampMs: Int64?, mergedCount: Int, rejectedCount: Int) {
             switch self {
                 case .userProfile(let conf), .contacts(let conf), .convoInfoVolatile(let conf),
                     .userGroups(let conf), .local(let conf), .groupInfo(let conf), .groupMembers(let conf):
@@ -371,12 +372,14 @@ public extension LibSession {
                                     .map { $0.serverTimestampMs }
                                     .sorted()
                                     .last,
-                                mergedHashes.count
+                                mergedHashes.count,
+                                0
                             )
                         }
                     }
                     
                 case .groupKeys(let conf, let infoConf, let membersConf):
+                    var rejectedCount: Int = 0
                     let successfulMergeTimestamps: [Int64] = try messages
                         .map { message -> (Bool, Int64) in
                             var data: [UInt8] = Array(message.data)
@@ -399,13 +402,17 @@ public extension LibSession {
                                 membersConf
                             )
 
+                            /// Only the error libSession reports for loading this one message is skipped. Every error the load can
+                            /// raise comes from the message's own bytes, such as a bad signature, a malformed key list or bytes
+                            /// after the dict. The one exception is a keys object with no group public key, and libSession never
+                            /// constructs one. A failure outside this one load still throws, for example a hash that cannot be
+                            /// converted to a C string, or a write that fails after the merge.
                             do {
                                 try LibSessionError.throwIfNeeded(conf)
                             }
                             catch {
-                                guard skippingRejectedKeysMessages else { throw error }
-
                                 Log.warn(.libSession, "Skipped a \(Network.StorageServer.Namespace.configGroupKeys) message that libSession rejected: \(error)")
+                                rejectedCount += 1
                                 return (false, message.serverTimestampMs)
                             }
 
@@ -419,7 +426,7 @@ public extension LibSession {
                         Log.warn(.libSession, "Unable to merge \(Network.StorageServer.Namespace.configGroupKeys) messages (\(successfulMergeTimestamps.count)/\(messages.count))")
                     }
 
-                    return (successfulMergeTimestamps.last, successfulMergeTimestamps.count)
+                    return (successfulMergeTimestamps.last, successfulMergeTimestamps.count, rejectedCount)
             }
         }
     }

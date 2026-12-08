@@ -1106,11 +1106,7 @@ public extension LibSession {
             swarmPublicKey: String,
             messages: [ConfigMessageReceiveJob.Details.MessageInfo]
         ) throws -> [ConfigDump.Variant: Int64] {
-            return try performMerge(
-                swarmPublicKey: swarmPublicKey,
-                messages: messages,
-                skippingRejectedKeysMessages: false
-            ).timestamps
+            return try performMerge(swarmPublicKey: swarmPublicKey, messages: messages).timestamps
         }
 
         /// Merge the messages, also reporting whether every one of them was taken in
@@ -1121,13 +1117,12 @@ public extension LibSession {
         /// proof we incorporated what the swarm sent us, which is precisely what config recovery's precondition asks
         private func performMerge(
             swarmPublicKey: String,
-            messages: [ConfigMessageReceiveJob.Details.MessageInfo],
-            skippingRejectedKeysMessages: Bool
+            messages: [ConfigMessageReceiveJob.Details.MessageInfo]
         ) throws -> (timestamps: [ConfigDump.Variant: Int64], tookInEverything: Bool) {
             guard !messages.isEmpty else { return ([:], true) }
             guard !swarmPublicKey.isEmpty else { throw MessageError.invalidConfigMessageHandling }
 
-            var mergedCount: Int = 0
+            var accountedForCount: Int = 0
             let timestamps: [ConfigDump.Variant: Int64] = try messages
                 .grouped(by: { ConfigDump.Variant(namespace: $0.namespace) })
                 .sorted { lhs, rhs in lhs.key.namespace.processingOrder < rhs.key.namespace.processingOrder }
@@ -1143,11 +1138,12 @@ public extension LibSession {
 
                         guard let config: Config = config else { return }
 
-                        let mergeResult: (latestServerTimestampMs: Int64?, mergedCount: Int) = try config.merge(
-                            messages,
-                            skippingRejectedKeysMessages: skippingRejectedKeysMessages
-                        )
-                        mergedCount += mergeResult.mergedCount
+                        let mergeResult: (latestServerTimestampMs: Int64?, mergedCount: Int, rejectedCount: Int) = try config
+                            .merge(messages)
+
+                        /// A keys message that libSession rejected counts as accounted for, because no later attempt could
+                        /// take it in either
+                        accountedForCount += (mergeResult.mergedCount + mergeResult.rejectedCount)
 
                         guard let latestServerTimestampMs: Int64 = mergeResult.latestServerTimestampMs else {
                             return
@@ -1161,14 +1157,13 @@ public extension LibSession {
                     }
                 }
 
-            return (timestamps, mergedCount == messages.count)
+            return (timestamps, accountedForCount == messages.count)
         }
         
         public func handleConfigMessages(
             _ db: ObservingDatabase,
             swarmPublicKey: String,
-            messages: [ConfigMessageReceiveJob.Details.MessageInfo],
-            skippingRejectedKeysMessages: Bool
+            messages: [ConfigMessageReceiveJob.Details.MessageInfo]
         ) throws -> Bool {
             let oldStateMap: [ConfigDump.Variant: [ObservableKey: Any]] = try currentConfigState(
                 swarmPublicKey: swarmPublicKey,
@@ -1176,8 +1171,7 @@ public extension LibSession {
             )
             let mergeResult: (timestamps: [ConfigDump.Variant: Int64], tookInEverything: Bool) = try performMerge(
                 swarmPublicKey: swarmPublicKey,
-                messages: messages,
-                skippingRejectedKeysMessages: skippingRejectedKeysMessages
+                messages: messages
             )
             let latestServerTimestampsMs: [ConfigDump.Variant: Int64] = mergeResult.timestamps
             let results: [MergeResult] = try latestServerTimestampsMs
@@ -1428,13 +1422,12 @@ public protocol LibSessionCacheType: LibSessionImmutableCacheType, MutableCacheT
     /// Returns whether every message was taken in - the caller has to apply that to config recovery's state, which lives
     /// on an actor and so cannot be reached from inside this synchronous database write
     ///
-    /// With `skippingRejectedKeysMessages` set, a keys message that libSession rejects is skipped and the call reports that
-    /// not everything was taken in. Without it, the rejected message throws and the messages after it are not loaded.
+    /// A keys message that libSession rejects is skipped, the messages after it still load, and it does not stop the call
+    /// reporting that everything was taken in.
     func handleConfigMessages(
         _ db: ObservingDatabase,
         swarmPublicKey: String,
-        messages: [ConfigMessageReceiveJob.Details.MessageInfo],
-        skippingRejectedKeysMessages: Bool
+        messages: [ConfigMessageReceiveJob.Details.MessageInfo]
     ) throws -> Bool
     
     // MARK: - SettingFetcher
@@ -1549,20 +1542,6 @@ public protocol LibSessionCacheType: LibSessionImmutableCacheType, MutableCacheT
 }
 
 public extension LibSessionCacheType {
-    /// Merges config messages the way a poll does, where a keys message that libSession rejects throws.
-    func handleConfigMessages(
-        _ db: ObservingDatabase,
-        swarmPublicKey: String,
-        messages: [ConfigMessageReceiveJob.Details.MessageInfo]
-    ) throws -> Bool {
-        return try handleConfigMessages(
-            db,
-            swarmPublicKey: swarmPublicKey,
-            messages: messages,
-            skippingRejectedKeysMessages: false
-        )
-    }
-
     func withCustomBehaviour(_ behaviour: LibSession.CacheBehaviour, for sessionId: SessionId, change: @escaping () throws -> ()) throws {
         try withCustomBehaviour(behaviour, for: sessionId, variant: nil, change: change)
     }
@@ -1761,8 +1740,7 @@ private final class NoopLibSessionCache: LibSessionCacheType, NoopDependency {
     func handleConfigMessages(
         _ db: ObservingDatabase,
         swarmPublicKey: String,
-        messages: [ConfigMessageReceiveJob.Details.MessageInfo],
-        skippingRejectedKeysMessages: Bool
+        messages: [ConfigMessageReceiveJob.Details.MessageInfo]
     ) throws -> Bool { return true }
     
     // MARK: - SettingFetcher
