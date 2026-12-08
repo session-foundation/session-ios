@@ -104,10 +104,10 @@ public extension Network.StorageServer {
         let messageResponses: [Network.BatchSubResponse<PreparedGetMessagesResponse>] = batchResponse
             .compactMap { $0 as? Network.BatchSubResponse<PreparedGetMessagesResponse> }
         
+        /// A namespace which failed is kept without data so that the caller can see its status code, which is how a group
+        /// poll tells that the user's access to the group was revoked
         return zip(namespaces, messageResponses).reduce(into: [:]) { result, next in
-            guard let messageResponse: PreparedGetMessagesResponse = next.1.body else { return }
-            
-            result[next.0] = (next.1, messageResponse)
+            result[next.0] = (next.1, next.1.body)
         }
     }
     
