@@ -409,14 +409,22 @@ public enum ConfigRecovery {
 
                 guard !messages.isEmpty else { continue }
 
-                /// The ordinary load path, inside a database write - and the write is not incidental.
+                /// The fetched messages go through the ordinary load path inside a database write. The write matters
+                /// because retention lives in the config dump. A merge that captured the bytes in memory without persisting the
+                /// dump would lose them on the next launch, and the backfill would appear to have worked when it had not.
                 ///
-                /// Retention lives in the config dump, so a merge that captures the bytes in memory without persisting the
-                /// dump would be lost on the next launch: the backfill would appear to work and silently not. Going through
-                /// the normal handling path is what makes the capture durable
+                /// A keys message that libSession rejects is skipped instead of failing the merge. Any member can store such a
+                /// message. Failing here would leave the valid messages in the same response unloaded and count this node as
+                /// unanswered, so the backfill could never fail, and an admin's rekey, which needs a failed backfill, could
+                /// never run.
                 _ = try await dependencies[singleton: .storage].write { db in
                     try dependencies.mutate(cache: .libSession) { cache in
-                        try cache.handleConfigMessages(db, swarmPublicKey: swarmPublicKey, messages: messages)
+                        try cache.handleConfigMessages(
+                            db,
+                            swarmPublicKey: swarmPublicKey,
+                            messages: messages,
+                            skippingRejectedKeysMessages: true
+                        )
                     }
                 }
 

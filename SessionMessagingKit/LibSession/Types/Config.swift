@@ -318,8 +318,12 @@ public extension LibSession {
         /// Note: `mergedCount` is reported separately because a partial merge is not an error - one undecryptable
         /// message must not fail a whole poll - so the timestamp alone can't distinguish "took everything in" from "took some
         /// of it in". Anything that needs to know our state is level with the swarm has to compare the counts
+        ///
+        /// A keys message that libSession rejects throws out of the whole batch, leaving the messages after it unloaded, unless
+        /// `skippingRejectedKeysMessages` is set. With it set, the rejected message is skipped and is not counted as merged.
         func merge(
-            _ messages: [ConfigMessageReceiveJob.Details.MessageInfo]
+            _ messages: [ConfigMessageReceiveJob.Details.MessageInfo],
+            skippingRejectedKeysMessages: Bool = false
         ) throws -> (latestServerTimestampMs: Int64?, mergedCount: Int) {
             switch self {
                 case .userProfile(let conf), .contacts(let conf), .convoInfoVolatile(let conf),
@@ -370,7 +374,7 @@ public extension LibSession {
                                 throw LibSessionError.invalidCConversion
                             }()
                             
-                            /// `false` here only ever means the load threw, which `throwIfNeeded` below rethrows. The C API
+                            /// `false` here only ever means the load threw, which `throwIfNeeded` below reports. The C API
                             /// reports success for any message it accepted, including a valid one holding no key for this
                             /// device - every supplemental, for an admin, and every supplemental addressed to someone else,
                             /// for a member. The C++ call returns `false` for those, so reading its result here instead would
@@ -384,10 +388,17 @@ public extension LibSession {
                                 infoConf,
                                 membersConf
                             )
-                            
-                            // If we got an error then throw it
-                            try LibSessionError.throwIfNeeded(conf)
-                            
+
+                            do {
+                                try LibSessionError.throwIfNeeded(conf)
+                            }
+                            catch {
+                                guard skippingRejectedKeysMessages else { throw error }
+
+                                Log.warn(.libSession, "Skipped a \(Network.StorageServer.Namespace.configGroupKeys) message that libSession rejected: \(error)")
+                                return (false, message.serverTimestampMs)
+                            }
+
                             return (result, message.serverTimestampMs)
                         }
                         .filter { success, _ in success }
