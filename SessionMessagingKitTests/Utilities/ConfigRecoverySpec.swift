@@ -891,6 +891,17 @@ class ConfigRecoverySpec: AsyncSpec {
                 expect(fetchCount).to(equal(0))
             }
 
+            // MARK: -- does not fetch a hash whose bytes libSession dropped under its retention rules
+            it("does not fetch a hash whose bytes libSession dropped under its retention rules") {
+                /// libSession would drop the bytes again as soon as the fetched message loaded, so a fetch here would read the
+                /// whole swarm every hour and capture nothing.
+                try await fixture.stubBackfill(activeKeys: ["K-OLD"], withBytes: [])
+                try await fixture.mockLibSessionCache.when { $0.unretainedKeysHashes(for: .any) }.thenReturn(["K-OLD"])
+
+                await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.notAttempted))
+                expect(fetchCount).to(equal(0))
+            }
+
             // MARK: -- does not fetch in the background, and leaves the bar for the foreground
             it("does not fetch in the background, and leaves the bar for the foreground") {
                 /// A whole-swarm read is the costliest request this feature makes and the likeliest to be cut off in a
@@ -991,6 +1002,22 @@ class ConfigRecoverySpec: AsyncSpec {
 
                 await expect { await fixture.backfill { _ in fetchCount += 1; return [] } }.to(equal(.failed))
                 expect(fetchCount).to(equal(1))
+            }
+
+            // MARK: -- never records a failure for a hash whose bytes libSession dropped under its retention rules
+            it("never records a failure for a hash whose bytes libSession dropped under its retention rules") {
+                /// The backfill still runs twice for `K1`, which has no bytes for another reason, and both attempts fail. Only
+                /// `K1` may be recorded, because the backfill never asked any node for `K-OLD`.
+                try await fixture.stubBackfill(activeKeys: ["K1", "K-OLD"], withBytes: [])
+                try await fixture.mockLibSessionCache.when { $0.unretainedKeysHashes(for: .any) }.thenReturn(["K-OLD"])
+
+                await expect { await fixture.failBackfillTwice(from: fixture.now) }.to(equal([.failed, .failed]))
+
+                let giveUps: ConfigRecovery.KeysBackfillGiveUps? = try await fixture.mockStorage.read { db in
+                    ConfigRecovery.keysBackfillGiveUps(db, swarmPublicKey: fixture.groupSwarm)
+                }
+                expect(giveUps?.givenUp).to(equal(["K1"]))
+                expect(giveUps.map { Set($0.firstFailures.keys) }).toNot(contain("K-OLD"))
             }
 
             // MARK: -- counts two failures inside one bar once
@@ -1638,6 +1665,41 @@ class ConfigRecoverySpec: AsyncSpec {
                         $0.replacingOccurrences(of: "\\/", with: "/").contains(keys.message.base64EncodedString())
                     }
                 ).to(beTrue())
+            }
+        }
+
+        // MARK: - backfilling a real config that dropped keys bytes under its retention rules
+        describe("backfilling a real config that dropped keys bytes under its retention rules") {
+            // MARK: -- does not fetch the message whose bytes were dropped
+            it("does not fetch the message whose bytes were dropped") {
+                let keys: (cache: LibSession.Cache, oldMessage: Data) = try fixture.keysWithUnretainedHash()
+                fixture.useRealLibSession(keys.cache)
+                try await fixture.stubDumpReplication()
+                try await fixture.foreground()
+                var fetchCount: Int = 0
+
+                /// These premises show that the only hash without bytes is the one libSession dropped under its retention
+                /// rules, so the backfill has nothing else it could fetch.
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys])
+                    .to(equal(["HASH-OLD", "HASH-MID", "HASH-KEYS"]))
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(equal(["HASH-MID", "HASH-KEYS"]))
+                expect(keys.cache.unretainedKeysHashes(for: fixture.groupSwarm)).to(equal(["HASH-OLD"]))
+
+                let outcome: ConfigRecovery.KeysBackfillOutcome = await fixture.backfill { _ in
+                    fetchCount += 1
+
+                    return [
+                        ConfigMessageReceiveJob.Details.MessageInfo(
+                            namespace: .configGroupKeys,
+                            serverHash: "HASH-OLD",
+                            serverTimestampMs: 1_700_000_000_000,
+                            data: keys.oldMessage
+                        )
+                    ]
+                }
+
+                expect(outcome).to(equal(.notAttempted))
+                expect(fetchCount).to(equal(0))
             }
         }
 
@@ -2698,6 +2760,121 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             let membersConf: UnsafeMutablePointer<config_object> = membersConf
         else { throw LibSessionError.unableToCreateConfigObject(String(cString: error)) }
 
+        return KeysWithoutBytes(
+            cache: groupKeysCache(keys: keysConf, info: infoConf, members: membersConf),
+            message: message,
+            supplemental: supplemental
+        )
+    }
+
+    /// Returns a member's real keys config that holds `HASH-OLD`, `HASH-MID` and `HASH-KEYS`, with no bytes for `HASH-OLD`.
+    ///
+    /// The member loads three rekeys. The second arrives a day after the first, and the third more than
+    /// `Keys::RETAIN_WINDOW` after the second, so libSession drops the first message's bytes and lists its hash in
+    /// `groups_keys_unretained_hashes`. The hash stays active because the first key has not expired yet.
+    func keysWithUnretainedHash() throws -> (cache: LibSession.Cache, oldMessage: Data) {
+        let userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        let source: [ConfigDump.Variant: LibSession.Config] = try LibSession.createGroupState(
+            groupSessionId: groupSessionId,
+            userED25519SecretKey: userEdSecretKey,
+            groupIdentityPrivateKey: Data(hex: ConfigRecoveryTestFixture.groupSecretKey)
+        )
+
+        guard case .groupKeys(let sourceKeys, let sourceInfo, let sourceMembers) = source[.groupKeys] else {
+            throw LibSessionError.unableToCreateConfigObject(groupSwarm)
+        }
+
+        var member: config_group_member = config_group_member()
+        member.set(\.session_id, to: userSwarm)
+        groups_members_set(sourceMembers, &member)
+
+        /// These configs belong to a second device that holds none of the keys yet. Each key it loads therefore takes its
+        /// timestamp from the message, which is what lets the test place the first generation outside the retention
+        /// window.
+        var secretKey: [UInt8] = userEdSecretKey
+        var groupPublicKey: [UInt8] = groupSessionId.publicKey
+        var error: [CChar] = [CChar](repeating: 0, count: 256)
+        var infoConf: UnsafeMutablePointer<config_object>? = nil
+        var membersConf: UnsafeMutablePointer<config_object>? = nil
+        var keysConf: UnsafeMutablePointer<config_group_keys>? = nil
+        _ = groups_info_init(&infoConf, &groupPublicKey, nil, nil, 0, &error)
+        _ = groups_members_init(&membersConf, &groupPublicKey, nil, nil, 0, &error)
+        let result: Int32 = groups_keys_init(
+            &keysConf,
+            &secretKey,
+            &groupPublicKey,
+            nil,
+            infoConf,
+            membersConf,
+            nil,
+            0,
+            &error
+        )
+
+        guard
+            result == 0,
+            let keysConf: UnsafeMutablePointer<config_group_keys> = keysConf,
+            let infoConf: UnsafeMutablePointer<config_object> = infoConf,
+            let membersConf: UnsafeMutablePointer<config_object> = membersConf
+        else { throw LibSessionError.unableToCreateConfigObject(String(cString: error)) }
+
+        let day: Int64 = (24 * 60 * 60 * 1000)
+        let start: Int64 = 1_700_000_000_000
+        var oldMessage: Data = Data()
+
+        for (hash, timestampMs) in [("HASH-OLD", start), ("HASH-MID", start + day), ("HASH-KEYS", start + 17 * day)] {
+            var pushPtr: UnsafePointer<UInt8>? = nil
+            var pushLen: Int = 0
+
+            guard
+                groups_keys_rekey(sourceKeys, sourceInfo, sourceMembers, &pushPtr, &pushLen),
+                let pushPtr: UnsafePointer<UInt8> = pushPtr
+            else { throw LibSessionError.failedToRekeyGroup }
+
+            let message: Data = Data(bytes: pushPtr, count: pushLen)
+            var cHash: [CChar] = hash.cString(using: .utf8)!
+
+            /// The admin loads its own rekey back, as a device does once its push lands, which clears the rekey it has
+            /// pending.
+            var sourceBytes: [UInt8] = Array(message)
+            _ = groups_keys_load_message(
+                sourceKeys,
+                &cHash,
+                &sourceBytes,
+                sourceBytes.count,
+                timestampMs,
+                sourceInfo,
+                sourceMembers
+            )
+            try LibSessionError.throwIfNeeded(sourceKeys)
+
+            var memberBytes: [UInt8] = Array(message)
+            _ = groups_keys_load_message(
+                keysConf,
+                &cHash,
+                &memberBytes,
+                memberBytes.count,
+                timestampMs,
+                infoConf,
+                membersConf
+            )
+            try LibSessionError.throwIfNeeded(keysConf)
+
+            if hash == "HASH-OLD" { oldMessage = message }
+        }
+
+        return (groupKeysCache(keys: keysConf, info: infoConf, members: membersConf), oldMessage)
+    }
+
+    /// Returns a cache holding the group's keys, info and members configs, and a `userGroups` config that holds the group's
+    /// secret key.
+    ///
+    /// The recovery round takes its auth from that `userGroups` entry.
+    func groupKeysCache(
+        keys keysConf: UnsafeMutablePointer<config_group_keys>,
+        info infoConf: UnsafeMutablePointer<config_object>,
+        members membersConf: UnsafeMutablePointer<config_object>
+    ) -> LibSession.Cache {
         let cache: LibSession.Cache = LibSession.Cache(
             userSessionId: SessionId(.standard, hex: TestConstants.publicKey),
             using: dependencies
@@ -2710,14 +2887,13 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         cache.setConfig(for: .groupInfo, sessionId: groupSessionId, to: .groupInfo(infoConf))
         cache.setConfig(for: .groupMembers, sessionId: groupSessionId, to: .groupMembers(membersConf))
 
-        /// Its own `userGroups`, holding the group's secret key - the round's auth comes from there
-        var userEdSK: [UInt8] = userEdSecretKey
+        var userEdSK: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
         var groupsConf: UnsafeMutablePointer<config_object>!
         _ = user_groups_init(&groupsConf, &userEdSK, nil, 0, nil)
         var userGroup: ugroups_group_info = ugroups_group_info()
         var cGroupId: [CChar] = groupSwarm.cString(using: .utf8)!
         _ = user_groups_get_or_construct_group(groupsConf, &userGroup, &cGroupId)
-        userGroup.set(\.secretkey, to: groupSecret)
+        userGroup.set(\.secretkey, to: Data(hex: ConfigRecoveryTestFixture.groupSecretKey))
         userGroup.have_secretkey = true
         _ = user_groups_set_group(groupsConf, &userGroup)
         cache.setConfig(
@@ -2726,7 +2902,7 @@ private class ConfigRecoveryTestFixture: FixtureBase {
             to: .userGroups(groupsConf)
         )
 
-        return KeysWithoutBytes(cache: cache, message: message, supplemental: supplemental)
+        return cache
     }
 
     /// A Keys dump with its retained message bytes - the `C` entry of the top-level dict - taken out

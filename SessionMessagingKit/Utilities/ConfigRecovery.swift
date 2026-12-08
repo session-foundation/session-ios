@@ -344,11 +344,16 @@ public enum ConfigRecovery {
         /// leaves the next foreground one free to run
         guard dependencies[singleton: .appContext].isAppForegroundAndActive else { return .notAttempted }
 
-        /// The trigger is bytes-absent, not keys-related: a hash we already hold bytes for needs nothing, and firing
-        /// anyway would issue a whole-swarm read every hour for every healthy group
+        /// The backfill runs only for a keys hash this device holds no bytes for. A hash whose bytes are already held needs
+        /// nothing, and running anyway would read the whole swarm every hour for every healthy group.
+        ///
+        /// A hash whose bytes libSession dropped under its retention rules is left out as well, because libSession would drop
+        /// the fetched bytes again as soon as the message loaded. It is left out before the give-ups are read, so it is never
+        /// recorded as a failed attempt either.
         let bytesAbsent: Set<String> = dependencies.mutate(cache: .libSession) { cache in
             cache.activeHashesByVariant(for: swarmPublicKey)[.groupKeys, default: []]
                 .subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
+                .subtracting(cache.unretainedKeysHashes(for: swarmPublicKey))
         }
 
         guard !bytesAbsent.isEmpty else { return .notAttempted }

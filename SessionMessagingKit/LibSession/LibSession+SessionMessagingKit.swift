@@ -938,6 +938,17 @@ public extension LibSession {
                 .reduce(into: []) { result, config in result.formUnion(config.activeKeyMessages().keys) }
         }
 
+        /// Returns the `GroupKeys` hashes whose bytes libSession dropped under its retention rules.
+        ///
+        /// A backfill must not fetch these hashes, because the bytes it brought back would be dropped again in the same load.
+        public func unretainedKeysHashes(for swarmPublicKey: String) -> Set<String> {
+            guard let sessionId: SessionId = try? SessionId(from: swarmPublicKey) else { return [] }
+
+            return configStore[sessionId]
+                .filter { $0.variant == .groupKeys }
+                .reduce(into: []) { result, config in result.formUnion(config.unretainedKeysHashes()) }
+        }
+
         public func configRecoveryData(
             swarmPublicKey: String,
             missingHashes: Set<String>
@@ -1366,6 +1377,7 @@ public protocol LibSessionCacheType: LibSessionImmutableCacheType, MutableCacheT
     func activeHashes(for swarmPublicKey: String) -> [String]
     func activeHashesByVariant(for swarmPublicKey: String) -> [ConfigDump.Variant: Set<String>]
     func recoverableKeysHashes(for swarmPublicKey: String) -> Set<String>
+    func unretainedKeysHashes(for swarmPublicKey: String) -> Set<String>
     func configRecoveryData(
         swarmPublicKey: String,
         missingHashes: Set<String>
@@ -1676,6 +1688,7 @@ private final class NoopLibSessionCache: LibSessionCacheType, NoopDependency {
     func activeHashes(for swarmPublicKey: String) -> [String] { return [] }
     func activeHashesByVariant(for swarmPublicKey: String) -> [ConfigDump.Variant: Set<String>] { return [:] }
     func recoverableKeysHashes(for swarmPublicKey: String) -> Set<String> { return [] }
+    func unretainedKeysHashes(for swarmPublicKey: String) -> Set<String> { return [] }
     func configRecoveryData(
         swarmPublicKey: String,
         missingHashes: Set<String>

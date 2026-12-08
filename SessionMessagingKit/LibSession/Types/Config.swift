@@ -297,6 +297,22 @@ public extension LibSession {
             }
         }
 
+        /// Returns the active keys hashes whose message bytes libSession dropped under its retention rules.
+        ///
+        /// Only `groupKeys` has any, so every other variant returns an empty set. These hashes stay active and are still
+        /// renewed. Fetching their messages again would not bring the bytes back, because libSession drops them again under
+        /// the same rules as soon as the message loads.
+        func unretainedKeysHashes() -> Set<String> {
+            guard
+                case .groupKeys(let conf, _, _) = self,
+                let hashList: UnsafeMutablePointer<config_string_list> = groups_keys_unretained_hashes(conf)
+            else { return [] }
+
+            defer { free(UnsafeMutableRawPointer(mutating: hashList)) }
+
+            return Set([String](cStringArray: hashList.pointee.value, count: hashList.pointee.len).defaulting(to: []))
+        }
+
         /// Merge the given messages into this config
         ///
         /// Note: `mergedCount` is reported separately because a partial merge is not an error - one undecryptable
