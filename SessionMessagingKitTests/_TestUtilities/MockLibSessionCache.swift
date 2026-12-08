@@ -157,6 +157,14 @@ class MockLibSessionCache: LibSessionCacheType, Mockable {
         return handler.mock(args: [swarmPublicKey])
     }
 
+    func replaceKeysMessageHashes(
+        _ replacements: [String: String],
+        swarmPublicKey: String,
+        timestampMs: Int64
+    ) throws -> ConfigDump? {
+        return try handler.mockThrowing(args: [replacements, swarmPublicKey, timestampMs])
+    }
+
     func configRecoveryData(
         swarmPublicKey: String,
         missingHashes: Set<String>
@@ -443,6 +451,9 @@ extension MockLibSessionCache {
         try await self.when { $0.activeHashesByVariant(for: .any) }.thenReturn([:])
         try await self.when { $0.recoverableKeysHashes(for: .any) }.thenReturn([])
         try await self.when { $0.unretainedKeysHashes(for: .any) }.thenReturn([])
+        try await self
+            .when { try $0.replaceKeysMessageHashes(.any, swarmPublicKey: .any, timestampMs: .any) }
+            .thenReturn(nil)
         try await self
             .when {
                 try $0.handleConfigMessages(

@@ -1779,6 +1779,148 @@ class ConfigRecoverySpec: AsyncSpec {
                 await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
             }
 
+            // MARK: -- holds the message under the hash the storage server returned, and does not re-store it again
+            it("holds the message under the hash the storage server returned, and does not re-store it again") {
+                let keys: ConfigRecoveryTestFixture.KeysWithoutBytes = try fixture.keysWithoutBytes(retainingBytes: true)
+                try await fixture.stubRecovery(
+                    partCount: 1,
+                    obsoleteHashes: [],
+                    outcome: .landed,
+                    storeBodies: [
+                        ConfigRecoveryTestFixture.storeBody(
+                            hash: "HASH-RETURNED",
+                            nodeHashes: ["HASH-RETURNED", "HASH-RETURNED"]
+                        )
+                    ]
+                )
+                try await fixture.stubDumpReplication()
+                fixture.useRealLibSession(keys.cache)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["HASH-KEYS"], missing: ["HASH-KEYS"], withBytes: ["HASH-KEYS"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys]).to(equal(["HASH-RETURNED"]))
+                expect(keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)).to(equal(["HASH-RETURNED"]))
+                await expect { try await fixture.storedKeysDumpContains(Data("HASH-RETURNED".utf8)) }.to(beTrue())
+
+                /// The next detection, after the bar on the stored hash has lapsed, asks the swarm about the hashes this
+                /// device now holds. The swarm holds the message under the returned hash, so nothing is missing and nothing
+                /// is stored again.
+                fixture.dependencies.dateNow = fixture.now.addingTimeInterval(3601)
+                let active: Set<String> = (keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys] ?? [])
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(
+                        keys: active,
+                        missing: active.subtracting(["HASH-RETURNED"]),
+                        withBytes: keys.cache.recoverableKeysHashes(for: fixture.groupSwarm)
+                    ),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(1))
+            }
+
+            // MARK: -- keeps the stored hash when the nodes return different hashes
+            it("keeps the stored hash when the nodes return different hashes") {
+                let keys: ConfigRecoveryTestFixture.KeysWithoutBytes = try fixture.keysWithoutBytes(retainingBytes: true)
+                try await fixture.stubRecovery(
+                    partCount: 1,
+                    obsoleteHashes: [],
+                    outcome: .landed,
+                    storeBodies: [
+                        ConfigRecoveryTestFixture.storeBody(hash: "HASH-A", nodeHashes: ["HASH-A", "HASH-B"])
+                    ]
+                )
+                try await fixture.stubDumpReplication()
+                fixture.useRealLibSession(keys.cache)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["HASH-KEYS"], missing: ["HASH-KEYS"], withBytes: ["HASH-KEYS"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(1))
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys]).to(equal(["HASH-KEYS"]))
+            }
+
+            // MARK: -- keeps the stored hash when the store failed
+            it("keeps the stored hash when the store failed") {
+                let keys: ConfigRecoveryTestFixture.KeysWithoutBytes = try fixture.keysWithoutBytes(retainingBytes: true)
+                try await fixture.stubRecovery(
+                    partCount: 1,
+                    obsoleteHashes: [],
+                    outcome: .subRequestFailed,
+                    storeBodies: [
+                        ConfigRecoveryTestFixture.storeBody(hash: "HASH-RETURNED", nodeHashes: ["HASH-RETURNED"])
+                    ]
+                )
+                try await fixture.stubDumpReplication()
+                fixture.useRealLibSession(keys.cache)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["HASH-KEYS"], missing: ["HASH-KEYS"], withBytes: ["HASH-KEYS"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(1))
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys]).to(equal(["HASH-KEYS"]))
+            }
+
+            // MARK: -- pairs each returned hash with the message whose store returned it
+            it("pairs each returned hash with the message whose store returned it") {
+                let keys: ConfigRecoveryTestFixture.KeysWithoutBytes = try fixture.keysWithoutBytes(
+                    withSupplemental: true,
+                    retainingBytes: true
+                )
+                guard let supplemental: Data = keys.supplemental else { return fail("No supplemental was generated") }
+                try await fixture.stubRecovery(
+                    partCount: 2,
+                    obsoleteHashes: [],
+                    outcome: .landed,
+                    storeBodies: [
+                        ConfigRecoveryTestFixture.storeBody(hash: "HASH-FIRST", nodeHashes: ["HASH-FIRST"]),
+                        ConfigRecoveryTestFixture.storeBody(hash: "HASH-SECOND", nodeHashes: ["HASH-SECOND"])
+                    ]
+                )
+                try await fixture.stubDumpReplication()
+                fixture.useRealLibSession(keys.cache)
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(
+                        keys: ["HASH-KEYS", "HASH-SUPPLEMENT"],
+                        missing: ["HASH-KEYS"],
+                        withBytes: ["HASH-KEYS", "HASH-SUPPLEMENT"]
+                    ),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                /// The sub-responses answer the stores in the order the request sent them, so the message sent first is the
+                /// one whose store returned `HASH-FIRST`.
+                let body: String = fixture.sentBodiesUnescaped.joined()
+                guard
+                    let rekeyAt: String.Index = body.range(of: keys.message.base64EncodedString())?.lowerBound,
+                    let supplementAt: String.Index = body.range(of: supplemental.base64EncodedString())?.lowerBound
+                else { return fail("Both keys messages should have been sent") }
+                let sentFirst: Data = (rekeyAt < supplementAt ? keys.message : supplemental)
+                let sentSecond: Data = (rekeyAt < supplementAt ? supplemental : keys.message)
+                let retained: [String: Data]? = keys.cache
+                    .config(for: .groupKeys, sessionId: fixture.groupSessionId)?
+                    .activeKeyMessages()
+
+                expect(keys.cache.activeHashesByVariant(for: fixture.groupSwarm)[.groupKeys])
+                    .to(equal(["HASH-FIRST", "HASH-SECOND"]))
+                expect(retained?["HASH-FIRST"]).to(equal(sentFirst))
+                expect(retained?["HASH-SECOND"]).to(equal(sentSecond))
+            }
+
             // MARK: -- re-stores every keys message a backfill retained, supplemental included
             it("re-stores every keys message a backfill retained, supplemental included") {
                 /// A generation is its rekey plus every supplemental issued against it, and retention is keyed by hash with no
@@ -2267,6 +2409,53 @@ class ConfigRecoverySpec: AsyncSpec {
                 await expect { try await fixture.groupExpiredFlag() }.to(equal(false))
             }
 
+            // MARK: -- passes on the hash a keys store returned
+            it("passes on the hash a keys store returned") {
+                try await fixture.foreground()
+                try await fixture.insertGroup(expired: false)
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.stubKeysRepair(
+                    missing: ["K1"],
+                    outcome: .landed,
+                    keysMessageHash: "K1",
+                    storeBody: ConfigRecoveryTestFixture.storeBody(hash: "K2")
+                )
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["K1"], missing: ["K1"], withBytes: ["K1"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                await fixture.mockLibSessionCache
+                    .verify { try $0.replaceKeysMessageHashes(["K1": "K2"], swarmPublicKey: .any, timestampMs: .any) }
+                    .wasCalled(exactly: 1, timeout: .milliseconds(500))
+            }
+
+            // MARK: -- replaces nothing when a keys store returned no hash
+            it("replaces nothing when a keys store returned no hash") {
+                try await fixture.foreground()
+                try await fixture.insertGroup(expired: false)
+                await fixture.markLevel(fixture.groupSwarm)
+                try await fixture.stubKeysRepair(
+                    missing: ["K1"],
+                    outcome: .landed,
+                    keysMessageHash: "K1",
+                    storeBody: ConfigRecoveryTestFixture.storeBody(hash: "")
+                )
+
+                await ConfigRecovery.recoverIfNeeded(
+                    fixture.groupKeysReport(keys: ["K1"], missing: ["K1"], withBytes: ["K1"]),
+                    swarmPublicKey: fixture.groupSwarm,
+                    using: fixture.dependencies
+                )
+
+                expect(fixture.storesSent.value).to(equal(1))
+                await fixture.mockLibSessionCache
+                    .verify { try $0.replaceKeysMessageHashes(.any, swarmPublicKey: .any, timestampMs: .any) }
+                    .wasNotCalled(timeout: .milliseconds(100))
+            }
+
             // MARK: -- leaves the expired flag down when a keys repair fails while another keys hash survives
             it("leaves the expired flag down when a keys repair fails while another keys hash survives") {
                 /// One surviving keys hash means every member can still decrypt, so the failed repair of the missing one must
@@ -2435,7 +2624,8 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     func stubRecovery(
         partCount: Int,
         obsoleteHashes: Set<String> = ["OLD-HASH"],
-        outcome: StoreOutcome = .noSubResponses
+        outcome: StoreOutcome = .noSubResponses,
+        storeBodies: [String]? = nil
     ) async throws {
         /// A `SendMessagesResponse` the batch decoder will actually accept - it needs the store's `hash`, a `swarm` dict and the
         /// `hf`/`t` every storage server response carries. The swarm may be empty because a sub-response inside a batch is not
@@ -2450,8 +2640,9 @@ private class ConfigRecoveryTestFixture: FixtureBase {
                 case .noSubResponses: return Data("{\"results\":[]}".utf8)
                 case .landed, .subRequestFailed:
                     let code: Int = (outcome == .landed ? 200 : 500)
-                    let subResponse: String = "{\"code\":\(code),\"body\":\(storeBody)}"
-                    let subResponses: String = Array(repeating: subResponse, count: partCount).joined(separator: ",")
+                    let subResponses: String = (storeBodies ?? Array(repeating: storeBody, count: partCount))
+                        .map { "{\"code\":\(code),\"body\":\($0)}" }
+                        .joined(separator: ",")
 
                     return Data("{\"results\":[\(subResponses)]}".utf8)
 
@@ -3004,6 +3195,30 @@ private class ConfigRecoveryTestFixture: FixtureBase {
         )
     }
 
+    /// Returns the body of a store sub-response whose top-level hash is `hash`, with one node in `swarm` returning each
+    /// of `nodeHashes`.
+    ///
+    /// Each node signs the hash it returns with its own key, because a store response fails validation unless enough of
+    /// its nodes' signatures verify.
+    static func storeBody(hash: String, nodeHashes: [String] = []) -> String {
+        let swarm: String = nodeHashes.enumerated()
+            .map { index, nodeHash in
+                var seed: [UInt8] = [UInt8](repeating: UInt8(index + 1), count: 32)
+                var publicKey: [UInt8] = [UInt8](repeating: 0, count: 32)
+                var secretKey: [UInt8] = [UInt8](repeating: 0, count: 64)
+                var message: [UInt8] = Array(nodeHash.utf8)
+                var signature: [UInt8] = [UInt8](repeating: 0, count: 64)
+                _ = session_ed25519_key_pair_seed(&seed, &publicKey, &secretKey)
+                _ = session_ed25519_sign(&secretKey, &message, message.count, &signature)
+                let nodeKey: String = publicKey.map { String(format: "%02x", $0) }.joined()
+
+                return "\"\(nodeKey)\":{\"hash\":\"\(nodeHash)\",\"signature\":\"\(Data(signature).base64EncodedString())\"}"
+            }
+            .joined(separator: ",")
+
+        return "{\"hash\":\"\(hash)\",\"swarm\":{\(swarm)},\"hf\":[19,3],\"t\":1}"
+    }
+
     /// Returns a keys message that libSession rejects, under its own hash.
     ///
     /// It is a valid keys message with one byte appended. libSession rejects a keys message with anything after its dict, so
@@ -3171,8 +3386,16 @@ private class ConfigRecoveryTestFixture: FixtureBase {
     }
 
     /// Make the round's inspection hand back the retained bytes for `missing` keys hashes, and the store answer `outcome`
-    func stubKeysRepair(missing: Set<String>, outcome: StoreOutcome) async throws {
-        try await stubRecovery(partCount: 1, obsoleteHashes: [], outcome: outcome)
+    ///
+    /// The message is retained under `keysMessageHash` when one is given, and the store's sub-response body is
+    /// `storeBody` when one is given.
+    func stubKeysRepair(
+        missing: Set<String>,
+        outcome: StoreOutcome,
+        keysMessageHash: String? = nil,
+        storeBody: String? = nil
+    ) async throws {
+        try await stubRecovery(partCount: 1, obsoleteHashes: [], outcome: outcome, storeBodies: storeBody.map { [$0] })
         try await mockLibSessionCache
             .when { $0.authData(groupSessionId: .any) }
             .thenReturn(
@@ -3189,7 +3412,8 @@ private class ConfigRecoveryTestFixture: FixtureBase {
                             allHashes: missing,
                             data: [Data([7])],
                             seqNo: 0,
-                            obsoleteHashes: []
+                            obsoleteHashes: [],
+                            keysMessageHashes: (keysMessageHash.map { [$0] } ?? [])
                         )
                     ]
                 )

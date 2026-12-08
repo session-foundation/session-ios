@@ -551,11 +551,17 @@ public enum ConfigRecovery {
             /// The batch itself succeeding says nothing about the stores inside it - a `sequence` returns 200 while its
             /// sub-requests carry their own codes, so treating "didn't throw" as "stored" would bar every hash on a response
             /// where nothing was actually written
-            let storeRequests: [(config: LibSession.ConfigRecoveryData, request: any ErasedPreparedRequest)] = try recoveryData
-                .flatMap { data -> [(config: LibSession.ConfigRecoveryData, request: any ErasedPreparedRequest)] in
-                    try data.data.map { part in
+            typealias StoreRequest = (
+                config: LibSession.ConfigRecoveryData,
+                storedKeysHash: String?,
+                request: any ErasedPreparedRequest
+            )
+            let storeRequests: [StoreRequest] = try recoveryData
+                .flatMap { data -> [StoreRequest] in
+                    try data.data.enumerated().map { index, part in
                         (
                             data,
+                            (data.keysMessageHashes.indices.contains(index) ? data.keysMessageHashes[index] : nil),
                             try Network.StorageServer.preparedSendMessage(
                                 request: Network.StorageServer.SendMessageRequest(
                                     recipient: swarmPublicKey,
@@ -603,7 +609,7 @@ public enum ConfigRecovery {
             }
 
             let storesPerBatch: Int = ConfigRecovery.subRequestLimit
-            let batches: [[(config: LibSession.ConfigRecoveryData, request: any ErasedPreparedRequest)]] = stride(
+            let batches: [[StoreRequest]] = stride(
                 from: 0,
                 to: storeRequests.count,
                 by: storesPerBatch
@@ -614,6 +620,9 @@ public enum ConfigRecovery {
             /// Accumulated across batches - a batch which fails must leave its own configs retryable without condemning
             /// the ones another batch stored successfully
             var failedVariants: Set<ConfigDump.Variant> = []
+
+            /// This maps the hash each keys message was stored under to the hash that its landed store returned.
+            var keysHashReplacements: [String: String] = [:]
 
             for batch in batches {
                 let request: Network.PreparedRequest<Network.BatchResponse> = try Network.StorageServer.preparedSequence(
@@ -648,6 +657,21 @@ public enum ConfigRecovery {
                             failedVariants.insert(element.config.variant)
                             continue
                         }
+
+                        /// The hash a keys store returned replaces the stored hash only when every node that stored the
+                        /// message returned the same hash.
+                        /// Detection reports a hash missing when any one node lacks it, so while the nodes disagree no single
+                        /// hash would stop the re-store, and replacing would only change which nodes report it missing.
+                        /// Keeping the stored hash costs at most one re-store per bar interval, and the first re-store after
+                        /// the nodes agree makes the replacement.
+                        if
+                            let storedHash: String = element.storedKeysHash,
+                            let returnedHash: String = (subResponse as? Network.BatchSubResponse<Network.StorageServer.SendMessagesResponse>)?
+                                .body?
+                                .hashReturnedByEveryNode
+                        {
+                            keysHashReplacements[storedHash] = returnedHash
+                        }
                     }
                 }
                 catch {
@@ -655,6 +679,15 @@ public enum ConfigRecovery {
                     failedVariants.formUnion(batch.map { $0.config.variant })
                     Log.error(.cat, "A recovery batch failed for \(swarmPublicKey) due to error: \(error).")
                 }
+            }
+
+            if !keysHashReplacements.isEmpty {
+                await ConfigRecovery.replaceKeysMessageHashes(
+                    keysHashReplacements,
+                    swarmPublicKey: swarmPublicKey,
+                    timestampMs: Int64(timestampMs),
+                    using: dependencies
+                )
             }
 
             let landedRestores: [LibSession.ConfigRecoveryData] = recoveryData
@@ -735,6 +768,39 @@ public enum ConfigRecovery {
         )
 
         await release(storedHashes, retryableHashes)
+    }
+
+    /// Records the hash the storage server returned for each re-stored keys message in place of the hash it was stored
+    /// under, and persists the keys config.
+    ///
+    /// Without this, a storage server that derives hashes differently would leave the stored hash active and missing from
+    /// the swarm, and every detection would re-store the same bytes again.
+    private static func replaceKeysMessageHashes(
+        _ replacements: [String: String],
+        swarmPublicKey: String,
+        timestampMs: Int64,
+        using dependencies: Dependencies
+    ) async {
+        do {
+            try await dependencies[singleton: .storage].write { db in
+                let dump: ConfigDump? = try dependencies.mutate(cache: .libSession) { cache in
+                    try cache.replaceKeysMessageHashes(replacements, swarmPublicKey: swarmPublicKey, timestampMs: timestampMs)
+                }
+
+                guard let dump: ConfigDump = dump else { return }
+
+                try dump.upsert(db)
+
+                db.afterCommit {
+                    Task.detached(priority: .medium) { [extensionHelper = dependencies[singleton: .extensionHelper]] in
+                        extensionHelper.replicate(dump: dump)
+                    }
+                }
+            }
+        }
+        catch {
+            Log.warn(.cat, "Failed to record the hashes returned for \(replacements.count) re-stored keys message(s) on \(swarmPublicKey) due to error: \(error).")
+        }
     }
 
     /// What one recovery round's keys repair says about the group's expired flag

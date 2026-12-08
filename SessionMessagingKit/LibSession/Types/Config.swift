@@ -297,6 +297,16 @@ public extension LibSession {
             }
         }
 
+        /// Records `returned` as the hash of the retained keys message stored under `stored`, and returns whether anything
+        /// changed.
+        ///
+        /// Only `groupKeys` retains messages, so every other variant returns `false`.
+        func replaceKeysMessageHash(stored: String, returned: String) -> Bool {
+            guard case .groupKeys(let conf, _, _) = self else { return false }
+
+            return groups_keys_replace_message_hash(conf, stored, returned)
+        }
+
         /// Returns the active keys hashes whose message bytes libSession dropped under its retention rules.
         ///
         /// Only `groupKeys` has any, so every other variant returns an empty set. These hashes stay active and are still
@@ -499,13 +509,20 @@ public extension LibSession {
         /// messages would linger on the swarm until their TTL expired
         public let obsoleteHashes: Set<String>
 
+        /// This lists the hash that each keys message in `data` is retained under, in the same order as `data`.
+        ///
+        /// It is empty for every other config. A keys re-store needs these hashes so that the hash the storage server
+        /// returns for each store can replace the one the message was stored under.
+        public let keysMessageHashes: [String]
+
         public init(
             variant: ConfigDump.Variant,
             missingHashes: Set<String>,
             allHashes: Set<String>,
             data: [Data],
             seqNo: Int64,
-            obsoleteHashes: Set<String>
+            obsoleteHashes: Set<String>,
+            keysMessageHashes: [String] = []
         ) {
             self.variant = variant
             self.missingHashes = missingHashes
@@ -513,6 +530,7 @@ public extension LibSession {
             self.data = data
             self.seqNo = seqNo
             self.obsoleteHashes = obsoleteHashes
+            self.keysMessageHashes = keysMessageHashes
         }
     }
 }

@@ -938,6 +938,26 @@ public extension LibSession {
                 .reduce(into: []) { result, config in result.formUnion(config.activeKeyMessages().keys) }
         }
 
+        /// Replaces each stored keys message hash with the hash the storage server returned for it, and returns a dump of
+        /// the keys config if anything changed.
+        public func replaceKeysMessageHashes(
+            _ replacements: [String: String],
+            swarmPublicKey: String,
+            timestampMs: Int64
+        ) throws -> ConfigDump? {
+            let sessionId: SessionId = try SessionId(from: swarmPublicKey)
+
+            guard let config: Config = configStore[sessionId, .groupKeys] else { return nil }
+
+            let anyChanged: Bool = replacements.reduce(false) { anyChanged, replacement in
+                config.replaceKeysMessageHash(stored: replacement.key, returned: replacement.value) || anyChanged
+            }
+
+            guard anyChanged else { return nil }
+
+            return try createDump(config: config, for: .groupKeys, sessionId: sessionId, timestampMs: timestampMs)
+        }
+
         /// Returns the `GroupKeys` hashes whose bytes libSession dropped under its retention rules.
         ///
         /// A backfill must not fetch these hashes, because the bytes it brought back would be dropped again in the same load.
@@ -1008,7 +1028,10 @@ public extension LibSession {
                         /// A keys message carries no seqno, and none is needed - the bytes are pushed back unchanged
                         seqNo: 0,
                         /// Keys messages have no obsolete-hash list, so there is nothing to sweep
-                        obsoleteHashes: []
+                        obsoleteHashes: [],
+                        /// A dictionary that is not modified lists its keys and values in the same order, so each hash
+                        /// lines up with its message in `data`.
+                        keysMessageHashes: Array(retained.keys)
                     )
                 }
 
@@ -1388,6 +1411,11 @@ public protocol LibSessionCacheType: LibSessionImmutableCacheType, MutableCacheT
     func activeHashesByVariant(for swarmPublicKey: String) -> [ConfigDump.Variant: Set<String>]
     func recoverableKeysHashes(for swarmPublicKey: String) -> Set<String>
     func unretainedKeysHashes(for swarmPublicKey: String) -> Set<String>
+    func replaceKeysMessageHashes(
+        _ replacements: [String: String],
+        swarmPublicKey: String,
+        timestampMs: Int64
+    ) throws -> ConfigDump?
     func configRecoveryData(
         swarmPublicKey: String,
         missingHashes: Set<String>
@@ -1717,6 +1745,11 @@ private final class NoopLibSessionCache: LibSessionCacheType, NoopDependency {
     func activeHashesByVariant(for swarmPublicKey: String) -> [ConfigDump.Variant: Set<String>] { return [:] }
     func recoverableKeysHashes(for swarmPublicKey: String) -> Set<String> { return [] }
     func unretainedKeysHashes(for swarmPublicKey: String) -> Set<String> { return [] }
+    func replaceKeysMessageHashes(
+        _ replacements: [String: String],
+        swarmPublicKey: String,
+        timestampMs: Int64
+    ) throws -> ConfigDump? { return nil }
     func configRecoveryData(
         swarmPublicKey: String,
         missingHashes: Set<String>
