@@ -20,6 +20,7 @@ public enum MessageReceiver {
     public static func parse(
         data: Data,
         origin: Message.Origin,
+        groupAccess: LibSessionMessage.GroupAccess = .unknown,
         using dependencies: Dependencies
     ) throws -> ProcessedMessage {
         /// Config messages are custom-handled internally within `libSession` so just return the data directly
@@ -49,6 +50,7 @@ public enum MessageReceiver {
             /// Retain the swarm timestamp so a stale/replayed `groupKicked` control message can be rejected downstream
             /// (see `validateGroupKickedMessage`)
             message.serverTimestampMs = serverTimestampMs
+            message.groupAccess = groupAccess
             
             return .standard(
                 threadId: publicKey,

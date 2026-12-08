@@ -66,6 +66,7 @@ extension MessageReceiver {
                         groupSessionId: senderSessionId,
                         plaintext: plaintext,
                         serverTimestampMs: message.serverTimestampMs,
+                        groupAccess: message.groupAccess,
                         using: dependencies
                     )
                     

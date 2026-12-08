@@ -2,11 +2,13 @@
 
 import Foundation
 import SessionUtilitiesKit
+import SessionNetworkingKit
 
 public final class LibSessionMessage: Message, NotProtoConvertible {
     private enum CodingKeys: String, CodingKey {
         case ciphertext
         case serverTimestampMs
+        case groupAccess
     }
 
     public var ciphertext: Data
@@ -15,6 +17,10 @@ public final class LibSessionMessage: Message, NotProtoConvertible {
     /// (eg. a `groupKicked` message which predates the user's current group membership). Optional as it's only populated
     /// for messages received from a swarm origin - when `nil` any freshness check fails-safe (ie. proceeds as if fresh)
     public var serverTimestampMs: Int64?
+
+    /// Whether the poll which fetched this message could still read the group. A `groupKicked` message needs this when
+    /// the user holds no group keys, and it is `unknown` for a message which did not come from a group poll
+    public var groupAccess: GroupAccess = .unknown
     
     // MARK: - Validation
     
@@ -39,6 +45,7 @@ public final class LibSessionMessage: Message, NotProtoConvertible {
         
         ciphertext = try container.decode(Data.self, forKey: .ciphertext)
         serverTimestampMs = try container.decodeIfPresent(Int64.self, forKey: .serverTimestampMs)
+        groupAccess = (try container.decodeIfPresent(GroupAccess.self, forKey: .groupAccess) ?? .unknown)
 
         try super.init(from: decoder)
     }
@@ -50,6 +57,34 @@ public final class LibSessionMessage: Message, NotProtoConvertible {
         
         try container.encode(ciphertext, forKey: .ciphertext)
         try container.encodeIfPresent(serverTimestampMs, forKey: .serverTimestampMs)
+        try container.encode(groupAccess, forKey: .groupAccess)
+    }
+}
+
+// MARK: - Group access
+
+public extension LibSessionMessage {
+    /// This is whether the storage server still lets the user read a group, as shown by the group's config namespaces in
+    /// a single poll.
+    ///
+    /// The storage server refuses a revoked member's signature on the group's config namespaces while still serving the
+    /// revoked namespace which carries the `groupKicked` message, so a refusal shows that the kick is current
+    enum GroupAccess: String, Codable, Sendable {
+        case granted
+        case revoked
+        case unknown
+    }
+
+    /// The time after a `groupKicked` message is stored during which a successful read of the group doesn't show that the
+    /// kick is stale
+    static let revocationGracePeriodMs: Int64 = (5 * 60 * 1000)
+
+    enum GroupKickedDecision: Equatable {
+        case apply
+        case ignore
+
+        /// The kick can't be judged until a poll shows whether the user can still read the group
+        case hold
     }
 }
 
@@ -83,15 +118,38 @@ public extension LibSessionMessage {
         return (SessionId(.standard, publicKey: Array(plaintext[0..<pubkeyBytesCount])), currentGen)
     }
     
+    /// Throws `MessageError.ignorableMessage` unless the `groupKicked` message should be applied.
+    ///
+    /// A kick which has to be held is ignored here, because only the poller can hold one: it does so by not storing the
+    /// revoked namespace's cursor, so that the next poll fetches the kick again
     static func validateGroupKickedMessage(
         plaintext: Data,
         userSessionId: SessionId,
         groupSessionId: SessionId,
         serverTimestampMs: Int64?,
+        groupAccess: GroupAccess,
         using dependencies: Dependencies
     ) throws {
-        /// Ignore the message if the `memberSessionIds` doesn't contain the current users session id,
-        /// it was sent before the user joined the group or if the `adminSignature` isn't valid
+        let decision: GroupKickedDecision = try groupKickedDecision(
+            plaintext: plaintext,
+            userSessionId: userSessionId,
+            groupSessionId: groupSessionId,
+            serverTimestampMs: serverTimestampMs,
+            groupAccess: groupAccess,
+            using: dependencies
+        )
+
+        guard decision == .apply else { throw MessageError.ignorableMessage }
+    }
+
+    static func groupKickedDecision(
+        plaintext: Data,
+        userSessionId: SessionId,
+        groupSessionId: SessionId,
+        serverTimestampMs: Int64?,
+        groupAccess: GroupAccess,
+        using dependencies: Dependencies
+    ) throws -> GroupKickedDecision {
         guard let (memberId, keysGen): (SessionId, Int) = try? LibSessionMessage.groupKicked(plaintext: plaintext) else {
             throw MessageError.invalidMessage("Could not process as group kicked message")
         }
@@ -101,36 +159,53 @@ public extension LibSessionMessage {
                 groupSessionId: groupSessionId,
                 using: dependencies
             ),
-            memberId == userSessionId,
-            keysGen >= currentKeysGen
-        else { throw MessageError.ignorableMessage }
+            memberId == userSessionId
+        else { return .ignore }
 
-        /// Reject stale/replayed kick messages which predate the user's _current_ membership of the group
+        /// A kick stays in the swarm for its full TTL, so it is fetched again after the user is re-invited. The kick is only
+        /// stored in the admin-only `revokedRetrievableGroupMessages` namespace, so its swarm timestamp can be trusted, and a
+        /// kick stored before the stored `joinedAt` can only belong to an earlier membership.
         ///
-        /// The `keysGen >= currentKeysGen` check above is only a generation _floor_ and isn't sufficient on its own: after a
-        /// kick+re-invite a non-admin member's `groupKeys` starts empty at generation 0 until a poll merges the real keys, so
-        /// during that window a replayed old "kicked at gen N" message would satisfy `N >= 0` and wrongly wipe the group
-        /// state again. The kick is delivered via the admin-only `revokedRetrievableGroupMessages` namespace so its swarm
-        /// `serverTimestampMs` is trustworthy, and a genuine _current_ kick is always sent after the member's most recent
-        /// (re-)join - so we can safely ignore any kick whose swarm timestamp predates the stored `joinedAt`.
-        ///
-        /// **Note:** We only reject when we _positively_ know the message is stale (both timestamps present and the message is
-        /// strictly older). If either value is missing we fall through and apply the kick, since failing to apply a genuine kick
-        /// (leaving an ex-member with group access) is far worse than a rare failure to reject a replay
+        /// The kick is only treated as stale when both timestamps are known, because failing to apply a genuine kick leaves
+        /// an ex-member stuck in a group they can no longer read
         let joinedAtMs: Int64? = dependencies
             .mutate(cache: .libSession) { cache in
                 cache.groupInfo(for: [groupSessionId.hexString]).first.flatMap { $0 }?.joinedAt
             }
             .map { Int64($0 * 1000) }
+        let storedBeforeJoining: Bool = {
+            guard
+                let joinedAtMs: Int64 = joinedAtMs,
+                let serverTimestampMs: Int64 = serverTimestampMs,
+                joinedAtMs > 0,
+                serverTimestampMs > 0
+            else { return false }
 
-        if
-            let joinedAtMs: Int64 = joinedAtMs,
-            let serverTimestampMs: Int64 = serverTimestampMs,
-            joinedAtMs > 0,
-            serverTimestampMs > 0,
-            serverTimestampMs < joinedAtMs
-        {
-            throw MessageError.ignorableMessage
+            return (serverTimestampMs < joinedAtMs)
+        }()
+
+        /// With no keys the current generation reads as 0, which every kick passes, including one from a membership that a
+        /// later invitation replaced. Waiting for keys would not help, because a member who is still revoked never receives
+        /// any, so whether the storage server still lets the user read the group decides instead
+        guard (try? LibSession.numKeys(groupSessionId: groupSessionId, using: dependencies)) != 0 else {
+            guard groupAccess != .revoked else { return .apply }
+            guard !storedBeforeJoining else { return .ignore }
+            guard groupAccess == .granted else { return .hold }
+
+            /// A successful read doesn't prove that a recent kick is stale, because the node which was polled may not have the
+            /// revocation yet: a revocation takes time to reach every node in the swarm, and some clients store the kick before
+            /// they revoke the member. A recent kick is held so that a later poll, which is normally sent to a different node,
+            /// can see the revocation. The hold is limited because a kick which is still readable past this point is stale, and
+            /// holding it longer would only fetch it again on every poll
+            guard let serverTimestampMs: Int64 = serverTimestampMs else { return .ignore }
+
+            let nowMs: Int64 = dependencies.networkOffsetTimestampMs()
+
+            return ((nowMs - serverTimestampMs) < LibSessionMessage.revocationGracePeriodMs ? .hold : .ignore)
         }
+
+        guard keysGen >= currentKeysGen, !storedBeforeJoining else { return .ignore }
+
+        return .apply
     }
 }

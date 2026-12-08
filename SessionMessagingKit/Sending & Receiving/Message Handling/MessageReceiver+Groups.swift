@@ -792,6 +792,7 @@ extension MessageReceiver {
         groupSessionId: SessionId,
         plaintext: Data,
         serverTimestampMs: Int64?,
+        groupAccess: LibSessionMessage.GroupAccess = .unknown,
         using dependencies: Dependencies
     ) throws {
         let userSessionId: SessionId = dependencies[cache: .general].sessionId
@@ -802,6 +803,7 @@ extension MessageReceiver {
             userSessionId: userSessionId,
             groupSessionId: groupSessionId,
             serverTimestampMs: serverTimestampMs,
+            groupAccess: groupAccess,
             using: dependencies
         )
         
