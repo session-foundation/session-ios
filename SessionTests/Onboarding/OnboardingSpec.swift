@@ -1236,7 +1236,8 @@ class OnboardingSpec: AsyncSpec {
         // MARK: - an Onboarding Cache - Complete Restoration
         describe("an Onboarding Cache when completing an account restoration") {
             @TestState var testCacheProfile: Profile!
-            
+            @TestState var addedJobs: AddedJobs! = AddedJobs()
+
             justBeforeEach {
                 /// The `profile_updated` timestamp in `libSession` is set to now so we need to set the value to some
                 /// distant future value to force the update logic to trigger
@@ -1314,39 +1315,64 @@ class OnboardingSpec: AsyncSpec {
                             )
                         ]
                     ))
+
+                try await mockJobRunner
+                    .when { $0.add(.any, job: .any, initialDependencies: .any) }
+                    .thenReturn { [addedJobs] args -> Job? in
+                        if let job: Job = args[1] as? Job {
+                            addedJobs?.append(job, initialDependencies: (args[2] as? [JobDependencyInitialInfo]) ?? [])
+                        }
+
+                        return nil
+                    }
             }
-            
+
             // MARK: -- starts a download job if there was a display picture
             it("starts a download job if there was a display picture") {
-                /// Since the `timestamp` is stored in `details` which gets encoded into raw data we can't mock it
-                await mockJobRunner
-                    .verify {
-                        $0.add(
-                            .any,
-                            job: Job(
-                                variant: .displayPictureDownload,
-                                threadId: nil,
-                                interactionId: nil,
-                                uniqueKey: DisplayPictureDownloadJob.generateUniqueKey(
-                                    id: "05\(TestConstants.publicKey)",
-                                    url: "http://filev2.getsession.org/file/1234"
-                                ),
-                                details: DisplayPictureDownloadJob.Details(
-                                    target: .profile(
-                                        id: "05\(TestConstants.publicKey)",
-                                        url: "http://filev2.getsession.org/file/1234",
-                                        encryptionKey: Data([
-                                            1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-                                        ])
-                                    ),
-                                    timestamp: testCacheProfile.profileLastUpdated
-                                )
-                            ),
-                            initialDependencies: []
-                        )
-                    }
-                    .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                /// libSession stamps the profile's update time from the system clock, which the test cannot fix. The job carries
+                /// the time held by the profile config the restore merged, and a full run of the suite has seen that time a second
+                /// later than the profile this test built. So the job is checked field by field, and its timestamp only has to
+                /// fall between that profile's time and the end of the restore.
+                await expect { addedJobs.jobs.filter { $0.job.variant == .displayPictureDownload }.count }
+                    .toEventually(equal(1), timeout: .milliseconds(100))
+
+                let restoreFinished: TimeInterval = Date().timeIntervalSince1970
+                let downloads: [(job: Job, initialDependencies: [JobDependencyInitialInfo])] = addedJobs.jobs
+                    .filter { $0.job.variant == .displayPictureDownload }
+                let expectedJob: Job = Job(
+                    variant: .displayPictureDownload,
+                    threadId: nil,
+                    interactionId: nil,
+                    uniqueKey: DisplayPictureDownloadJob.generateUniqueKey(
+                        id: "05\(TestConstants.publicKey)",
+                        url: "http://filev2.getsession.org/file/1234"
+                    )
+                )
+
+                try require(downloads.count).to(equal(1))
+
+                let decodedDetails: DisplayPictureDownloadJob.Details? = downloads[0].job.details.flatMap {
+                    try? JSONDecoder(using: dependencies).decode(DisplayPictureDownloadJob.Details.self, from: $0)
+                }
+                let details: DisplayPictureDownloadJob.Details = try require(decodedDetails).toNot(beNil())
+                let polledProfileUpdated: TimeInterval = try require(testCacheProfile.profileLastUpdated).toNot(beNil())
+
+                expect(downloads[0].job.uniqueHashValue).to(equal(expectedJob.uniqueHashValue))
+                expect(downloads[0].job.threadId).to(beNil())
+                expect(downloads[0].job.interactionId).to(beNil())
+                expect(downloads[0].initialDependencies).to(beEmpty())
+                expect(details.target).to(equal(
+                    .profile(
+                        id: "05\(TestConstants.publicKey)",
+                        url: "http://filev2.getsession.org/file/1234",
+                        encryptionKey: Data([
+                            1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                        ])
+                    )
+                ))
+                expect(details.timestamp).to(beGreaterThanOrEqualTo(polledProfileUpdated))
+                expect(details.timestamp).to(beLessThanOrEqualTo(restoreFinished))
             }
         }
         
@@ -1832,5 +1858,19 @@ class OnboardingSpec: AsyncSpec {
                 }
             }
         }
+    }
+}
+
+// MARK: - AddedJobs
+
+/// Records each job added to a mock job runner, with the dependencies it was added with
+private final class AddedJobs: @unchecked Sendable {
+    private let lock: NSLock = NSLock()
+    private var _jobs: [(job: Job, initialDependencies: [JobDependencyInitialInfo])] = []
+
+    var jobs: [(job: Job, initialDependencies: [JobDependencyInitialInfo])] { lock.withLock { _jobs } }
+
+    func append(_ job: Job, initialDependencies: [JobDependencyInitialInfo]) {
+        lock.withLock { _jobs.append((job: job, initialDependencies: initialDependencies)) }
     }
 }
