@@ -1183,6 +1183,49 @@ public extension Interaction {
     }
 }
 
+// MARK: - Recovery Password Banner
+
+public extension Interaction {
+    /// The number of messages the user must have sent before the recovery password banner is shown
+    static let seedBannerSentMessageThreshold: Int = 5
+    
+    /// Records a message the user has just sent toward the recovery password banner. Community messages are excluded because
+    /// the community's server keeps them, so they are not what is lost along with this device
+    static func recordSentMessageForSeedBanner(_ db: ObservingDatabase, threadVariant: SessionThread.Variant) {
+        guard threadVariant != .community else { return }
+        
+        let currentCount: Int = (db[.seedBannerSentMessageCount] ?? 0)
+        guard currentCount < seedBannerSentMessageThreshold else { return }
+        
+        db[.seedBannerSentMessageCount] = (currentCount + 1)
+    }
+    
+    /// Whether the user has sent enough messages for the recovery password banner, either by the messages recorded as they were
+    /// sent or by the messages currently stored in one-to-one conversations, groups and Note to Self (which covers messages sent
+    /// before the count was recorded). The two are never added together, so a message is never counted twice
+    static func hasReachedSeedBannerThreshold(_ db: ObservingDatabase) throws -> Bool {
+        guard (db[.seedBannerSentMessageCount] ?? 0) < seedBannerSentMessageThreshold else { return true }
+        
+        let interaction: TypedTableAlias<Interaction> = TypedTableAlias()
+        let thread: TypedTableAlias<SessionThread> = TypedTableAlias()
+        let request: SQLRequest<Int> = """
+            SELECT COUNT(*)
+            FROM (
+                SELECT 1
+                FROM \(Interaction.self)
+                JOIN \(SessionThread.self) ON \(thread[.id]) = \(interaction[.threadId])
+                WHERE (
+                    \(interaction[.variant]) = \(Interaction.Variant.standardOutgoing) AND
+                    \(thread[.variant]) != \(SessionThread.Variant.community)
+                )
+                LIMIT \(seedBannerSentMessageThreshold)
+            )
+        """
+        
+        return ((try request.fetchOne(db) ?? 0) >= seedBannerSentMessageThreshold)
+    }
+}
+
 // MARK: - Interaction.Variant Convenience
 
 public extension Interaction.Variant {

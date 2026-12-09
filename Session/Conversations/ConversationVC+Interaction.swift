@@ -878,6 +878,7 @@ extension ConversationVC:
                     optimisticMessageId: optimisticData.temporaryId,
                     to: insertedInteraction.id
                 )
+                Interaction.recordSentMessageForSeedBanner(db, threadVariant: state.threadVariant)
                 
                 // If there is a LinkPreview draft then check the state of any existing link previews and
                 // insert a new one if needed

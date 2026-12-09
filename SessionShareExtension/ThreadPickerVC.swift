@@ -387,6 +387,7 @@ final class ThreadPickerVC: UIViewController, UITableViewDataSource, UITableView
                         using: dependencies
                     ).inserted(db)
                     sharedInteractionId = interaction.id
+                    Interaction.recordSentMessageForSeedBanner(db, threadVariant: threadVariant)
                     
                     guard let interactionId: Int64 = interaction.id else {
                         throw StorageError.failedToSave

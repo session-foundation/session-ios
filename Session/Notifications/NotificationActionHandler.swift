@@ -158,6 +158,7 @@ public class NotificationActionHandler {
                     ),
                     using: dependencies
                 ).inserted(db)
+                Interaction.recordSentMessageForSeedBanner(db, threadVariant: threadVariant)
                 
                 try Interaction.markAsRead(
                     db,
