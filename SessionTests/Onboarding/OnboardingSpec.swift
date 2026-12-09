@@ -1043,6 +1043,19 @@ class OnboardingSpec: AsyncSpec {
                 ).insert(db)
             }
 
+            func insertMessage(_ db: ObservingDatabase) throws {
+                let threadId: String = SessionId(.standard, publicKey: Array(Data(repeating: 0x22, count: 32))).hexString
+
+                _ = try Interaction(
+                    threadId: threadId,
+                    threadVariant: .contact,
+                    authorId: threadId,
+                    variant: .standardIncoming,
+                    timestampMs: 1234,
+                    using: dependencies
+                ).inserted(db)
+            }
+
             func expectRefusal() async {
                 await expect { try await manager.completeRegistration() }
                     .to(throwError { error in
@@ -1152,7 +1165,7 @@ class OnboardingSpec: AsyncSpec {
                     .thenReturn(
                         ExtensionHelper.UserMetadata(
                             sessionId: SessionId(.standard, publicKey: Array(otherPublicKey)),
-                            ed25519SecretKey: [],
+                            ed25519SecretKey: Array(Data(repeating: 0x33, count: 64)),
                             unreadCount: 0
                         )
                     )
@@ -1169,7 +1182,7 @@ class OnboardingSpec: AsyncSpec {
                     .thenReturn(
                         ExtensionHelper.UserMetadata(
                             sessionId: SessionId(.standard, publicKey: Array(restoringPublicKey)),
-                            ed25519SecretKey: [],
+                            ed25519SecretKey: Array(Data(repeating: 0x33, count: 64)),
                             unreadCount: 0
                         )
                     )
@@ -1222,12 +1235,64 @@ class OnboardingSpec: AsyncSpec {
                 await expect { try await manager.databaseContainsOtherAccountData() }.to(beTrue())
             }
 
-            // MARK: -- refuses when nothing identifies whose data it is
+            // MARK: -- refuses when nothing identifies whose messages they are
             ///
-            /// Data which can't be shown to be this account's is treated as another account's: restoring over it is the
-            /// direction which can't be undone
-            it("refuses when nothing identifies whose data it is") {
+            /// Messages which can't be shown to be this account's are treated as another account's, because restoring over
+            /// them is the direction which can't be undone
+            it("refuses when nothing identifies whose messages they are") {
+                try await mockStorage.write { db in
+                    try insertConversation(db)
+                    try insertMessage(db)
+                }
+
+                await expectRefusal()
+            }
+
+            // MARK: -- restores when nothing identifies whose data it is and there are no messages
+            it("restores when nothing identifies whose data it is and there are no messages") {
                 try await mockStorage.write { db in try insertConversation(db) }
+
+                await expect { try await manager.databaseContainsOtherAccountData() }.to(beFalse())
+                await expect { try await manager.completeRegistration() }.toNot(throwError())
+            }
+
+            // MARK: -- restores when the extension metadata holds no key and there are no messages
+            ///
+            /// Versions up to 2.15.5 overwrote the metadata with an empty key and an invalid Session ID when there was no
+            /// user, so a device signed out on one of them reaches onboarding with metadata in this state
+            it("restores when the extension metadata holds no key and there are no messages") {
+                try await mockStorage.write { db in try insertConversation(db) }
+                try await mockExtensionHelper.when { $0.userMetadataExists() }.thenReturn(true)
+                try await mockExtensionHelper
+                    .when { $0.loadUserMetadata() }
+                    .thenReturn(
+                        ExtensionHelper.UserMetadata(
+                            sessionId: .invalid,
+                            ed25519SecretKey: [],
+                            unreadCount: 0
+                        )
+                    )
+
+                await expect { try await manager.databaseContainsOtherAccountData() }.to(beFalse())
+                await expect { try await manager.completeRegistration() }.toNot(throwError())
+            }
+
+            // MARK: -- refuses when the extension metadata holds no key and there are messages
+            it("refuses when the extension metadata holds no key and there are messages") {
+                try await mockStorage.write { db in
+                    try insertConversation(db)
+                    try insertMessage(db)
+                }
+                try await mockExtensionHelper.when { $0.userMetadataExists() }.thenReturn(true)
+                try await mockExtensionHelper
+                    .when { $0.loadUserMetadata() }
+                    .thenReturn(
+                        ExtensionHelper.UserMetadata(
+                            sessionId: .invalid,
+                            ed25519SecretKey: [],
+                            unreadCount: 0
+                        )
+                    )
 
                 await expectRefusal()
             }

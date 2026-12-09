@@ -103,8 +103,13 @@ extension Onboarding {
     /// Whether restoring `restoringSessionId` would write over data which belongs to a different account
     ///
     /// The owner comes from the first record of it which exists: the identity rows, then the copy of the key kept for the
-    /// extensions, then the user config dumps (which are only ever written for the account's own Session ID). Data with none of
-    /// those can't be shown to belong to the account being restored, so it counts as another account's
+    /// extensions, then the user config dumps (which are only ever written for the account's own Session ID). The caller passes
+    /// `extensionMetadataSessionId` only when that copy holds a key, because a copy without one says nothing about the owner
+    ///
+    /// When none of those records exist, messages still count as another account's, because restoring over messages whose owner
+    /// is unknown can't be undone. Conversations without messages don't block the restore. A device signed out on an older
+    /// version can be left holding only an empty conversation, and refusing there would leave clearing the device as the only
+    /// way back into the account
     ///
     /// Restoring the same account over its own data has to stay allowed - it is how someone who lands on onboarding with their
     /// database intact gets back in
@@ -126,7 +131,13 @@ extension Onboarding {
             return (extensionMetadataSessionId != restoringSessionId)
         }
 
-        return (try AppSetup.userConfigSessionIds(db) != [restoringSessionId.hexString])
+        let userConfigSessionIds: Set<String> = try AppSetup.userConfigSessionIds(db)
+
+        guard userConfigSessionIds.isEmpty else {
+            return (userConfigSessionIds != [restoringSessionId.hexString])
+        }
+
+        return (try Interaction.fetchCount(db) > 0)
     }
 
     private static func storedIdentitySessionId(_ db: ObservingDatabase, using dependencies: Dependencies) throws -> SessionId? {
@@ -628,10 +639,17 @@ extension Onboarding {
         
         func databaseContainsOtherAccountData() async throws -> Bool {
             let restoringSessionId: SessionId = userSessionId
+
+            /// Versions up to 2.15.5 overwrote the metadata with an empty key and an invalid Session ID whenever there was no
+            /// user, so metadata in that state is not a record of who owns the database
             let extensionMetadataSessionId: SessionId? = (dependencies[singleton: .extensionHelper].userMetadataExists() ?
-                dependencies[singleton: .extensionHelper].loadUserMetadata()?.sessionId :
+                dependencies[singleton: .extensionHelper].loadUserMetadata() :
                 nil
-            )
+            ).flatMap { metadata in
+                guard !metadata.ed25519SecretKey.isEmpty, metadata.sessionId != .invalid else { return nil }
+
+                return metadata.sessionId
+            }
 
             return try await dependencies[singleton: .storage].read { [dependencies] db in
                 try Onboarding.databaseContainsOtherAccountData(
