@@ -40,11 +40,17 @@ extension AppSetup {
         /// Wait for the window to be setup before continuing
         await ensureWindowInitialised()
         
+        /// A launch in the background can wait here until the app is foregrounded, long after the background time ran out and
+        /// cancelled this task, and the database work below would then fail part way through. Stopping first leaves the database
+        /// work for the caller to run again in a new task, and means that whatever state the database is in by then, the failure
+        /// is reported as the cancellation it is
+        try Task.checkCancellation()
+        
         try await completeEnvironmentSetup(loadingViewController: loadingViewController, using: dependencies)
     }
     
     /// The part of `setupEnvironment` which needs the database, split out so it can be run again when the background time runs
-    /// out while the database is suspended part way through it (the rest of `setupEnvironment` must only run once)
+    /// out part way through startup and cancels the setup (the rest of `setupEnvironment` must only run once)
     static func completeEnvironmentSetup(
         loadingViewController: LoadingViewController?,
         using dependencies: Dependencies
