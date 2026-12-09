@@ -1224,6 +1224,67 @@ class SwarmPollerSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a group poll's keys backfill for a keys message loaded before this device held its generation
+        ///
+        /// libSession keeps no bytes for a keys message whose generation is above the newest key this device holds, and lists
+        /// its hash as unretained. It works the list out on every call, so the hash leaves the list once a later poll loads a
+        /// key for that generation. That poll's cursor is already past the message, so only the backfill, which reads with no
+        /// cursor, can bring its bytes back. These tests drive real polls of a member device, merged by a real cache.
+        describe("a group poll's keys backfill for a keys message loaded before this device held its generation") {
+            // MARK: -- does not fetch it while libSession lists it as unretained
+            it("does not fetch it while libSession lists it as unretained") {
+                let poll: SwarmPollerTestFixture.UnretainedSupplementalPoll = try await fixture.stubPollWithUnretainedSupplemental()
+                let groupSwarm: String = fixture.groupId.hexString
+
+                _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                /// These premises show that the poll extended the TTL, so its backfill was eligible to run, and that the
+                /// supplemental is the only keys hash without bytes.
+                expect(fixture.expiresSent.value).to(equal(1))
+                expect(poll.cache.activeHashesByVariant(for: groupSwarm)[.groupKeys])
+                    .to(equal(["HASH-REKEY-1", "HASH-SUPPLEMENT"]))
+                expect(poll.cache.recoverableKeysHashes(for: groupSwarm)).to(equal(["HASH-REKEY-1"]))
+                expect(poll.cache.unretainedKeysHashes(for: groupSwarm)).to(equal(["HASH-SUPPLEMENT"]))
+
+                expect(poll.backfillCursors).to(beEmpty())
+
+                let giveUps: ConfigRecovery.KeysBackfillGiveUps = try await fixture.mockStorage.read { db in
+                    ConfigRecovery.keysBackfillGiveUps(db, swarmPublicKey: groupSwarm)
+                }
+                expect(giveUps.isEmpty).to(beTrue())
+            }
+
+            // MARK: -- fetches it with no cursor once a later poll loads the key for its generation, and saves its bytes
+            it("fetches it with no cursor once a later poll loads the key for its generation, and saves its bytes") {
+                let poll: SwarmPollerTestFixture.UnretainedSupplementalPoll = try await fixture.stubPollWithUnretainedSupplemental()
+                let groupSwarm: String = fixture.groupId.hexString
+
+                _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                /// The rekey that carries this device's key for the supplemental's generation reaches the swarm after the
+                /// supplemental. The next poll is past the TTL cooldown, so it extends the TTL again and its backfill is
+                /// eligible to run.
+                poll.store(hash: "HASH-REKEY-2", data: poll.laterRekey)
+                fixture.advanceTime(by: Network.StorageServer.ConfigTtlExtensionThrottle.cooldown)
+
+                _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                    .toNot(throwError())
+
+                /// The second poll asked only for what came after the supplemental, so it was not offered the supplemental
+                /// again, and it still extended the TTL.
+                expect(poll.pollCursors).to(equal([nil, "HASH-SUPPLEMENT"]))
+                expect(fixture.expiresSent.value).to(equal(2))
+
+                expect(poll.cache.unretainedKeysHashes(for: groupSwarm)).to(beEmpty())
+                expect(poll.backfillCursors).to(equal([nil]))
+                expect(poll.cache.recoverableKeysHashes(for: groupSwarm))
+                    .to(equal(["HASH-REKEY-1", "HASH-SUPPLEMENT", "HASH-REKEY-2"]))
+                await expect { try await fixture.storedKeysDumpContains(poll.supplemental) }.to(beTrue())
+            }
+        }
+
         // MARK: - a group poll's keys backfill under the config TTL cooldown
         ///
         /// The rekey needs a failed backfill and a detection from the same poll, and only a poll that sends the config TTL
@@ -1829,6 +1890,12 @@ private class SwarmPollerTestFixture: FixtureBase {
 
     /// A storage server retrieve sub-response carrying the given messages
     static func retrieveBody(messages: [(hash: String, data: Data)]) -> Data {
+        return "{\"code\":200,\"headers\":{},\"body\":\(retrieveJSON(messages: messages))}".data(using: .utf8)!
+    }
+
+    /// The body of a storage server retrieve response carrying the given messages, which a lone retrieve gets as its whole
+    /// response
+    static func retrieveJSON(messages: [(hash: String, data: Data)]) -> String {
         let items: String = messages
             .map { message in
                 [
@@ -1838,10 +1905,7 @@ private class SwarmPollerTestFixture: FixtureBase {
             }
             .joined(separator: ",")
 
-        return [
-            "{\"code\":200,\"headers\":{},\"body\":{\"messages\":[\(items)],",
-            "\"more\":false,\"hf\":[2,11],\"t\":0}}"
-        ].joined().data(using: .utf8)!
+        return "{\"messages\":[\(items)],\"more\":false,\"hf\":[2,11],\"t\":0}"
     }
 
     /// Answer every request the poll sends with a batch of these retrieve sub-responses, in order
@@ -2215,17 +2279,8 @@ private class SwarmPollerTestFixture: FixtureBase {
                         case .empty, .timesOut: return []
                     }
                 }()
-                let items: String = messages
-                    .map { message in
-                        [
-                            "{\"data\":\"\(message.data.base64EncodedString())\",\"expiration\":9999999999999,",
-                            "\"hash\":\"\(message.hash)\",\"timestamp\":1234567890}"
-                        ].joined()
-                    }
-                    .joined(separator: ",")
-
                 result[next.0.ed25519PubkeyHex] = MockNetwork.response(
-                    data: "{\"messages\":[\(items)],\"more\":false,\"hf\":[2,11],\"t\":0}".data(using: .utf8)!
+                    data: SwarmPollerTestFixture.retrieveJSON(messages: messages).data(using: .utf8)!
                 )
             }
 
@@ -2300,12 +2355,6 @@ private class SwarmPollerTestFixture: FixtureBase {
     /// Any valid X25519 key that isn't ours does; the SOGS test key is one
     static let otherMemberId: String = "05\(TestConstants.serverPublicKey)"
 
-    /// Poll `groupId`'s keys namespace, which receives a supplemental libSession generated for `otherMemberId`, and assert
-    /// the merge counted it as taken in
-    ///
-    /// Each premise is asserted before the outcome, because every one of them failing would also leave the swarm level for
-    /// the wrong reason or not level for an unrelated one: the supplemental must reach the real merge, carry no key for this
-    /// device, and still be retained
     /// Returns the admin's view of `groupId`, with this device and `otherMemberId` as members and no keys yet
     func adminGroupState() throws -> [ConfigDump.Variant: LibSession.Config] {
         let adminState: [ConfigDump.Variant: LibSession.Config] = try LibSession.createGroupState(
@@ -2382,6 +2431,32 @@ private class SwarmPollerTestFixture: FixtureBase {
         }
 
         return realCache
+    }
+
+    /// Gives the user's own group list in `cache` an entry for `groupId`, holding `groupSecretKey` when one is given
+    ///
+    /// The entry is where a request that names no auth of its own takes the group's auth from, and where applying an info
+    /// change records the group's new name.
+    func registerUserGroup(in cache: LibSession.Cache, groupSecretKey: Data? = nil) throws {
+        var userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var userGroupsConf: UnsafeMutablePointer<config_object>?
+        _ = user_groups_init(&userGroupsConf, &userEdSecretKey, nil, 0, nil)
+
+        guard let userGroupsConf: UnsafeMutablePointer<config_object> = userGroupsConf else {
+            throw LibSessionError.unableToCreateConfigObject("userGroups")
+        }
+
+        var userGroup: ugroups_group_info = ugroups_group_info()
+        var cGroupId: [CChar] = groupId.hexString.cString(using: .utf8)!
+        _ = user_groups_get_or_construct_group(userGroupsConf, &userGroup, &cGroupId)
+
+        if let groupSecretKey: Data = groupSecretKey {
+            userGroup.set(\.secretkey, to: groupSecretKey)
+            userGroup.have_secretkey = true
+        }
+
+        _ = user_groups_set_group(userGroupsConf, &userGroup)
+        cache.setConfig(for: .userGroups, sessionId: userSessionId, to: .userGroups(userGroupsConf))
     }
 
     /// This holds what a test needs about a group poll set up by `stubPollWithRejectedKeysMessage`, whose keys response holds a
@@ -2487,19 +2562,7 @@ private class SwarmPollerTestFixture: FixtureBase {
         let cache: LibSession.Cache = realGroupCache(deviceState)
 
         /// Applying an info change updates the group's entry in the user's own group list, so the device needs one
-        var userEdSecretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
-        var userGroupsConf: UnsafeMutablePointer<config_object>?
-        _ = user_groups_init(&userGroupsConf, &userEdSecretKey, nil, 0, nil)
-
-        guard let userGroupsConf: UnsafeMutablePointer<config_object> = userGroupsConf else {
-            throw LibSessionError.unableToCreateConfigObject("userGroups")
-        }
-
-        var userGroup: ugroups_group_info = ugroups_group_info()
-        var cGroupId: [CChar] = groupId.hexString.cString(using: .utf8)!
-        _ = user_groups_get_or_construct_group(userGroupsConf, &userGroup, &cGroupId)
-        _ = user_groups_set_group(userGroupsConf, &userGroup)
-        cache.setConfig(for: .userGroups, sessionId: userSessionId, to: .userGroups(userGroupsConf))
+        try registerUserGroup(in: cache)
 
         let poll: RejectedKeysPoll = RejectedKeysPoll(
             cache: cache,
@@ -2604,17 +2667,176 @@ private class SwarmPollerTestFixture: FixtureBase {
         return (dump?.range(of: message) != nil)
     }
 
-    func assertSupplementalKeepsGroupLevel(asAdmin: Bool) async throws {
-        /// The admin's view builds the group: this device and `otherMemberId` as members, one rekey so both hold a key,
-        /// then the supplemental for `otherMemberId` alone
-        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
-        let rekeyMessage: Data = try rekey(adminState, hash: "HASH-REKEY")
+    /// This holds what a test needs about the group polls set up by `stubPollWithUnretainedSupplemental`
+    ///
+    /// `swarm` is the keys namespace as the swarm holds it, and a test stores to it between polls. Each retrieve is answered
+    /// from it the way the storage server answers, with the messages after the request's cursor, or with every message when
+    /// the request sends no cursor.
+    final class UnretainedSupplementalPoll: @unchecked Sendable {
+        let cache: LibSession.Cache
+        let poller: GroupPoller
+        let supplemental: Data
+        let laterRekey: Data
+        private let lock: NSLock = NSLock()
+        private var _swarm: [(hash: String, data: Data)]
+        private var _pollCursors: [String?] = []
+        private var _backfillCursors: [String?] = []
 
+        init(cache: LibSession.Cache, poller: GroupPoller, swarm: [(hash: String, data: Data)], supplemental: Data, laterRekey: Data) {
+            self.cache = cache
+            self.poller = poller
+            self._swarm = swarm
+            self.supplemental = supplemental
+            self.laterRekey = laterRekey
+        }
+
+        var swarm: [(hash: String, data: Data)] { lock.withLock { _swarm } }
+
+        /// The cursor each poll's keys retrieve sent, in order, with `nil` for a retrieve that sent none
+        var pollCursors: [String?] { lock.withLock { _pollCursors } }
+
+        /// The cursor each of the backfill's reads sent, in order, with `nil` for a read that sent none
+        var backfillCursors: [String?] { lock.withLock { _backfillCursors } }
+
+        func store(hash: String, data: Data) { lock.withLock { _swarm.append((hash: hash, data: data)) } }
+
+        /// Records a retrieve's cursor, and returns the messages the swarm answers it with
+        func retrieve(cursor: String?, byBackfill: Bool) -> [(hash: String, data: Data)] {
+            return lock.withLock {
+                if byBackfill { _backfillCursors.append(cursor) }
+                else { _pollCursors.append(cursor) }
+
+                guard let cursor: String = cursor, let index: Int = _swarm.firstIndex(where: { $0.hash == cursor }) else {
+                    return _swarm
+                }
+
+                return Array(_swarm[(index + 1)...])
+            }
+        }
+    }
+
+    /// Returns the cursor a retrieve request's body sends, or `nil` when it sends none
+    static func cursor(inRequestBody body: String) -> String? {
+        guard
+            let match: Range<String.Index> = body.range(of: "\"last_hash\":\"[^\"]+\"", options: .regularExpression)
+        else { return nil }
+
+        return String(body[match].dropFirst("\"last_hash\":\"".count).dropLast())
+    }
+
+    /// Stubs ordinary polls of `groupId`'s keys namespace by a member device that holds the group's first key, merged by a
+    /// real cache
+    ///
+    /// The admin rekeys twice and then sends a supplemental for `otherMemberId`, which carries the second generation. The
+    /// device loaded the first rekey before the test. The swarm starts with the first rekey and the supplemental, so the
+    /// device loads the supplemental before the rekey that carries its key for that generation, and libSession keeps no
+    /// bytes for it. A test stores the second rekey on the swarm when it wants a poll to load it.
+    ///
+    /// The app is in the foreground, and the swarm is one node that answers both the poll and the backfill. A poll that
+    /// extends the config TTL is told the swarm holds every message, so detection finds nothing missing. The real cache
+    /// replaces the mock one, so nothing may touch `mockLibSessionCache` after this.
+    func stubPollWithUnretainedSupplemental() async throws -> UnretainedSupplementalPoll {
+        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let earlierRekey: Data = try rekey(adminState, hash: "HASH-REKEY-1")
+        let laterRekey: Data = try rekey(adminState, hash: "HASH-REKEY-2")
+        let supplemental: Data = try keySupplement(adminState)
+
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try memberGroupState()
+        try loadKeysMessage(earlierRekey, hash: "HASH-REKEY-1", into: deviceState)
+        let cache: LibSession.Cache = realGroupCache(deviceState)
+
+        /// The backfill does not use the poll's auth. It takes the group's auth from this entry.
+        try registerUserGroup(in: cache, groupSecretKey: Data(hex: SwarmPollerTestFixture.groupSecretKey))
+
+        let poll: UnretainedSupplementalPoll = UnretainedSupplementalPoll(
+            cache: cache,
+            poller: GroupPoller(
+                pollerName: "TestGroupPoller",
+                destination: .swarm(groupId.hexString),
+                swarmDrainStrategy: .limitedReuse(count: 6),
+                namespaces: [.configGroupKeys],
+                failureCount: 0,
+                numConsecutiveEmptyPolls: 0,
+                shouldStoreMessages: true,
+                logStartAndStopCalls: false,
+                customAuthMethod: Authentication.groupAdmin(
+                    groupSessionId: groupId,
+                    ed25519SecretKey: Array(Data(hex: SwarmPollerTestFixture.groupSecretKey))
+                ),
+                key: nil,
+                using: dependencies
+            ),
+            swarm: [(hash: "HASH-REKEY-1", data: earlierRekey), (hash: "HASH-SUPPLEMENT", data: supplemental)],
+            supplemental: supplemental,
+            laterRekey: laterRekey
+        )
+
+        try await insertGroup(expired: false)
+        try await stubPollDependencies()
+        try await mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+        try await mockCrypto
+            .when { $0.verify(.signature(message: .any, publicKey: .any, signature: .any)) }
+            .thenReturn(true)
+        try await mockNetwork.when { try await $0.getSwarm(for: .any, ignoreStrikeCount: .any) }.thenReturn([snode])
+
+        /// A real merge persists the dump, which also replicates it to the notification extension
+        try await mockExtensionHelper
+            .when { $0.replicate(dump: .any, replaceExisting: .any) }
+            .thenReturn(())
+
+        try await mockNetwork
+            .when {
+                try await $0.send(
+                    endpoint: MockEndpoint.any,
+                    destination: .any,
+                    body: .any,
+                    category: .any,
+                    requestTimeout: .any,
+                    overallTimeout: .any
+                )
+            }
+            .thenReturn { [weak self, poll, expiresSent] args -> (info: ResponseInfoType, value: Data?) in
+                let body: String = ((args[2] as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
+                let cursor: String? = SwarmPollerTestFixture.cursor(inRequestBody: body)
+
+                /// The backfill reads with a lone retrieve, and a poll sends a batch
+                guard (args[0] as? Network.StorageServer.Endpoint) != .getMessages else {
+                    let messages: [(hash: String, data: Data)] = poll.retrieve(cursor: cursor, byBackfill: true)
+
+                    return MockNetwork.response(
+                        data: SwarmPollerTestFixture.retrieveJSON(messages: messages).data(using: .utf8)!
+                    )
+                }
+
+                let retrieve: (endpoint: Network.StorageServer.Endpoint, data: Data) = (
+                    endpoint: .getMessages,
+                    data: SwarmPollerTestFixture.retrieveBody(messages: poll.retrieve(cursor: cursor, byBackfill: false))
+                )
+
+                guard let self, body.contains("\"method\":\"expire\"") else {
+                    return MockNetwork.storageServerBatchResponseData(with: [retrieve])
+                }
+
+                expiresSent.increment()
+                return MockNetwork.storageServerBatchResponseData(
+                    with: [(endpoint: .expire, data: self.expireBody(unchanged: Set(poll.swarm.map { $0.hash }))), retrieve]
+                )
+            }
+
+        dependencies.set(cache: .libSession, to: poll.cache)
+
+        return poll
+    }
+
+    /// Returns a supplemental keys message from the admin's view, addressed to `otherMemberId` alone
+    ///
+    /// It carries every key the admin holds, so its generation is the admin's newest.
+    func keySupplement(_ adminState: [ConfigDump.Variant: LibSession.Config]) throws -> Data {
         guard case .groupKeys(let adminKeysConf, _, _) = adminState[.groupKeys] else {
             throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
         }
 
-        let supplemental: Data = try [SwarmPollerTestFixture.otherMemberId].withUnsafeCStrArray { cMemberIds in
+        return try [SwarmPollerTestFixture.otherMemberId].withUnsafeCStrArray { cMemberIds in
             var supplementPtr: UnsafeMutablePointer<UInt8>? = nil
             var supplementLen: Int = 0
 
@@ -2633,6 +2855,20 @@ private class SwarmPollerTestFixture: FixtureBase {
 
             return Data(bytes: supplementPtr, count: supplementLen)
         }
+    }
+
+    /// Poll `groupId`'s keys namespace, which receives a supplemental libSession generated for `otherMemberId`, and assert
+    /// the merge counted it as taken in
+    ///
+    /// Each premise is asserted before the outcome, because every one of them failing would also leave the swarm level for
+    /// the wrong reason or not level for an unrelated one: the supplemental must reach the real merge, carry no key for this
+    /// device, and still be retained
+    func assertSupplementalKeepsGroupLevel(asAdmin: Bool) async throws {
+        /// The admin's view builds the group: this device and `otherMemberId` as members, one rekey so both hold a key,
+        /// then the supplemental for `otherMemberId` alone
+        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let rekeyMessage: Data = try rekey(adminState, hash: "HASH-REKEY")
+        let supplemental: Data = try keySupplement(adminState)
 
         /// The device under test: the admin's own view, or a member view with no group secret
         let deviceState: [ConfigDump.Variant: LibSession.Config] = try (asAdmin ? adminState : memberGroupState())

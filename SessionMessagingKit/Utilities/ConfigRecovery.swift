@@ -350,6 +350,10 @@ public enum ConfigRecovery {
         /// A hash whose bytes libSession dropped under its retention rules is left out as well, because libSession would drop
         /// the fetched bytes again as soon as the message loaded. It is left out before the give-ups are read, so it is never
         /// recorded as a failed attempt either.
+        ///
+        /// The list is read on every attempt rather than kept from an earlier one. A hash leaves it once this device holds a key
+        /// for its generation, and by then the poll's cursor is past the message, so this backfill is the only way left to
+        /// fetch its bytes.
         let bytesAbsent: Set<String> = dependencies.mutate(cache: .libSession) { cache in
             cache.activeHashesByVariant(for: swarmPublicKey)[.groupKeys, default: []]
                 .subtracting(cache.recoverableKeysHashes(for: swarmPublicKey))
