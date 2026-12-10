@@ -312,7 +312,8 @@ public actor ImageDataManager: ImageDataManagerType {
         sourceHeight: Int,
         maxDimensionInPixels: CGFloat? = nil,
         customLoaderGenerator: (() async -> AsyncLoadStream.Loader?)? = nil,
-        availableMemory: @escaping @Sendable () -> Int? = { ImageDataManager.availableMemory() }
+        availableMemory: @escaping @Sendable () -> Int? = { ImageDataManager.availableMemory() },
+        canAllocate: @escaping @Sendable (Int) -> Bool = { ImageDataManager.canAllocate(byteCount: $0) }
     ) async -> FrameBuffer? {
         /// Get the number of frames in the image
         let count: Int = CGImageSourceGetCount(source)
@@ -334,7 +335,8 @@ public actor ImageDataManager: ImageDataManagerType {
         /// in order to avoid this we check if the estimated pre-decoded image RAM usage is smaller than `80%` of the currently
         /// available RAM and if not we just rely on lazy `UIImage` loading and the OS
         let hasEnoughMemoryToDecode: @Sendable () -> Bool = {
-            hasMemoryToDecode(sourceWidth: sourceWidth, sourceHeight: sourceHeight, availableMemory: availableMemory())
+            hasMemoryToDecode(sourceWidth: sourceWidth, sourceHeight: sourceHeight, availableMemory: availableMemory()) &&
+            canAllocate(sourceWidth * sourceHeight * 4)
         }
         
         guard hasEnoughMemoryToDecode() else {
@@ -494,6 +496,20 @@ public actor ImageDataManager: ImageDataManagerType {
         #else
         return os_proc_available_memory()
         #endif
+    }
+    
+    /// `os_proc_available_memory` only reports how far the app is from its memory limit, but an allocation can also fail
+    /// because the app's address space has no free block that large (crash logs show ImageIO's canvas allocation failing
+    /// straight after the available memory check passed), so try to allocate a block of the same size and free it straight
+    /// away
+    ///
+    /// **Note:** Large allocations are mapped lazily so this doesn't touch the pages
+    internal static func canAllocate(byteCount: Int) -> Bool {
+        guard byteCount > 0 else { return true }
+        guard let pointer: UnsafeMutableRawPointer = malloc(byteCount) else { return false }
+        
+        free(pointer)
+        return true
     }
     
     private static func createCGImage(

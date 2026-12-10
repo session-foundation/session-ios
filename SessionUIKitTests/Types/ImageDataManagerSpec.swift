@@ -63,7 +63,17 @@ class ImageDataManagerSpec: AsyncSpec {
             return { (checks.increment() <= count ? plentyOfMemory : 0) }
         }
         
-        func loadAllFrames(availableMemory: @escaping @Sendable () -> Int?) async -> ImageDataManager.FrameBuffer? {
+        /// Allows the first `count` allocation checks and refuses the rest
+        func allocationsFailing(after count: Int) -> @Sendable (Int) -> Bool {
+            let checks: Counter = Counter()
+            
+            return { _ in (checks.increment() <= count) }
+        }
+        
+        func loadAllFrames(
+            availableMemory: @escaping @Sendable () -> Int?,
+            canAllocate: @escaping @Sendable (Int) -> Bool = { _ in true }
+        ) async -> ImageDataManager.FrameBuffer? {
             guard let source: CGImageSource = makeAnimatedSource() else { return nil }
             
             let buffer: ImageDataManager.FrameBuffer? = await ImageDataManager.createBuffer(
@@ -71,7 +81,8 @@ class ImageDataManagerSpec: AsyncSpec {
                 orientation: .up,
                 sourceWidth: frameSize,
                 sourceHeight: frameSize,
-                availableMemory: availableMemory
+                availableMemory: availableMemory,
+                canAllocate: canAllocate
             )
             _ = await buffer?.stream.first(where: { $0 == .completed })
             
@@ -104,6 +115,24 @@ class ImageDataManagerSpec: AsyncSpec {
                 }
             }
             
+            // MARK: -- when checking whether a canvas sized block can be allocated
+            context("when checking whether a canvas sized block can be allocated") {
+                // MARK: ---- succeeds for a block that fits
+                it("succeeds for a block that fits") {
+                    expect(ImageDataManager.canAllocate(byteCount: (1000 * 1000 * 4))).to(beTrue())
+                }
+                
+                // MARK: ---- fails for a block larger than the address space
+                it("fails for a block larger than the address space") {
+                    expect(ImageDataManager.canAllocate(byteCount: Int.max)).to(beFalse())
+                }
+                
+                // MARK: ---- treats an empty canvas as allocatable
+                it("treats an empty canvas as allocatable") {
+                    expect(ImageDataManager.canAllocate(byteCount: 0)).to(beTrue())
+                }
+            }
+            
             // MARK: -- when loading an animated image
             context("when loading an animated image") {
                 // MARK: ---- decodes every frame when there is enough memory
@@ -121,6 +150,18 @@ class ImageDataManagerSpec: AsyncSpec {
                     let buffer: ImageDataManager.FrameBuffer? = await loadAllFrames(availableMemory: memoryRunningOut(after: 5))
                     
                     expect(buffer?.frameCount).to(equal(frameCount))
+                    expect(buffer?.isComplete).to(beTrue())
+                    expect(loadedFrameIndexes(in: buffer)).to(equal([0, 1, 2, 3, 4]))
+                }
+                
+                // MARK: ---- stops decoding when a canvas sized block can't be allocated
+                it("stops decoding when a canvas sized block can't be allocated") {
+                    /// Plenty of memory below the limit, but the address space has no room after five checks
+                    let buffer: ImageDataManager.FrameBuffer? = await loadAllFrames(
+                        availableMemory: { plentyOfMemory },
+                        canAllocate: allocationsFailing(after: 5)
+                    )
+                    
                     expect(buffer?.isComplete).to(beTrue())
                     expect(loadedFrameIndexes(in: buffer)).to(equal([0, 1, 2, 3, 4]))
                 }
