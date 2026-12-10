@@ -1285,6 +1285,93 @@ class SwarmPollerSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a group poll loading supplementals against the newest generation
+        ///
+        /// libSession asks an admin to rekey once enough supplementals against the newest generation hold more bytes than that
+        /// generation's full rekey message, and it doesn't ask again while that rekey is pending. It counts only supplementals
+        /// whose bytes it holds, so an admin sees its own supplementals once it loads them back from the swarm. These tests
+        /// drive real polls, merged by a real cache, and store one supplemental on the swarm after another.
+        describe("a group poll loading supplementals against the newest generation") {
+            // MARK: -- as the admin who issued them
+            context("as the admin who issued them") {
+                // MARK: ---- rekeys once they outweigh the rekey, pushes it, and does not rekey again before it comes back
+                it("rekeys once they outweigh the rekey, pushes it, and does not rekey again before it comes back") {
+                    let poll: SwarmPollerTestFixture.SupplementalsPoll = try await fixture.stubPollsLoadingSupplementals(
+                        asAdmin: true
+                    )
+                    let groupSwarm: String = fixture.groupId.hexString
+                    let threshold: Int = poll.supplementalsForRekey
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The first poll loaded back every supplemental but the last two, which is one too few for a rekey
+                    expect(poll.cache.recoverableKeysHashes(for: groupSwarm).count).to(equal(threshold))
+                    expect(poll.pendingKeysMessage).to(beNil())
+                    expect(poll.keysPush(groupSwarm: groupSwarm)).to(beEmpty())
+
+                    poll.store(hash: "HASH-SUPPLEMENT-\(threshold)", data: poll.supplementals[threshold - 1])
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The rekey stays pending until it comes back from the swarm, so the newest key held is unchanged. It is
+                    /// what the config sync pushes for the group's keys, and a config sync is queued.
+                    let pendingRekey: Data = try require(poll.pendingKeysMessage).toNot(beNil())
+                    expect(poll.currentGeneration).to(equal(0))
+                    expect(poll.keysPush(groupSwarm: groupSwarm)).to(equal([pendingRekey]))
+                    await expect { poll.queuedJobs.filter { $0.variant == .configurationSync }.map { $0.threadId } }
+                        .toEventually(contain(groupSwarm))
+
+                    poll.store(hash: "HASH-SUPPLEMENT-\(threshold + 1)", data: poll.supplementals[threshold])
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The third poll merged another supplemental, and the rekey left pending is still the first one
+                    expect(poll.pollCursors)
+                        .to(equal([nil, "HASH-SUPPLEMENT-\(threshold - 1)", "HASH-SUPPLEMENT-\(threshold)"]))
+                    expect(poll.cache.recoverableKeysHashes(for: groupSwarm))
+                        .to(contain("HASH-SUPPLEMENT-\(threshold + 1)"))
+                    expect(poll.pendingKeysMessage).to(equal(pendingRekey))
+                    expect(poll.keysPush(groupSwarm: groupSwarm)).to(equal([pendingRekey]))
+                }
+            }
+
+            // MARK: -- as a member
+            context("as a member") {
+                // MARK: ---- never rekeys
+                it("never rekeys") {
+                    let poll: SwarmPollerTestFixture.SupplementalsPoll = try await fixture.stubPollsLoadingSupplementals(
+                        asAdmin: false
+                    )
+                    let groupSwarm: String = fixture.groupId.hexString
+                    let threshold: Int = poll.supplementalsForRekey
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    for index in [threshold, threshold + 1] {
+                        poll.store(hash: "HASH-SUPPLEMENT-\(index)", data: poll.supplementals[index - 1])
+
+                        _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                            .toNot(throwError())
+                    }
+
+                    /// The member loaded the rekey's key and kept every supplemental's bytes, so it holds what an admin would
+                    /// rekey on
+                    expect(poll.currentGeneration).to(equal(0))
+                    expect(poll.cache.recoverableKeysHashes(for: groupSwarm).count).to(equal(threshold + 2))
+
+                    /// The last merge finished, because it saved the dump with the last supplemental in it
+                    await expect { try await fixture.storedKeysDumpContains(poll.supplementals[threshold]) }.to(beTrue())
+
+                    expect(poll.pendingKeysMessage).to(beNil())
+                    expect(poll.queuedJobs.map { $0.variant }).toNot(contain(.configurationSync))
+                }
+            }
+        }
+
         // MARK: - a group poll's keys backfill under the config TTL cooldown
         ///
         /// The rekey needs a failed backfill and a detection from the same poll, and only a poll that sends the config TTL
@@ -2567,22 +2654,7 @@ private class SwarmPollerTestFixture: FixtureBase {
         let poll: RejectedKeysPoll = RejectedKeysPoll(
             cache: cache,
             deviceState: deviceState,
-            poller: GroupPoller(
-                pollerName: "TestGroupPoller",
-                destination: .swarm(groupId.hexString),
-                swarmDrainStrategy: .limitedReuse(count: 6),
-                namespaces: [.configGroupKeys, .configGroupInfo, .configGroupMembers],
-                failureCount: 0,
-                numConsecutiveEmptyPolls: 0,
-                shouldStoreMessages: true,
-                logStartAndStopCalls: false,
-                customAuthMethod: Authentication.groupAdmin(
-                    groupSessionId: groupId,
-                    ed25519SecretKey: Array(Data(hex: SwarmPollerTestFixture.groupSecretKey))
-                ),
-                key: nil,
-                using: dependencies
-            ),
+            poller: groupAdminPoller(namespaces: [.configGroupKeys, .configGroupInfo, .configGroupMembers]),
             earlierRekey: earlierRekey,
             rejectedMessage: earlierRekey + Data("e".utf8),
             laterRekey: laterRekey,
@@ -2667,27 +2739,50 @@ private class SwarmPollerTestFixture: FixtureBase {
         return (dump?.range(of: message) != nil)
     }
 
-    /// This holds what a test needs about the group polls set up by `stubPollWithUnretainedSupplemental`
+    /// Returns a poll of `groupId`'s `namespaces` that stores what it receives and signs with the group's own key
+    func groupAdminPoller(namespaces: [Network.StorageServer.Namespace]) -> GroupPoller {
+        return GroupPoller(
+            pollerName: "TestGroupPoller",
+            destination: .swarm(groupId.hexString),
+            swarmDrainStrategy: .limitedReuse(count: 6),
+            namespaces: namespaces,
+            failureCount: 0,
+            numConsecutiveEmptyPolls: 0,
+            shouldStoreMessages: true,
+            logStartAndStopCalls: false,
+            customAuthMethod: Authentication.groupAdmin(
+                groupSessionId: groupId,
+                ed25519SecretKey: Array(Data(hex: SwarmPollerTestFixture.groupSecretKey))
+            ),
+            key: nil,
+            using: dependencies
+        )
+    }
+
+    /// This holds what a test needs about ordinary polls of `groupId`'s keys namespace set up by `stubForegroundKeysPolls`
     ///
     /// `swarm` is the keys namespace as the swarm holds it, and a test stores to it between polls. Each retrieve is answered
     /// from it the way the storage server answers, with the messages after the request's cursor, or with every message when
     /// the request sends no cursor.
-    final class UnretainedSupplementalPoll: @unchecked Sendable {
+    class KeysSwarmPoll: @unchecked Sendable {
         let cache: LibSession.Cache
+        let deviceState: [ConfigDump.Variant: LibSession.Config]
         let poller: GroupPoller
-        let supplemental: Data
-        let laterRekey: Data
         private let lock: NSLock = NSLock()
         private var _swarm: [(hash: String, data: Data)]
         private var _pollCursors: [String?] = []
         private var _backfillCursors: [String?] = []
 
-        init(cache: LibSession.Cache, poller: GroupPoller, swarm: [(hash: String, data: Data)], supplemental: Data, laterRekey: Data) {
+        init(
+            cache: LibSession.Cache,
+            deviceState: [ConfigDump.Variant: LibSession.Config],
+            poller: GroupPoller,
+            swarm: [(hash: String, data: Data)]
+        ) {
             self.cache = cache
+            self.deviceState = deviceState
             self.poller = poller
             self._swarm = swarm
-            self.supplemental = supplemental
-            self.laterRekey = laterRekey
         }
 
         var swarm: [(hash: String, data: Data)] { lock.withLock { _swarm } }
@@ -2724,52 +2819,14 @@ private class SwarmPollerTestFixture: FixtureBase {
         return String(body[match].dropFirst("\"last_hash\":\"".count).dropLast())
     }
 
-    /// Stubs ordinary polls of `groupId`'s keys namespace by a member device that holds the group's first key, merged by a
-    /// real cache
-    ///
-    /// The admin rekeys twice and then sends a supplemental for `otherMemberId`, which carries the second generation. The
-    /// device loaded the first rekey before the test. The swarm starts with the first rekey and the supplemental, so the
-    /// device loads the supplemental before the rekey that carries its key for that generation, and libSession keeps no
-    /// bytes for it. A test stores the second rekey on the swarm when it wants a poll to load it.
+    /// Stubs ordinary polls of `groupId`'s keys namespace answered from `poll`'s swarm, and merged by `poll`'s real cache
     ///
     /// The app is in the foreground, and the swarm is one node that answers both the poll and the backfill. A poll that
     /// extends the config TTL is told the swarm holds every message, so detection finds nothing missing. The real cache
     /// replaces the mock one, so nothing may touch `mockLibSessionCache` after this.
-    func stubPollWithUnretainedSupplemental() async throws -> UnretainedSupplementalPoll {
-        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
-        let earlierRekey: Data = try rekey(adminState, hash: "HASH-REKEY-1")
-        let laterRekey: Data = try rekey(adminState, hash: "HASH-REKEY-2")
-        let supplemental: Data = try keySupplement(adminState)
-
-        let deviceState: [ConfigDump.Variant: LibSession.Config] = try memberGroupState()
-        try loadKeysMessage(earlierRekey, hash: "HASH-REKEY-1", into: deviceState)
-        let cache: LibSession.Cache = realGroupCache(deviceState)
-
+    func stubForegroundKeysPolls(_ poll: KeysSwarmPoll) async throws {
         /// The backfill does not use the poll's auth. It takes the group's auth from this entry.
-        try registerUserGroup(in: cache, groupSecretKey: Data(hex: SwarmPollerTestFixture.groupSecretKey))
-
-        let poll: UnretainedSupplementalPoll = UnretainedSupplementalPoll(
-            cache: cache,
-            poller: GroupPoller(
-                pollerName: "TestGroupPoller",
-                destination: .swarm(groupId.hexString),
-                swarmDrainStrategy: .limitedReuse(count: 6),
-                namespaces: [.configGroupKeys],
-                failureCount: 0,
-                numConsecutiveEmptyPolls: 0,
-                shouldStoreMessages: true,
-                logStartAndStopCalls: false,
-                customAuthMethod: Authentication.groupAdmin(
-                    groupSessionId: groupId,
-                    ed25519SecretKey: Array(Data(hex: SwarmPollerTestFixture.groupSecretKey))
-                ),
-                key: nil,
-                using: dependencies
-            ),
-            swarm: [(hash: "HASH-REKEY-1", data: earlierRekey), (hash: "HASH-SUPPLEMENT", data: supplemental)],
-            supplemental: supplemental,
-            laterRekey: laterRekey
-        )
+        try registerUserGroup(in: poll.cache, groupSecretKey: Data(hex: SwarmPollerTestFixture.groupSecretKey))
 
         try await insertGroup(expired: false)
         try await stubPollDependencies()
@@ -2824,19 +2881,197 @@ private class SwarmPollerTestFixture: FixtureBase {
             }
 
         dependencies.set(cache: .libSession, to: poll.cache)
+    }
+
+    /// This holds what a test needs about the group polls set up by `stubPollWithUnretainedSupplemental`
+    final class UnretainedSupplementalPoll: KeysSwarmPoll, @unchecked Sendable {
+        let supplemental: Data
+        let laterRekey: Data
+
+        init(
+            cache: LibSession.Cache,
+            deviceState: [ConfigDump.Variant: LibSession.Config],
+            poller: GroupPoller,
+            swarm: [(hash: String, data: Data)],
+            supplemental: Data,
+            laterRekey: Data
+        ) {
+            self.supplemental = supplemental
+            self.laterRekey = laterRekey
+
+            super.init(cache: cache, deviceState: deviceState, poller: poller, swarm: swarm)
+        }
+    }
+
+    /// Stubs ordinary polls of `groupId`'s keys namespace by a member device that holds the group's first key, merged by a
+    /// real cache
+    ///
+    /// The admin rekeys twice and then sends a supplemental for `otherMemberId`, which carries the second generation. The
+    /// device loaded the first rekey before the test. The swarm starts with the first rekey and the supplemental, so the
+    /// device loads the supplemental before the rekey that carries its key for that generation, and libSession keeps no
+    /// bytes for it. A test stores the second rekey on the swarm when it wants a poll to load it.
+    func stubPollWithUnretainedSupplemental() async throws -> UnretainedSupplementalPoll {
+        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let earlierRekey: Data = try rekey(adminState, hash: "HASH-REKEY-1")
+        let laterRekey: Data = try rekey(adminState, hash: "HASH-REKEY-2")
+        let supplemental: Data = try keySupplement(adminState)
+
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try memberGroupState()
+        try loadKeysMessage(earlierRekey, hash: "HASH-REKEY-1", into: deviceState)
+
+        let poll: UnretainedSupplementalPoll = UnretainedSupplementalPoll(
+            cache: realGroupCache(deviceState),
+            deviceState: deviceState,
+            poller: groupAdminPoller(namespaces: [.configGroupKeys]),
+            swarm: [(hash: "HASH-REKEY-1", data: earlierRekey), (hash: "HASH-SUPPLEMENT", data: supplemental)],
+            supplemental: supplemental,
+            laterRekey: laterRekey
+        )
+        try await stubForegroundKeysPolls(poll)
 
         return poll
     }
 
-    /// Returns a supplemental keys message from the admin's view, addressed to `otherMemberId` alone
+    /// This holds what a test needs about the group polls set up by `stubPollsLoadingSupplementals`
+    final class SupplementalsPoll: KeysSwarmPoll, @unchecked Sendable {
+        let rekeyMessage: Data
+        let supplementals: [Data]
+        let supplementalsForRekey: Int
+        private let jobsLock: NSLock = NSLock()
+        private var _queuedJobs: [Job] = []
+
+        init(
+            cache: LibSession.Cache,
+            deviceState: [ConfigDump.Variant: LibSession.Config],
+            poller: GroupPoller,
+            swarm: [(hash: String, data: Data)],
+            rekeyMessage: Data,
+            supplementals: [Data],
+            supplementalsForRekey: Int
+        ) {
+            self.rekeyMessage = rekeyMessage
+            self.supplementals = supplementals
+            self.supplementalsForRekey = supplementalsForRekey
+
+            super.init(cache: cache, deviceState: deviceState, poller: poller, swarm: swarm)
+        }
+
+        /// The jobs queued since the polls were stubbed, in order
+        var queuedJobs: [Job] { jobsLock.withLock { _queuedJobs } }
+
+        func append(job: Job) { jobsLock.withLock { _queuedJobs.append(job) } }
+
+        /// Returns the keys message a rekey on this device left for the config push, or `nil` when no rekey is pending
+        var pendingKeysMessage: Data? {
+            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return nil }
+
+            var pendingPtr: UnsafePointer<UInt8>? = nil
+            var pendingLen: Int = 0
+
+            guard
+                groups_keys_pending_config(keysConf, &pendingPtr, &pendingLen),
+                let pendingPtr: UnsafePointer<UInt8> = pendingPtr
+            else { return nil }
+
+            return Data(bytes: pendingPtr, count: pendingLen)
+        }
+
+        /// Returns the keys messages the config sync would push for `groupSwarm`
+        func keysPush(groupSwarm: String) -> [Data] {
+            return ((try? cache.pendingPushes(swarmPublicKey: groupSwarm))?.pushData ?? [])
+                .filter { $0.variant == .groupKeys }
+                .flatMap { $0.data }
+        }
+
+        /// Returns the generation of the newest key this device holds
+        var currentGeneration: Int {
+            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return Int.min }
+
+            return Int(groups_keys_current_generation(keysConf))
+        }
+    }
+
+    /// Returns a valid session id for a member invited after the group was built, distinct for each `index`, and not this
+    /// device's or `otherMemberId`
+    static func invitedMemberId(_ index: Int) -> String {
+        return "05\(String(format: "%02x", index + 1))\(TestConstants.serverPublicKey.dropFirst(2))"
+    }
+
+    /// The fewest supplementals against the newest generation that libSession counts towards a rekey, which libSession names
+    /// `Keys::REKEY_MIN_SUPPLEMENTALS`
+    static let fewestSupplementalsForRekey: Int = 5
+
+    /// Stubs ordinary polls of `groupId`'s keys namespace by the admin who issued supplementals, or by a member, merged by a
+    /// real cache
+    ///
+    /// The admin rekeys once, loads the rekey back, and then issues a supplemental for one new member after another, the way
+    /// inviting each with access to history does, until there are enough of them, holding more bytes than the rekey, for
+    /// libSession to ask for a rekey, and then one more. Each supplemental is for a different member because libSession
+    /// builds identical bytes for identical supplementals and counts them as one message. The swarm starts with the rekey
+    /// and every supplemental but the last two, and a test stores those when it wants a poll to load them. The admin device
+    /// is the admin's own view, which holds no supplemental until a poll loads it back. The member device holds nothing
+    /// until a poll loads the rekey.
+    ///
+    /// The job runner keeps each job a merge queues.
+    func stubPollsLoadingSupplementals(asAdmin: Bool) async throws -> SupplementalsPoll {
+        let adminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let rekeyMessage: Data = try rekey(adminState, hash: "HASH-REKEY")
+        var supplementals: [Data] = []
+
+        while
+            supplementals.count < SwarmPollerTestFixture.fewestSupplementalsForRekey ||
+            supplementals.map({ $0.count }).reduce(0, +) <= rekeyMessage.count
+        {
+            supplementals.append(try keySupplement(adminState, for: SwarmPollerTestFixture.invitedMemberId(supplementals.count)))
+        }
+
+        let supplementalsForRekey: Int = supplementals.count
+        supplementals.append(try keySupplement(adminState, for: SwarmPollerTestFixture.invitedMemberId(supplementals.count)))
+
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try (asAdmin ? adminState : memberGroupState())
+        let poll: SupplementalsPoll = SupplementalsPoll(
+            cache: realGroupCache(deviceState),
+            deviceState: deviceState,
+            poller: groupAdminPoller(namespaces: [.configGroupKeys]),
+            swarm: [(hash: "HASH-REKEY", data: rekeyMessage)] + supplementals
+                .prefix(supplementalsForRekey - 1)
+                .enumerated()
+                .map { index, data in (hash: "HASH-SUPPLEMENT-\(index + 1)", data: data) },
+            rekeyMessage: rekeyMessage,
+            supplementals: supplementals,
+            supplementalsForRekey: supplementalsForRekey
+        )
+        try await stubForegroundKeysPolls(poll)
+
+        let jobRunner: MockJobRunner = MockJobRunner.create(using: dependencies)
+        dependencies.set(singleton: .jobRunner, to: jobRunner)
+        try await jobRunner
+            .when { await $0.jobsMatching(filters: .any) }
+            .thenReturn([:])
+        try await jobRunner
+            .when { $0.add(.any, job: .any, initialDependencies: .any) }
+            .thenReturn { [poll] args in
+                guard let job: Job = args[1] as? Job else { return nil }
+
+                poll.append(job: job)
+                return job
+            }
+
+        return poll
+    }
+
+    /// Returns a supplemental keys message from the admin's view, addressed to `memberId` alone
     ///
     /// It carries every key the admin holds, so its generation is the admin's newest.
-    func keySupplement(_ adminState: [ConfigDump.Variant: LibSession.Config]) throws -> Data {
+    func keySupplement(
+        _ adminState: [ConfigDump.Variant: LibSession.Config],
+        for memberId: String = SwarmPollerTestFixture.otherMemberId
+    ) throws -> Data {
         guard case .groupKeys(let adminKeysConf, _, _) = adminState[.groupKeys] else {
             throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
         }
 
-        return try [SwarmPollerTestFixture.otherMemberId].withUnsafeCStrArray { cMemberIds in
+        return try [memberId].withUnsafeCStrArray { cMemberIds in
             var supplementPtr: UnsafeMutablePointer<UInt8>? = nil
             var supplementLen: Int = 0
 
@@ -2919,22 +3154,7 @@ private class SwarmPollerTestFixture: FixtureBase {
                 }
             }
 
-        let poller: GroupPoller = GroupPoller(
-            pollerName: "TestGroupPoller",
-            destination: .swarm(groupId.hexString),
-            swarmDrainStrategy: .limitedReuse(count: 6),
-            namespaces: [.configGroupKeys],
-            failureCount: 0,
-            numConsecutiveEmptyPolls: 0,
-            shouldStoreMessages: true,
-            logStartAndStopCalls: false,
-            customAuthMethod: Authentication.groupAdmin(
-                groupSessionId: groupId,
-                ed25519SecretKey: Array(Data(hex: SwarmPollerTestFixture.groupSecretKey))
-            ),
-            key: nil,
-            using: dependencies
-        )
+        let poller: GroupPoller = groupAdminPoller(namespaces: [.configGroupKeys])
 
         _ = try await require { try await poller.poll(forceSynchronousProcessing: false) }.toNot(throwError())
 
