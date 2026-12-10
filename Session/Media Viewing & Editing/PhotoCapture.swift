@@ -597,6 +597,20 @@ class PhotoCaptureOutputAdaptee: NSObject, ImageCaptureOutput {
     func takePhoto(delegate: CaptureOutputDelegate) {
         delegate.assertIsOnSessionQueue()
 
+        /// `capturePhoto` throws an Objective-C exception (which we can't catch) if there is no active and enabled video
+        /// connection, which can happen if the camera is interrupted (eg. when multitasking on an iPad)
+        guard
+            let connection: AVCaptureConnection = photoOutput.connection(with: .video),
+            connection.isActive,
+            connection.isEnabled
+        else {
+            Log.error("[PhotoCaptureOutputAdaptee] Unable to capture photo due to inactive video connection")
+            DispatchQueue.main.async { [weak delegate] in
+                delegate?.captureOutputDidFinishProcessing(photoData: nil, error: PhotoCaptureError.captureFailed)
+            }
+            return
+        }
+
         let settings = buildCaptureSettings()
 
         let photoProcessor = PhotoProcessor(delegate: delegate, completion: { [weak self] in
@@ -615,7 +629,10 @@ class PhotoCaptureOutputAdaptee: NSObject, ImageCaptureOutput {
 
     private func buildCaptureSettings() -> AVCapturePhotoSettings {
         let photoSettings = AVCapturePhotoSettings()
-        photoSettings.flashMode = flashMode
+
+        /// `capturePhoto` throws an Objective-C exception if the flash mode isn't supported by the current device (eg. a
+        /// camera without a flash) so fall back to `off` in that case
+        photoSettings.flashMode = (photoOutput.supportedFlashModes.contains(flashMode) ? flashMode : .off)
 
         photoSettings.isAutoStillImageStabilizationEnabled =
             photoOutput.isStillImageStabilizationSupported
