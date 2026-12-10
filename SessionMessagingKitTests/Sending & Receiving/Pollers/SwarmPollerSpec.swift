@@ -701,6 +701,30 @@ class SwarmPollerSpec: AsyncSpec {
                         .to(beFalse())
                 }
 
+                // MARK: ---- stays withdrawn after an ordinary poll that takes in everything it fetched
+                it("stays withdrawn after an ordinary poll that takes in everything it fetched") {
+                    /// The first re-fetch loses a message again, so the next poll falls inside the deferral and is an ordinary
+                    /// one
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    try await fixture.storeUserCursor("PROFILE-CURSOR-2", namespace: .configUserProfile)
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+
+                    /// It merges a new config message completely, in the poll, but it started from the cursor, so it was
+                    /// never offered the message that failed
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some("PROFILE-CURSOR-2")))
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .wasCalled(atLeast: 3, timeout: .milliseconds(500))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                }
+
                 // MARK: ---- re-fetches again only once the deferral has passed, and a quiet poll before then stays withdrawn
                 it("re-fetches again only once the deferral has passed, and a quiet poll before then stays withdrawn") {
                     let start: Date = fixture.dependencies.dateNow

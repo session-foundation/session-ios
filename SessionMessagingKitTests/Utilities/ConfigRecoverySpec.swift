@@ -333,11 +333,11 @@ class ConfigRecoverySpec: AsyncSpec {
                     await expect { await fixture.claim(["H2"]) }.to(equal(["H2"]))
                 }
 
-                // MARK: ---- keeps a lossy merge disqualifying for the rest of the session
-                it("keeps a lossy merge disqualifying for the rest of the session") {
+                // MARK: ---- keeps a lossy merge disqualifying however many level marks follow it
+                it("keeps a lossy merge disqualifying however many level marks follow it") {
                     /// The case a per-poll fix misses. A config message which parsed but failed to merge has already had its
-                    /// `lastHash` advanced past it, so it is never offered again - which means the very next poll returns no
-                    /// config messages and marks the swarm level. Correcting only the poll where the failure happened leaves
+                    /// `lastHash` advanced past it, so no ordinary poll offers it again - which means the very next poll returns
+                    /// no config messages and marks the swarm level. Correcting only the poll where the failure happened leaves
                     /// the wrong state one poll later, indistinguishable from a clean history
                     await fixture.store.markMergeIncompleteForSwarm(swarmPublicKey: fixture.userSwarm)
                     await fixture.markLevel(fixture.userSwarm)
