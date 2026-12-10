@@ -1191,8 +1191,20 @@ public extension Interaction {
     
     /// Records a message the user has just sent toward the recovery password banner. Community messages are excluded because
     /// the community's server keeps them, so they are not what is lost along with this device
-    static func recordSentMessageForSeedBanner(_ db: ObservingDatabase, threadVariant: SessionThread.Variant) {
+    ///
+    /// **Note:** Call this for messages the user writes and sends, not for resends, reactions or control messages
+    static func recordSentMessageForSeedBanner(
+        _ db: ObservingDatabase,
+        threadVariant: SessionThread.Variant,
+        using dependencies: Dependencies
+    ) {
         guard threadVariant != .community else { return }
+        
+        /// Nothing more needs counting once the banner has been earned or the recovery password has been viewed
+        let isNoLongerNeeded: Bool = dependencies.mutate(cache: .libSession) { cache in
+            cache.get(.hasViewedSeed) || cache.get(.hasReachedSeedBannerThreshold)
+        }
+        guard !isNoLongerNeeded else { return }
         
         let currentCount: Int = (db[.seedBannerSentMessageCount] ?? 0)
         guard currentCount < seedBannerSentMessageThreshold else { return }
