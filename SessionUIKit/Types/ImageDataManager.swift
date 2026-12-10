@@ -901,10 +901,21 @@ public extension ImageDataManager {
         }
 
         fileprivate func markComplete() {
+            /// A cancelled loader stops partway, so it mustn't mark the frames as complete (`loadCancelled` has already reset the
+            /// state so the next request starts a new loader)
+            guard !Task.isCancelled else { return }
+            
             lock.lock()
             defer { lock.unlock() }
             
             _isComplete = true
+            _isLoading = false
+        }
+        
+        fileprivate func loadCancelled() {
+            lock.lock()
+            defer { lock.unlock() }
+            
             _isLoading = false
         }
         
@@ -1186,7 +1197,8 @@ public actor AsyncLoadStream {
     }
     
     public func send(_ event: ImageDataManager.AsyncLoadEvent) {
-        guard !isFinished else { return }
+        /// Ignore a cancelled loader (it may still be unwinding after a new loader has started)
+        guard !isFinished && !Task.isCancelled else { return }
         
         lastEvent = event
         continuations.values.forEach { $0.yield(event) }
@@ -1199,6 +1211,10 @@ public actor AsyncLoadStream {
     }
     
     public func cancel() {
+        /// The loader calls this once it sees it was cancelled, by which point a new loader may have started, so it mustn't end
+        /// the new loader's stream
+        guard !Task.isCancelled else { return }
+        
         loadingTask?.cancel()
         loadingTask = nil
         continuations.values.forEach { $0.finish() }
@@ -1217,8 +1233,13 @@ public actor AsyncLoadStream {
         
         /// When last observer removed, trigger purge check
         if continuations.isEmpty {
-            loadingTask?.cancel()
-            loadingTask = nil
+            /// If the load hadn't finished then the frame buffer needs to know it stopped, otherwise it still thinks it's loading
+            /// and never starts a new loader, leaving the image stuck on the frames it had
+            if let loadingTask {
+                loadingTask.cancel()
+                self.loadingTask = nil
+                frameBuffer?.loadCancelled()
+            }
             
             Task.detached { [weak frameBuffer] in
                 frameBuffer?.purgeIfNeeded()

@@ -38,6 +38,27 @@ class FrameBufferSpec: AsyncSpec {
                 
                 expect(loaderStarts.value).to(equal(1))
             }
+            
+            // MARK: -- starts a new loader after the last observer cancels an unfinished one
+            it("starts a new loader after the last observer cancels an unfinished one") {
+                let loaderStarts: LoaderStartCounter = LoaderStartCounter()
+                let buffer: ImageDataManager.FrameBuffer = makeBuffer(loaderStarts: loaderStarts)
+                
+                /// Observe the stream (as a displayed image does), then stop observing before the load finishes (as when a cell
+                /// is scrolled off screen)
+                let observer: Task<Void, Never> = Task {
+                    for await _ in buffer.stream {}
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+                observer.cancel()
+                try? await Task.sleep(for: .milliseconds(200))
+                
+                /// Showing the image again should load the remaining frames
+                _ = buffer.getFrame(at: 1)
+                try? await Task.sleep(for: .milliseconds(200))
+                
+                expect(loaderStarts.value).to(equal(2))
+            }
         }
     }
 }
