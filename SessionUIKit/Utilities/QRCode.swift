@@ -35,8 +35,11 @@ public enum QRCode {
         }
         
         let image: UIImage = createImage(for: string, hasBackground: hasBackground, iconName: iconName)
-        let cost: Int = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        cache.setObject(image, forKey: key, cost: cost)
+        
+        /// Don't cache an image that failed to render (eg. because memory was low) or it would be shown even once memory recovers
+        guard let cgImage: CGImage = image.cgImage else { return image }
+        
+        cache.setObject(image, forKey: key, cost: (cgImage.bytesPerRow * cgImage.height))
         
         return image
     }
@@ -47,7 +50,12 @@ public enum QRCode {
     }
     
     // stringlint:ignore_contents
-    private static func createImage(for string: String, hasBackground: Bool, iconName: String?) -> UIImage {
+    internal static func createImage(
+        for string: String,
+        hasBackground: Bool,
+        iconName: String?,
+        createContext: (_ pixelWidth: Int, _ pixelHeight: Int) -> CGContext? = createBitmapContext
+    ) -> UIImage {
         // 1. Create QR code data
         guard let data = string.data(using: .utf8),
               let qrFilter = CIFilter(name: "CIQRCodeGenerator") else {
@@ -82,8 +90,24 @@ public enum QRCode {
         let qrUIImage = UIImage(ciImage: scaledCIImage)
 
         // 4. Draw final image
+        //
+        // We create the bitmap context ourselves because `UIGraphicsBeginImageContextWithOptions` crashes (with an assertion)
+        // when it can't allocate the bitmap, which happens when memory is low, whereas we can return an empty image instead
         let size = qrUIImage.size
-        UIGraphicsBeginImageContextWithOptions(size, false, 0.0)
+        let scale: CGFloat = UIGraphicsImageRendererFormat.preferred().scale
+        let pixelWidth: Int = Int(ceil(size.width * scale))
+        let pixelHeight: Int = Int(ceil(size.height * scale))
+        
+        guard
+            pixelWidth > 0,
+            pixelHeight > 0,
+            let context: CGContext = createContext(pixelWidth, pixelHeight)
+        else { return UIImage() }
+        
+        // Match UIKit's drawing coordinates (origin at the top left, measured in points)
+        context.translateBy(x: 0, y: CGFloat(pixelHeight))
+        context.scaleBy(x: scale, y: -scale)
+        UIGraphicsPushContext(context)
         qrUIImage.draw(in: CGRect(origin: .zero, size: size))
 
         // 5. Add icon with white background + 4pt padding
@@ -112,10 +136,23 @@ public enum QRCode {
             icon.draw(in: iconRect)
         }
 
-        let finalImage = UIGraphicsGetImageFromCurrentImageContext()
-        UIGraphicsEndImageContext()
+        UIGraphicsPopContext()
 
-        return finalImage ?? qrUIImage
+        guard let finalImage: CGImage = context.makeImage() else { return UIImage() }
+        
+        return UIImage(cgImage: finalImage, scale: scale, orientation: .up)
+    }
+    
+    internal static func createBitmapContext(pixelWidth: Int, pixelHeight: Int) -> CGContext? {
+        return CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: (CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        )
     }
     
     public static func qrCodeImageWithBackground(
