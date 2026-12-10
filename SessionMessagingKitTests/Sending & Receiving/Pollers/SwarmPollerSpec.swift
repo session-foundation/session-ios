@@ -1310,15 +1310,17 @@ class SwarmPollerSpec: AsyncSpec {
                     expect(poll.pendingKeysMessage).to(beNil())
                     expect(poll.keysPush(groupSwarm: groupSwarm)).to(beEmpty())
 
+                    let generationHeld: Int = poll.currentGeneration
                     poll.store(hash: "HASH-SUPPLEMENT-\(threshold)", data: poll.supplementals[threshold - 1])
 
                     _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
 
-                    /// The rekey stays pending until it comes back from the swarm, so the newest key held is unchanged. It is
-                    /// what the config sync pushes for the group's keys, and a config sync is queued.
+                    /// The rekey stays pending until it comes back from the swarm, and libSession reports its generation, the
+                    /// next one, as current. It is what the config sync pushes for the group's keys, and a config sync is
+                    /// queued.
                     let pendingRekey: Data = try require(poll.pendingKeysMessage).toNot(beNil())
-                    expect(poll.currentGeneration).to(equal(0))
+                    expect(poll.currentGeneration).to(equal(generationHeld + 1))
                     expect(poll.keysPush(groupSwarm: groupSwarm)).to(equal([pendingRekey]))
                     await expect { poll.queuedJobs.filter { $0.variant == .configurationSync }.map { $0.threadId } }
                         .toEventually(contain(groupSwarm))
@@ -3014,7 +3016,8 @@ private class SwarmPollerTestFixture: FixtureBase {
                 .flatMap { $0.data }
         }
 
-        /// Returns the generation of the newest key this device holds
+        /// Returns the generation libSession reports as current, which is a pending rekey's when that is newer than every key
+        /// this device holds
         var currentGeneration: Int {
             guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return Int.min }
 
