@@ -228,12 +228,15 @@ public actor ImageDataManager: ImageDataManagerType {
                 else { return nil }
                 
                 /// Since we generated a new thumbnail we should save it to disk (only do this if we created a new thumbnail)
+                let sourceFrameCount: Int = CGImageSourceGetCount(newThumbnailSource)
+                
                 Task.detached(priority: .background) {
                     let allFrames: [UIImage] = await result.allFramesOnceLoaded()
                     
-                    /// Frames can be missing if decoding stopped due to low memory, and saving them would replace the animated
-                    /// thumbnail with a partial one
-                    guard allFrames.count == result.frameCount else { return }
+                    /// Frames can be missing if decoding stopped due to low memory (when memory is short from the start the buffer
+                    /// only holds the first frame). Saving them would replace the animated thumbnail with a partial or still one which
+                    /// would then be used even once memory recovers, so compare against the source rather than the buffer
+                    guard allFrames.count == sourceFrameCount else { return }
                     
                     saveThumbnailToDisk(
                         name: url.lastPathComponent,
