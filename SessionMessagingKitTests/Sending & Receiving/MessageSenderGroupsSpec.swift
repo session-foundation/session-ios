@@ -1190,8 +1190,8 @@ class MessageSenderGroupsSpec: AsyncSpec {
                         expect(groups_keys_pending_config(groupKeysConf, &pushResult, &pushResultLen)).to(beFalse())
                     }
 
-                    // MARK: ---- stores the members config before the supplemental
-                    it("stores the members config before the supplemental") {
+                    // MARK: ---- stores the members config before the supplemental, and confirms it with its own store's hash
+                    it("stores the members config before the supplemental, and confirms it with its own store's hash") {
                         var syncJobs: [Job] = []
                         try await mockJobRunner
                             .when { $0.add(.any, job: .any, initialDependencies: .any) }
@@ -1224,6 +1224,31 @@ class MessageSenderGroupsSpec: AsyncSpec {
                             .when { try $0.pendingPushes(swarmPublicKey: .any) }
                             .thenReturn(membersPush)
 
+                        try await mockJobRunner
+                            .when { $0.removeJobDependencies(.any, .configSync(groupId.hexString), fromJobIds: .any) }
+                            .thenReturn([])
+
+                        var confirmedPushes: [(pushData: LibSession.PendingPushes.PushData, hash: String?)] = []
+                        try await mockLibSessionCache
+                            .when {
+                                try $0.createDumpMarkingAsPushed(data: .any, sentTimestamp: .any, swarmPublicKey: .any)
+                            }
+                            .then { args in
+                                confirmedPushes = ((args[0] as? [(pushData: LibSession.PendingPushes.PushData, hash: String?)]) ?? [])
+                            }
+                            .thenReturn([])
+
+                        /// Each store answers with its own hash, so the push can only be confirmed with the members store's hash
+                        /// if each result is paired with the request that produced it
+                        func storeResult(hash: String) -> Data {
+                            return Network.StorageServer.SendMessagesResponse(
+                                hash: hash,
+                                swarm: [:],
+                                hardFork: [1, 2],
+                                timeOffset: 0
+                            ).batchSubResponse()
+                        }
+
                         var sequenceBody: Data?
                         try await mockNetwork
                             .when {
@@ -1241,10 +1266,21 @@ class MessageSenderGroupsSpec: AsyncSpec {
 
                                 sequenceBody = args[2] as? Data
                             }
-                            .thenReturn(Network.BatchResponse.mockAddMemberHistoricConfigSyncResponse)
+                            .thenReturn(
+                                MockNetwork.storageServerBatchResponseData(
+                                    with: [
+                                        (
+                                            Network.StorageServer.Endpoint.unrevokeSubaccount,
+                                            Network.StorageServer.UnrevokeSubaccountResponse.mockBatchSubResponse()
+                                        ),
+                                        (Network.StorageServer.Endpoint.sendMessage, storeResult(hash: "HASH-MEMBERS-STORE")),
+                                        (Network.StorageServer.Endpoint.sendMessage, storeResult(hash: "HASH-SUPPLEMENT-STORE"))
+                                    ]
+                                )
+                            )
 
-                        /// Only the request matters here, so the job's result is not checked
-                        _ = try? await ConfigurationSyncJob.run(syncJob, using: dependencies)
+                        _ = try await require { try await ConfigurationSyncJob.run(syncJob, using: dependencies) }
+                            .toNot(throwError())
 
                         let requests: [[String: Any]] = try require(
                             sequenceBody
@@ -1260,6 +1296,11 @@ class MessageSenderGroupsSpec: AsyncSpec {
                             Network.StorageServer.Namespace.configGroupMembers.rawValue,
                             Network.StorageServer.Namespace.configGroupKeys.rawValue
                         ]))
+                        expect(requests.count).to(equal(3))
+
+                        /// The members config is confirmed with the hash its own store returned, not the supplemental's
+                        expect(confirmedPushes.map { $0.pushData.variant }).to(equal([.groupMembers]))
+                        expect(confirmedPushes.map { $0.hash }).to(equal(["HASH-MEMBERS-STORE"]))
                     }
 
                     // MARK: ---- sends the supplemental and rekeys when a rekey is pending
