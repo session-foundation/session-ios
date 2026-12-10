@@ -1171,20 +1171,148 @@ class MessageSenderGroupsSpec: AsyncSpec {
                             )
                         }.toNot(throwError())
 
-                        /// The supplemental is stored ahead of the config push, in the same sequence as the unrevoke
-                        let beforeSequenceRequests: [any ErasedPreparedRequest] = syncJobs
+                        /// The supplemental is stored after the config push, in the same sequence as the unrevoke
+                        let transientData: [ConfigurationSyncJob.AdditionalTransientData] = syncJobs
                             .compactMap { $0.transientData as? ConfigurationSyncJob.AdditionalTransientData }
-                            .flatMap { $0.beforeSequenceRequests }
                         expect(syncJobs.count).to(equal(1))
-                        expect(beforeSequenceRequests.map { $0.batchRequestEndpoint(of: Network.StorageServer.Endpoint.self) })
-                            .to(equal([.unrevokeSubaccount, .sendMessage]))
+                        expect(
+                            transientData
+                                .flatMap { $0.beforeSequenceRequests }
+                                .map { $0.batchRequestEndpoint(of: Network.StorageServer.Endpoint.self) }
+                        ).to(equal([.unrevokeSubaccount]))
+                        expect(
+                            transientData
+                                .flatMap { $0.afterSequenceRequests }
+                                .map { $0.batchRequestEndpoint(of: Network.StorageServer.Endpoint.self) }
+                        ).to(equal([.sendMessage]))
 
                         /// The invite left no rekey pending for the config push to send
                         expect(groups_keys_pending_config(groupKeysConf, &pushResult, &pushResultLen)).to(beFalse())
                     }
 
-                    // MARK: ---- includes the supplemental key rotation request as a before sequence request in the config sync job
-                    it("includes the supplemental key rotation request as a before sequence request in the config sync job") {
+                    // MARK: ---- stores the members config before the supplemental
+                    it("stores the members config before the supplemental") {
+                        var syncJobs: [Job] = []
+                        try await mockJobRunner
+                            .when { $0.add(.any, job: .any, initialDependencies: .any) }
+                            .thenReturn { args in
+                                if let job: Job = args[1] as? Job, job.variant == .configurationSync {
+                                    syncJobs.append(job)
+                                }
+
+                                return .mock
+                            }
+
+                        await expect {
+                            try await MessageSender.addGroupMembers(
+                                groupSessionId: groupId.hexString,
+                                members: [
+                                    ("051111111111111111111111111111111111111111111111111111111111111112", nil)
+                                ],
+                                allowAccessToHistoricMessages: true,
+                                using: dependencies
+                            )
+                        }.toNot(throwError())
+
+                        let syncJob: Job = try require(syncJobs.first).toNot(beNil())
+
+                        /// The config push holds the members config that adds the new member, the way the cache builds it
+                        let membersPush: LibSession.PendingPushes = try require(
+                            try groupMembersConfig.push(variant: .groupMembers)
+                        ).toNot(beNil())
+                        try await mockLibSessionCache
+                            .when { try $0.pendingPushes(swarmPublicKey: .any) }
+                            .thenReturn(membersPush)
+
+                        var sequenceBody: Data?
+                        try await mockNetwork
+                            .when {
+                                try await $0.send(
+                                    endpoint: MockEndpoint.any,
+                                    destination: .any,
+                                    body: .any,
+                                    category: .any,
+                                    requestTimeout: .any,
+                                    overallTimeout: .any
+                                )
+                            }
+                            .then { args in
+                                guard (args[0] as? Network.StorageServer.Endpoint) == .sequence else { return }
+
+                                sequenceBody = args[2] as? Data
+                            }
+                            .thenReturn(Network.BatchResponse.mockAddMemberHistoricConfigSyncResponse)
+
+                        /// Only the request matters here, so the job's result is not checked
+                        _ = try? await ConfigurationSyncJob.run(syncJob, using: dependencies)
+
+                        let requests: [[String: Any]] = try require(
+                            sequenceBody
+                                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["requests"]
+                                as? [[String: Any]]
+                        ).toNot(beNil())
+                        let stores: [Int] = requests
+                            .filter { $0["method"] as? String == "store" }
+                            .compactMap { ($0["params"] as? [String: Any])?["namespace"] as? Int }
+
+                        expect(requests.first?["method"] as? String).to(equal("unrevoke_subaccount"))
+                        expect(stores).to(equal([
+                            Network.StorageServer.Namespace.configGroupMembers.rawValue,
+                            Network.StorageServer.Namespace.configGroupKeys.rawValue
+                        ]))
+                    }
+
+                    // MARK: ---- sends the supplemental and rekeys when a rekey is pending
+                    it("sends the supplemental and rekeys when a rekey is pending") {
+                        var syncJobs: [Job] = []
+                        try await mockJobRunner
+                            .when { $0.add(.any, job: .any, initialDependencies: .any) }
+                            .thenReturn { args in
+                                if let job: Job = args[1] as? Job, job.variant == .configurationSync {
+                                    syncJobs.append(job)
+                                }
+
+                                return .mock
+                            }
+
+                        /// A rekey this device made, whose keys message it has not loaded back yet, as just after a removal
+                        var rekeyPtr: UnsafePointer<UInt8>? = nil
+                        var rekeyLen: Int = 0
+                        expect(groups_keys_rekey(groupKeysConf, groupInfoConf, groupMembersConf, &rekeyPtr, &rekeyLen))
+                            .to(beTrue())
+
+                        var pushResult: UnsafePointer<UInt8>? = nil
+                        var pushResultLen: Int = 0
+                        expect(groups_keys_pending_config(groupKeysConf, &pushResult, &pushResultLen)).to(beTrue())
+                        let earlierPendingRekey: Data = Data(bytes: try require(pushResult).toNot(beNil()), count: pushResultLen)
+
+                        await expect {
+                            try await MessageSender.addGroupMembers(
+                                groupSessionId: groupId.hexString,
+                                members: [
+                                    ("051111111111111111111111111111111111111111111111111111111111111112", nil)
+                                ],
+                                allowAccessToHistoricMessages: true,
+                                using: dependencies
+                            )
+                        }.toNot(throwError())
+
+                        /// The supplemental is still sent
+                        expect(
+                            syncJobs
+                                .compactMap { $0.transientData as? ConfigurationSyncJob.AdditionalTransientData }
+                                .flatMap { $0.afterSequenceRequests }
+                                .map { $0.batchRequestEndpoint(of: Network.StorageServer.Endpoint.self) }
+                        ).to(equal([.sendMessage]))
+
+                        /// A new rekey replaced the pending one, so the config push sends a different keys message
+                        expect(groups_keys_pending_config(groupKeysConf, &pushResult, &pushResultLen)).to(beTrue())
+                        let pendingRekey: Data = Data(bytes: try require(pushResult).toNot(beNil()), count: pushResultLen)
+                        expect(pendingRekey).toNot(equal(earlierPendingRekey))
+                    }
+
+                    // MARK: ---- includes the supplemental key rotation request as an after sequence request in the config sync job
+                    it("includes the supplemental key rotation request as an after sequence request in the config sync job") {
                         let requestDataString: String = "ZDE6IzI0OhOKDnbpLN3QJVbKzR8mOmjn6gXmeUFdTDE6K" +
                             "2wxNDA669s6Q2aETGZ5agGXfVVrC8Q9JA4bIoqv5iWyQWjttPhqDK2IZHXGVDZ/Kaz9tEq2Rl" +
                             "r2B9/neDBUFPtH3haJFN/zkIq1dAIwkgQQ4xJK00zWvZt6HejV1Fy6W9eI1oRJJny0++5+hxp" +
@@ -1229,7 +1357,9 @@ class MessageSenderGroupsSpec: AsyncSpec {
                                                         ed25519SecretKey: Array(groupSecretKey)
                                                     ),
                                                     using: dependencies
-                                                ),
+                                                )
+                                            ],
+                                            afterSequenceRequests: [
                                                 try Network.StorageServer.preparedSendMessage(
                                                     request: Network.StorageServer.SendMessageRequest(
                                                         recipient: groupId.hexString,
@@ -1245,7 +1375,6 @@ class MessageSenderGroupsSpec: AsyncSpec {
                                                     using: dependencies
                                                 )
                                             ],
-                                            afterSequenceRequests: [],
                                             requireAllBatchResponses: true,
                                             requireAllRequestsSucceed: true,
                                             customAuthMethod: nil

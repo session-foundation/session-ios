@@ -600,11 +600,16 @@ extension MessageSender {
                     /// Issuing it doesn't change this device's own `GROUP_KEYS` config, because that config doesn't track the
                     /// keys given to other members, so the supplemental is pushed directly.
                     ///
-                    /// No rekey follows the supplemental. A re-invited member doesn't need one to ignore the kick sent when it was
-                    /// removed, because that kick carries the generation from before the removal's rekey and the supplemental
-                    /// gives the member the newer key. libSession asks an admin to rekey once the supplementals against the newest
-                    /// generation outweigh a full rekey message, and merging keys messages acts on that.
+                    /// Usually no rekey follows the supplemental. A re-invited member doesn't need one to ignore the kick sent when
+                    /// it was removed, because that kick carries the generation from before the removal's rekey and the
+                    /// supplemental gives the member the newer key. libSession asks an admin to rekey once the supplementals against
+                    /// the newest generation outweigh a full rekey message, and a poll acts on that.
                     if allowAccessToHistoricMessages {
+                        /// A rekey is pending from the moment it is made until this device loads its keys message back from the
+                        /// swarm, and libSession has a pending keys message for the config push only in that time. A supplemental
+                        /// carries only the keys that have been loaded, so while a rekey is pending, for instance just after a
+                        /// removal, the supplemental can't give the member the newest key and a rekey has to follow it.
+                        let rekeyIsPending: Bool = (cache.config(for: .groupKeys, sessionId: sessionId)?.needsPush == true)
                         let supplementData: Data = try LibSession.keySupplement(
                             db,
                             groupSessionId: sessionId,
@@ -627,6 +632,16 @@ extension MessageSender {
                             using: dependencies
                         )
                         .discardingResponse()
+                        
+                        /// The new rekey takes the pending rekey's generation. When both reach the swarm they collide, and the
+                        /// rekey libSession then asks for resolves the collision.
+                        if rekeyIsPending {
+                            try LibSession.rekey(
+                                db,
+                                groupSessionId: sessionId,
+                                using: dependencies
+                            )
+                        }
                     }
                     else {
                         /// A member invited without access to history gets a key only from a rekey, and new messages are then
@@ -768,12 +783,13 @@ extension MessageSender {
         await Task.yield() /// Yield to give the `jobRunner` the chance to add dependencies
         try Task.checkCancellation()
         
+        /// The supplemental is stored after the config push, so the members config that adds the new members reaches the swarm
+        /// first. Another admin device that polls between the two then sees the new members before the supplemental, and a
+        /// rekey it makes because of the supplemental includes them.
         try await ConfigurationSyncJob.run(
             swarmPublicKey: sessionId.hexString,
-            beforeSequenceRequests: [
-                requestData.unrevokeRequest,
-                requestData.maybeSupplementalKeyRequest
-            ].compactMap { $0 },
+            beforeSequenceRequests: [requestData.unrevokeRequest],
+            afterSequenceRequests: [requestData.maybeSupplementalKeyRequest].compactMap { $0 },
             requireAllBatchResponses: true,
             requireAllRequestsSucceed: true,
             using: dependencies
@@ -942,12 +958,11 @@ extension MessageSender {
         }
         try Task.checkCancellation()
         
+        /// The supplemental is stored after the config push, for the same reason as when the members were first invited
         try await ConfigurationSyncJob.run(
             swarmPublicKey: sessionId.hexString,
-            beforeSequenceRequests: [
-                requestData.unrevokeRequest,
-                requestData.maybeSupplementalKeyRequest
-            ].compactMap { $0 },
+            beforeSequenceRequests: [requestData.unrevokeRequest],
+            afterSequenceRequests: [requestData.maybeSupplementalKeyRequest].compactMap { $0 },
             requireAllBatchResponses: true,
             requireAllRequestsSucceed: true,
             using: dependencies
