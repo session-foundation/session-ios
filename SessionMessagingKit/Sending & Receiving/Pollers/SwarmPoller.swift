@@ -194,6 +194,12 @@ extension SwarmPollerType {
 
         guard LibSession.groupKeysNeedRekey(groupSessionId: sessionId, using: dependencies) else { return }
 
+        /// libSession stops asking because of supplementals while this device's own rekey is pending, but it keeps asking
+        /// because of a collision until that rekey loads back. Another rekey in that time would take the same generation and
+        /// cause one more collision if the first was already on its way to the swarm. Once the pending rekey loads back,
+        /// libSession asks again only if a rekey is still needed.
+        guard !LibSession.groupKeysRekeyIsPending(groupSessionId: sessionId, using: dependencies) else { return }
+
         /// A job an earlier poll queued may still hold a members message, for instance one waiting to retry after failing
         let pendingConfigMerge: JobState? = await dependencies[singleton: .jobRunner].firstJobMatching(
             filters: JobRunner.Filters(

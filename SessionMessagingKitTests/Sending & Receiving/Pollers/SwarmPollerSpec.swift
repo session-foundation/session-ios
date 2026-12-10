@@ -1492,6 +1492,39 @@ class SwarmPollerSpec: AsyncSpec {
                     expect(poll.pendingKeysMessage).to(beNil())
                 }
             }
+
+            // MARK: -- as an admin whose own rekey is pending
+            ///
+            /// libSession keeps asking because of a collision while this device's own rekey is pending, and another rekey in
+            /// that time would only collide with it again
+            context("as an admin whose own rekey is pending") {
+                // MARK: ---- makes no second rekey for a collision, and rekeys once its own rekey has loaded back
+                it("makes no second rekey for a collision, and rekeys once its own rekey has loaded back") {
+                    let poll: SwarmPollerTestFixture.CollidingRekeysPoll = try await fixture.stubPollsLoadingCollidingRekeys()
+
+                    expect(poll.pendingKeysMessage).to(equal(poll.deviceRekey))
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The poll loaded the two colliding rekeys, so libSession asks for a rekey, and the device's own is still
+                    /// the one pending
+                    expect(LibSession.groupKeysNeedRekey(groupSessionId: fixture.groupId, using: fixture.dependencies))
+                        .to(beTrue())
+                    expect(poll.pendingKeysMessage).to(equal(poll.deviceRekey))
+
+                    poll.store(hash: "HASH-DEVICE-REKEY", data: poll.deviceRekey)
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// Loading its own rekey back ended the pending state and left three keys in one generation, so the
+                    /// device rekeyed into the next
+                    let newRekey: Data = try require(poll.pendingKeysMessage).toNot(beNil())
+                    expect(newRekey).toNot(equal(poll.deviceRekey))
+                    expect(poll.cache.recoverableKeysHashes(for: fixture.groupId.hexString)).to(contain("HASH-DEVICE-REKEY"))
+                }
+            }
         }
 
         // MARK: - a group poll's keys backfill under the config TTL cooldown
@@ -2952,6 +2985,41 @@ private class SwarmPollerTestFixture: FixtureBase {
 
         private var _membersSwarm: [(hash: String, data: Data)] = []
         private var _membersRetrieveFails: Bool = false
+        private var _queuedJobs: [Job] = []
+
+        /// The jobs queued since the polls were stubbed, in order, when `recordQueuedJobs` replaced the job runner
+        var queuedJobs: [Job] { lock.withLock { _queuedJobs } }
+
+        func append(job: Job) { lock.withLock { _queuedJobs.append(job) } }
+
+        /// Returns the keys message a rekey on this device left for the config push, or `nil` when no rekey is pending
+        var pendingKeysMessage: Data? {
+            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return nil }
+
+            var pendingPtr: UnsafePointer<UInt8>? = nil
+            var pendingLen: Int = 0
+
+            guard
+                groups_keys_pending_config(keysConf, &pendingPtr, &pendingLen),
+                let pendingPtr: UnsafePointer<UInt8> = pendingPtr
+            else { return nil }
+
+            return Data(bytes: pendingPtr, count: pendingLen)
+        }
+
+        /// Returns the keys messages the config sync would push for `groupSwarm`
+        func keysPush(groupSwarm: String) -> [Data] {
+            return ((try? cache.pendingPushes(swarmPublicKey: groupSwarm))?.pushData ?? [])
+                .filter { $0.variant == .groupKeys }
+                .flatMap { $0.data }
+        }
+
+        /// Returns the generation of the newest key this device holds
+        var currentGeneration: Int {
+            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return Int.min }
+
+            return Int(groups_keys_current_generation(keysConf))
+        }
 
         /// Returns the messages after `cursor`, or every message when there is no cursor or the namespace doesn't hold it
         private static func messages(
@@ -3137,8 +3205,6 @@ private class SwarmPollerTestFixture: FixtureBase {
         let rekeyMessage: Data
         let supplementals: [Data]
         let supplementalsForRekey: Int
-        private let jobsLock: NSLock = NSLock()
-        private var _queuedJobs: [Job] = []
 
         init(
             cache: LibSession.Cache,
@@ -3154,40 +3220,6 @@ private class SwarmPollerTestFixture: FixtureBase {
             self.supplementalsForRekey = supplementalsForRekey
 
             super.init(cache: cache, deviceState: deviceState, poller: poller, swarm: swarm)
-        }
-
-        /// The jobs queued since the polls were stubbed, in order
-        var queuedJobs: [Job] { jobsLock.withLock { _queuedJobs } }
-
-        func append(job: Job) { jobsLock.withLock { _queuedJobs.append(job) } }
-
-        /// Returns the keys message a rekey on this device left for the config push, or `nil` when no rekey is pending
-        var pendingKeysMessage: Data? {
-            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return nil }
-
-            var pendingPtr: UnsafePointer<UInt8>? = nil
-            var pendingLen: Int = 0
-
-            guard
-                groups_keys_pending_config(keysConf, &pendingPtr, &pendingLen),
-                let pendingPtr: UnsafePointer<UInt8> = pendingPtr
-            else { return nil }
-
-            return Data(bytes: pendingPtr, count: pendingLen)
-        }
-
-        /// Returns the keys messages the config sync would push for `groupSwarm`
-        func keysPush(groupSwarm: String) -> [Data] {
-            return ((try? cache.pendingPushes(swarmPublicKey: groupSwarm))?.pushData ?? [])
-                .filter { $0.variant == .groupKeys }
-                .flatMap { $0.data }
-        }
-
-        /// Returns the generation of the newest key this device holds
-        var currentGeneration: Int {
-            guard case .groupKeys(let keysConf, _, _) = deviceState[.groupKeys] else { return Int.min }
-
-            return Int(groups_keys_current_generation(keysConf))
         }
     }
 
@@ -3249,7 +3281,7 @@ private class SwarmPollerTestFixture: FixtureBase {
 
     /// Replaces the job runner with one that keeps each job queued in `poll` and runs none of them, and returns it. The job
     /// runner reports no job as queued.
-    @discardableResult func recordQueuedJobs(in poll: SupplementalsPoll) async throws -> MockJobRunner {
+    @discardableResult func recordQueuedJobs(in poll: KeysSwarmPoll) async throws -> MockJobRunner {
         let jobRunner: MockJobRunner = MockJobRunner.create(using: dependencies)
         dependencies.set(singleton: .jobRunner, to: jobRunner)
         try await jobRunner
@@ -3265,6 +3297,89 @@ private class SwarmPollerTestFixture: FixtureBase {
             }
 
         return jobRunner
+    }
+
+    /// This holds what a test needs about the group polls set up by `stubPollsLoadingCollidingRekeys`
+    final class CollidingRekeysPoll: KeysSwarmPoll, @unchecked Sendable {
+        let deviceRekey: Data
+
+        init(
+            cache: LibSession.Cache,
+            deviceState: [ConfigDump.Variant: LibSession.Config],
+            poller: GroupPoller,
+            swarm: [(hash: String, data: Data)],
+            deviceRekey: Data
+        ) {
+            self.deviceRekey = deviceRekey
+
+            super.init(cache: cache, deviceState: deviceState, poller: poller, swarm: swarm)
+        }
+    }
+
+    /// Stubs ordinary polls of `groupId`'s keys namespace by an admin device whose own rekey is pending, merged by a real
+    /// cache
+    ///
+    /// Three devices of admins hold the group's first rekey. Two of them each rekey into the next generation, so the two
+    /// rekeys collide. The device under test also rekeys into that generation, and its rekey is pending, because it is not on
+    /// the swarm yet. libSession derives a rekey's key from the member list and the generation, so each device adds a
+    /// different member before it rekeys, or the three rekeys would carry the same key.
+    ///
+    /// The swarm starts with the first rekey and the two colliding ones, and a test stores the device's own rekey when it
+    /// wants a poll to load it back.
+    ///
+    /// The job runner keeps each job a poll queues, runs none of them, and reports none of them as queued.
+    func stubPollsLoadingCollidingRekeys() async throws -> CollidingRekeysPoll {
+        let firstAdminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let secondAdminState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let firstRekey: Data = try rekey(firstAdminState, hash: "HASH-REKEY")
+        try loadKeysMessage(firstRekey, hash: "HASH-REKEY", into: secondAdminState)
+
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        try loadKeysMessage(firstRekey, hash: "HASH-REKEY", into: deviceState)
+
+        for (index, state) in [firstAdminState, secondAdminState, deviceState].enumerated() {
+            guard case .groupMembers(let membersConf) = state[.groupMembers] else {
+                throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
+            }
+
+            var member: config_group_member = config_group_member()
+            member.set(\.session_id, to: SwarmPollerTestFixture.invitedMemberId(index))
+            groups_members_set(membersConf, &member)
+            try LibSessionError.throwIfNeeded(membersConf)
+        }
+
+        let collidingRekeys: [Data] = [
+            try rekey(firstAdminState, hash: "HASH-REKEY-A"),
+            try rekey(secondAdminState, hash: "HASH-REKEY-B")
+        ]
+
+        guard case .groupKeys(let keysConf, let infoConf, let membersConf) = deviceState[.groupKeys] else {
+            throw LibSessionError.unableToCreateConfigObject(groupId.hexString)
+        }
+
+        var deviceRekeyPtr: UnsafePointer<UInt8>? = nil
+        var deviceRekeyLen: Int = 0
+
+        guard
+            groups_keys_rekey(keysConf, infoConf, membersConf, &deviceRekeyPtr, &deviceRekeyLen),
+            let deviceRekeyPtr: UnsafePointer<UInt8> = deviceRekeyPtr
+        else { throw LibSessionError.failedToRekeyGroup }
+
+        let poll: CollidingRekeysPoll = CollidingRekeysPoll(
+            cache: realGroupCache(deviceState),
+            deviceState: deviceState,
+            poller: groupAdminPoller(namespaces: [.configGroupKeys]),
+            swarm: [
+                (hash: "HASH-REKEY", data: firstRekey),
+                (hash: "HASH-REKEY-A", data: collidingRekeys[0]),
+                (hash: "HASH-REKEY-B", data: collidingRekeys[1])
+            ],
+            deviceRekey: Data(bytes: deviceRekeyPtr, count: deviceRekeyLen)
+        )
+        try await stubForegroundKeysPolls(poll)
+        try await recordQueuedJobs(in: poll)
+
+        return poll
     }
 
     /// This holds what a test needs about the group polls set up by `stubPollsLoadingSupplementalForNewMember`

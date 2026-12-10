@@ -605,11 +605,9 @@ extension MessageSender {
                     /// supplemental gives the member the newer key. libSession asks an admin to rekey once the supplementals against
                     /// the newest generation outweigh a full rekey message, and a poll acts on that.
                     if allowAccessToHistoricMessages {
-                        /// A rekey is pending from the moment it is made until this device loads its keys message back from the
-                        /// swarm, and libSession has a pending keys message for the config push only in that time. A supplemental
-                        /// carries only the keys that have been loaded, so while a rekey is pending, for instance just after a
-                        /// removal, the supplemental can't give the member the newest key and a rekey has to follow it.
-                        let rekeyIsPending: Bool = (cache.config(for: .groupKeys, sessionId: sessionId)?.needsPush == true)
+                        /// A supplemental carries only the keys that have been loaded, so while a rekey is pending, for instance
+                        /// just after a removal, the supplemental can't give the member the newest key and a rekey has to follow it.
+                        let rekeyIsPending: Bool = LibSession.groupKeysRekeyIsPending(groupSessionId: sessionId, in: cache)
                         let supplementData: Data = try LibSession.keySupplement(
                             db,
                             groupSessionId: sessionId,

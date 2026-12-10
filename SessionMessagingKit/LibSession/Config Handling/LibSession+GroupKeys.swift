@@ -72,6 +72,21 @@ internal extension LibSession {
             return groups_keys_needs_rekey(conf)
         }
     }
+
+    /// Returns whether this device has made a rekey whose keys message it has not loaded back from the swarm yet
+    ///
+    /// libSession has a pending keys message for the config push only in that time.
+    static func groupKeysRekeyIsPending(groupSessionId: SessionId, using dependencies: Dependencies) -> Bool {
+        return dependencies.mutate(cache: .libSession) { cache in
+            groupKeysRekeyIsPending(groupSessionId: groupSessionId, in: cache)
+        }
+    }
+
+    /// Returns whether this device has made a rekey whose keys message it has not loaded back from the swarm yet, for a
+    /// caller that already holds the cache
+    static func groupKeysRekeyIsPending(groupSessionId: SessionId, in cache: LibSessionCacheType) -> Bool {
+        return (cache.config(for: .groupKeys, sessionId: groupSessionId)?.needsPush == true)
+    }
 }
 
 // MARK: - Outgoing Changes
