@@ -596,9 +596,14 @@ extension MessageSender {
                         using: dependencies
                     )
                     
-                    /// If we want to grant access to historic messages then we need to generate a supplemental keys message,
-                    /// since our state doesn't care about the `GROUP_KEYS` needed for other members triggering a `keySupplement`
-                    /// change won't result in the `GROUP_KEYS` config changing so we need to push the change directly
+                    /// A member invited with access to history gets every key the group holds from a supplemental keys message.
+                    /// Issuing it doesn't change this device's own `GROUP_KEYS` config, because that config doesn't track the
+                    /// keys given to other members, so the supplemental is pushed directly.
+                    ///
+                    /// No rekey follows the supplemental. A re-invited member doesn't need one to ignore the kick sent when it was
+                    /// removed, because that kick carries the generation from before the removal's rekey and the supplemental
+                    /// gives the member the newer key. libSession asks an admin to rekey once the supplementals against the newest
+                    /// generation outweigh a full rekey message, and merging keys messages acts on that.
                     if allowAccessToHistoricMessages {
                         let supplementData: Data = try LibSession.keySupplement(
                             db,
@@ -623,24 +628,19 @@ extension MessageSender {
                         )
                         .discardingResponse()
                     }
-                    
-                    /// Since we have added new members we need to perform a `rekey` so that all new messages get
-                    /// encrypted using new keys and the `GROUP_KEYS` `seqNo` is increased
-                    ///
-                    /// **Note:** This **MUST** be called _after_ the new members have been added to the group, otherwise the
-                    /// keys may not be generated correctly for the newly added members
-                    ///
-                    /// **Note 2:** This **MUST** be done even when peforming a `keySupplement` because if the member
-                    /// with supplemental access was kicked from the group during the current key rotation then the kicked message
-                    /// would still be valid due to the `seqNo` and the member's device would consider the member kicked (we also
-                    /// do this after doing the `keySupplement` as otherwise the new key would be needlessly included in the
-                    /// `keySupplement` message)
-                    try LibSession.rekey(
-                        db,
-                        groupSessionId: sessionId,
-                        using: dependencies
-                    )
-                    
+                    else {
+                        /// A member invited without access to history gets a key only from a rekey, and new messages are then
+                        /// encrypted with a key that no earlier message used.
+                        ///
+                        /// The rekey has to come after the new members are added to the group, or it would not carry keys for
+                        /// them.
+                        try LibSession.rekey(
+                            db,
+                            groupSessionId: sessionId,
+                            using: dependencies
+                        )
+                    }
+
                     /// Since we have added them to `GROUP_MEMBERS` we may as well insert them into the database (even if the request
                     /// fails the local state will have already been updated anyway)
                     ///

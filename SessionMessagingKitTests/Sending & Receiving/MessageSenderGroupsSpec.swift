@@ -1140,7 +1140,49 @@ class MessageSenderGroupsSpec: AsyncSpec {
                         )
                         expect(result).to(equal(initialKeyRotation))
                     }
-                    
+
+                    // MARK: ---- sends the supplemental and does not rekey
+                    it("sends the supplemental and does not rekey") {
+                        var syncJobs: [Job] = []
+                        try await mockJobRunner
+                            .when { $0.add(.any, job: .any, initialDependencies: .any) }
+                            .thenReturn { args in
+                                if let job: Job = args[1] as? Job, job.variant == .configurationSync {
+                                    syncJobs.append(job)
+                                }
+
+                                return .mock
+                            }
+
+                        /// A rekey leaves its keys message pending until it is loaded back, so nothing may be pending before
+                        /// the invite
+                        var pushResult: UnsafePointer<UInt8>? = nil
+                        var pushResultLen: Int = 0
+                        expect(groups_keys_pending_config(groupKeysConf, &pushResult, &pushResultLen)).to(beFalse())
+
+                        await expect {
+                            try await MessageSender.addGroupMembers(
+                                groupSessionId: groupId.hexString,
+                                members: [
+                                    ("051111111111111111111111111111111111111111111111111111111111111112", nil)
+                                ],
+                                allowAccessToHistoricMessages: true,
+                                using: dependencies
+                            )
+                        }.toNot(throwError())
+
+                        /// The supplemental is stored ahead of the config push, in the same sequence as the unrevoke
+                        let beforeSequenceRequests: [any ErasedPreparedRequest] = syncJobs
+                            .compactMap { $0.transientData as? ConfigurationSyncJob.AdditionalTransientData }
+                            .flatMap { $0.beforeSequenceRequests }
+                        expect(syncJobs.count).to(equal(1))
+                        expect(beforeSequenceRequests.map { $0.batchRequestEndpoint(of: Network.StorageServer.Endpoint.self) })
+                            .to(equal([.unrevokeSubaccount, .sendMessage]))
+
+                        /// The invite left no rekey pending for the config push to send
+                        expect(groups_keys_pending_config(groupKeysConf, &pushResult, &pushResultLen)).to(beFalse())
+                    }
+
                     // MARK: ---- includes the supplemental key rotation request as a before sequence request in the config sync job
                     it("includes the supplemental key rotation request as a before sequence request in the config sync job") {
                         let requestDataString: String = "ZDE6IzI0OhOKDnbpLN3QJVbKzR8mOmjn6gXmeUFdTDE6K" +
