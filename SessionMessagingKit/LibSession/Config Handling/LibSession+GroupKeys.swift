@@ -29,7 +29,7 @@ internal extension LibSessionCacheType {
         in config: LibSession.Config?,
         groupSessionId: SessionId
     ) throws {
-        guard case .groupKeys(let conf, let infoConf, let membersConf) = config else {
+        guard case .groupKeys = config else {
             throw LibSessionError.invalidConfigObject(wanted: .groupKeys, got: config)
         }
         
@@ -51,21 +51,25 @@ internal extension LibSessionCacheType {
                     using: dependencies
                 )
         }
-        
-        /// If two admins rekeyed for different member changes at the same time then there is a "key collision" and the "needs rekey" function
-        /// will return true to indicate that a 3rd `rekey` needs to be made to have a final set of keys which includes all members
-        ///
-        /// **Note:** We don't check `needsDump` in this case because the local state _could_ be persisted yet still require a `rekey`
-        /// so we should rely solely on `groups_keys_needs_rekey`
-        guard groups_keys_needs_rekey(conf) else { return }
-        
-        // Performing a `rekey` returns the updated key data which we don't use directly, this updated
-        // key will now be returned by `groups_keys_pending_config` which the `ConfigurationSyncJob` uses
-        // when generating pending changes for group keys so we don't need to push it directly
-        var pushResult: UnsafePointer<UInt8>? = nil
-        var pushResultLen: Int = 0
-        guard groups_keys_rekey(conf, infoConf, membersConf, &pushResult, &pushResultLen) else {
-            throw LibSessionError.failedToRekeyGroup
+
+        /// A merge never rekeys, even when libSession asks for a rekey after it. The rekey encrypts the new key to this device's
+        /// members view, and the members message that came with these keys messages may not have merged yet. The poll acts on
+        /// the request once it has taken in everything it fetched (see `SwarmPollerType.rekeyIfKeysNeedIt`).
+    }
+}
+
+internal extension LibSession {
+    /// Returns whether libSession asks this device to rekey the group
+    ///
+    /// libSession asks only an admin. It asks when two rekeys collided at the same generation, and when the supplementals
+    /// against the newest generation outweigh a full rekey message and no rekey is pending.
+    static func groupKeysNeedRekey(groupSessionId: SessionId, using dependencies: Dependencies) -> Bool {
+        return dependencies.mutate(cache: .libSession) { cache in
+            guard case .groupKeys(let conf, _, _) = cache.config(for: .groupKeys, sessionId: groupSessionId) else {
+                return false
+            }
+
+            return groups_keys_needs_rekey(conf)
         }
     }
 }

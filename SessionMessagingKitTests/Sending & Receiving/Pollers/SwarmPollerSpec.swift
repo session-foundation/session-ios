@@ -1370,6 +1370,128 @@ class SwarmPollerSpec: AsyncSpec {
                     expect(poll.queuedJobs.map { $0.variant }).toNot(contain(.configurationSync))
                 }
             }
+
+            // MARK: -- as another device of the admin, when a poll also brings the new member
+            ///
+            /// The rekey encrypts the new key to the device's members view, so the device rekeys only once it has merged the
+            /// members message that adds the member whose supplemental made libSession ask, and only from a poll that left it
+            /// level with the swarm
+            context("as another device of the admin, when a poll also brings the new member") {
+                // MARK: ---- rekeys once the members message has merged, and the new member can read the rekey
+                it("rekeys once the members message has merged, and the new member can read the rekey") {
+                    let poll: SwarmPollerTestFixture.NewMemberSupplementalPoll = try await fixture
+                        .stubPollsLoadingSupplementalForNewMember()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    expect(poll.pendingKeysMessage).to(beNil())
+
+                    fixture.storeNewMemberInvite(on: poll)
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The poll merged the supplemental that makes libSession ask, and left the members message to a job
+                    expect(LibSession.groupKeysNeedRekey(groupSessionId: fixture.groupId, using: fixture.dependencies))
+                        .to(beTrue())
+                    expect(poll.deviceHasMember(SwarmPollerTestFixture.newMemberId)).to(beFalse())
+                    expect(poll.pendingKeysMessage).to(beNil())
+
+                    let membersJob: Job = try require(poll.queuedJobs.first { $0.variant == .configMessageReceive })
+                        .toNot(beNil())
+                    _ = try await require { try await ConfigMessageReceiveJob.run(membersJob, using: fixture.dependencies) }
+                        .toNot(throwError())
+                    expect(poll.deviceHasMember(SwarmPollerTestFixture.newMemberId)).to(beTrue())
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    let pendingRekey: Data = try require(poll.pendingKeysMessage).toNot(beNil())
+                    expect(poll.newMemberGeneration(afterLoading: pendingRekey)).to(equal(1))
+                }
+
+                // MARK: ---- rekeys in the same poll when that poll merges the members message itself
+                it("rekeys in the same poll when that poll merges the members message itself") {
+                    let poll: SwarmPollerTestFixture.NewMemberSupplementalPoll = try await fixture
+                        .stubPollsLoadingSupplementalForNewMember()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    fixture.storeNewMemberInvite(on: poll)
+
+                    /// A background poll merges every config message itself, keys first and members after
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    expect(poll.deviceHasMember(SwarmPollerTestFixture.newMemberId)).to(beTrue())
+
+                    let pendingRekey: Data = try require(poll.pendingKeysMessage).toNot(beNil())
+                    expect(poll.newMemberGeneration(afterLoading: pendingRekey)).to(equal(1))
+                }
+
+                // MARK: ---- does not rekey from a poll that did not leave it level with the swarm
+                it("does not rekey from a poll that did not leave it level with the swarm") {
+                    let poll: SwarmPollerTestFixture.NewMemberSupplementalPoll = try await fixture
+                        .stubPollsLoadingSupplementalForNewMember()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    fixture.storeNewMemberInvite(on: poll)
+                    poll.setMembersRetrieveFails(true)
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The keys retrieve answered and the members retrieve failed, so the poll merged the supplemental but
+                    /// can't say it heard everything the swarm holds
+                    expect(LibSession.groupKeysNeedRekey(groupSessionId: fixture.groupId, using: fixture.dependencies))
+                        .to(beTrue())
+                    expect(poll.queuedJobs.map { $0.variant }).toNot(contain(.configMessageReceive))
+                    expect(poll.pendingKeysMessage).to(beNil())
+                }
+
+                // MARK: ---- does not rekey while a members message an earlier poll fetched waits for its job
+                it("does not rekey while a members message an earlier poll fetched waits for its job") {
+                    let poll: SwarmPollerTestFixture.NewMemberSupplementalPoll = try await fixture
+                        .stubPollsLoadingSupplementalForNewMember()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    fixture.storeNewMemberInvite(on: poll)
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    let membersJob: Job = try require(poll.queuedJobs.first { $0.variant == .configMessageReceive })
+                        .toNot(beNil())
+                    let currentJobRunner: JobRunnerType = fixture.dependencies[singleton: .jobRunner]
+                    let jobRunner: MockJobRunner = try require(currentJobRunner as? MockJobRunner).toNot(beNil())
+                    try await jobRunner
+                        .when { await $0.jobsMatching(filters: .any) }
+                        .thenReturn([
+                            JobQueue.JobQueueId(databaseId: 1)!: JobState(
+                                queueId: JobQueue.JobQueueId(databaseId: 1)!,
+                                job: membersJob,
+                                jobDependencies: [],
+                                executionState: .pending(lastAttempt: nil),
+                                resultStream: CurrentValueAsyncStream(nil)
+                            )
+                        ])
+
+                    /// This poll fetches nothing new, so it leaves the device level with the swarm, but the members message is
+                    /// still waiting for its job
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(LibSession.groupKeysNeedRekey(groupSessionId: fixture.groupId, using: fixture.dependencies))
+                        .to(beTrue())
+                    expect(poll.deviceHasMember(SwarmPollerTestFixture.newMemberId)).to(beFalse())
+                    expect(poll.pendingKeysMessage).to(beNil())
+                }
+            }
         }
 
         // MARK: - a group poll's keys backfill under the config TTL cooldown
@@ -2115,6 +2237,11 @@ private class SwarmPollerTestFixture: FixtureBase {
     ///
     /// No config hashes are held, so no `expire` sub-request is built - these tests are about the "is our state level with
     /// the swarm" decision, which is made from the retrieve responses alone
+    /// A group poll asks the cache whether the group's keys need a rekey. A mock cache holds no keys config, so it never does
+    func stubNoGroupKeysConfig() async throws {
+        try await mockLibSessionCache.when { $0.config(for: .groupKeys, sessionId: .any) }.thenReturn(nil)
+    }
+
     func stubPollDependencies() async throws {
         /// First, so the `send` stub replaces the throwing default
         try await mockNetwork.defaultInitialSetup(using: dependencies)
@@ -2127,6 +2254,7 @@ private class SwarmPollerTestFixture: FixtureBase {
         try await mockLibSessionCache.when { $0.activeHashesByVariant(for: .any) }.thenReturn([:])
         try await mockLibSessionCache.when { $0.recoverableKeysHashes(for: .any) }.thenReturn([])
         try await mockLibSessionCache.when { $0.activeHashes(for: .any) }.thenReturn([])
+        try await stubNoGroupKeysConfig()
         try await mockCrypto
             .when { $0.generate(.ed25519KeyPair(seed: Array<UInt8>.any)) }
             .thenReturn(
@@ -2801,12 +2929,62 @@ private class SwarmPollerTestFixture: FixtureBase {
                 if byBackfill { _backfillCursors.append(cursor) }
                 else { _pollCursors.append(cursor) }
 
-                guard let cursor: String = cursor, let index: Int = _swarm.firstIndex(where: { $0.hash == cursor }) else {
-                    return _swarm
-                }
-
-                return Array(_swarm[(index + 1)...])
+                return KeysSwarmPoll.messages(in: _swarm, after: cursor)
             }
+        }
+
+        /// The members namespace as the swarm holds it, which only a poll that asks for that namespace reads
+        var membersSwarm: [(hash: String, data: Data)] { lock.withLock { _membersSwarm } }
+
+        func storeMembers(hash: String, data: Data) { lock.withLock { _membersSwarm.append((hash: hash, data: data)) } }
+
+        /// Makes every later members retrieve fail, or answer again
+        func setMembersRetrieveFails(_ fails: Bool) { lock.withLock { _membersRetrieveFails = fails } }
+
+        /// Returns the members messages the swarm answers a retrieve with, or `nil` when the retrieve fails
+        func retrieveMembers(cursor: String?) -> [(hash: String, data: Data)]? {
+            return lock.withLock {
+                guard !_membersRetrieveFails else { return nil }
+
+                return KeysSwarmPoll.messages(in: _membersSwarm, after: cursor)
+            }
+        }
+
+        private var _membersSwarm: [(hash: String, data: Data)] = []
+        private var _membersRetrieveFails: Bool = false
+
+        /// Returns the messages after `cursor`, or every message when there is no cursor or the namespace doesn't hold it
+        private static func messages(
+            in namespace: [(hash: String, data: Data)],
+            after cursor: String?
+        ) -> [(hash: String, data: Data)] {
+            guard let cursor: String = cursor, let index: Int = namespace.firstIndex(where: { $0.hash == cursor }) else {
+                return namespace
+            }
+
+            return Array(namespace[(index + 1)...])
+        }
+    }
+
+    /// Returns the namespace and cursor of each retrieve in a batch request's body, in the order the batch sends them
+    static func retrieves(inBatchBody body: String) -> [(namespace: Network.StorageServer.Namespace, cursor: String?)] {
+        guard
+            let json: [String: Any] = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any],
+            let requests: [[String: Any]] = json["requests"] as? [[String: Any]]
+        else { return [] }
+
+        return requests.compactMap { request in
+            guard
+                request["method"] as? String == "retrieve",
+                let params: [String: Any] = request["params"] as? [String: Any],
+                let rawNamespace: Int = params["namespace"] as? Int,
+                let namespace: Network.StorageServer.Namespace = Network.StorageServer.Namespace(rawValue: rawNamespace)
+            else { return nil }
+
+            /// A retrieve with no cursor sends an empty one
+            let cursor: String? = (params["last_hash"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+
+            return (namespace: namespace, cursor: cursor)
         }
     }
 
@@ -2819,7 +2997,8 @@ private class SwarmPollerTestFixture: FixtureBase {
         return String(body[match].dropFirst("\"last_hash\":\"".count).dropLast())
     }
 
-    /// Stubs ordinary polls of `groupId`'s keys namespace answered from `poll`'s swarm, and merged by `poll`'s real cache
+    /// Stubs ordinary polls of `groupId`'s keys namespace answered from `poll`'s swarm, and merged by `poll`'s real cache. A
+    /// poll that also asks for the members namespace is answered from `poll`'s members namespace.
     ///
     /// The app is in the foreground, and the swarm is one node that answers both the poll and the backfill. A poll that
     /// extends the config TTL is told the swarm holds every message, so detection finds nothing missing. The real cache
@@ -2865,18 +3044,39 @@ private class SwarmPollerTestFixture: FixtureBase {
                     )
                 }
 
-                let retrieve: (endpoint: Network.StorageServer.Endpoint, data: Data) = (
-                    endpoint: .getMessages,
-                    data: SwarmPollerTestFixture.retrieveBody(messages: poll.retrieve(cursor: cursor, byBackfill: false))
-                )
+                /// A poll sends a retrieve for each namespace it asks for, in the order it asks for them
+                let retrieves: [(endpoint: Network.StorageServer.Endpoint, data: Data)] = SwarmPollerTestFixture
+                    .retrieves(inBatchBody: body)
+                    .map { namespace, retrieveCursor in
+                        guard namespace == .configGroupMembers else {
+                            return (
+                                endpoint: .getMessages,
+                                data: SwarmPollerTestFixture.retrieveBody(
+                                    messages: poll.retrieve(cursor: retrieveCursor, byBackfill: false)
+                                )
+                            )
+                        }
+
+                        return (
+                            endpoint: .getMessages,
+                            data: (poll.retrieveMembers(cursor: retrieveCursor).map {
+                                SwarmPollerTestFixture.retrieveBody(messages: $0)
+                            } ?? "{\"code\":500,\"headers\":{}}".data(using: .utf8)!)
+                        )
+                    }
 
                 guard let self, body.contains("\"method\":\"expire\"") else {
-                    return MockNetwork.storageServerBatchResponseData(with: [retrieve])
+                    return MockNetwork.storageServerBatchResponseData(with: retrieves)
                 }
 
                 expiresSent.increment()
                 return MockNetwork.storageServerBatchResponseData(
-                    with: [(endpoint: .expire, data: self.expireBody(unchanged: Set(poll.swarm.map { $0.hash }))), retrieve]
+                    with: [
+                        (
+                            endpoint: .expire,
+                            data: self.expireBody(unchanged: Set((poll.swarm + poll.membersSwarm).map { $0.hash }))
+                        )
+                    ] + retrieves
                 )
             }
 
@@ -2933,7 +3133,7 @@ private class SwarmPollerTestFixture: FixtureBase {
     }
 
     /// This holds what a test needs about the group polls set up by `stubPollsLoadingSupplementals`
-    final class SupplementalsPoll: KeysSwarmPoll, @unchecked Sendable {
+    class SupplementalsPoll: KeysSwarmPoll, @unchecked Sendable {
         let rekeyMessage: Data
         let supplementals: [Data]
         let supplementalsForRekey: Int
@@ -3042,7 +3242,14 @@ private class SwarmPollerTestFixture: FixtureBase {
             supplementalsForRekey: supplementalsForRekey
         )
         try await stubForegroundKeysPolls(poll)
+        try await recordQueuedJobs(in: poll)
 
+        return poll
+    }
+
+    /// Replaces the job runner with one that keeps each job queued in `poll` and runs none of them, and returns it. The job
+    /// runner reports no job as queued.
+    @discardableResult func recordQueuedJobs(in poll: SupplementalsPoll) async throws -> MockJobRunner {
         let jobRunner: MockJobRunner = MockJobRunner.create(using: dependencies)
         dependencies.set(singleton: .jobRunner, to: jobRunner)
         try await jobRunner
@@ -3057,7 +3264,152 @@ private class SwarmPollerTestFixture: FixtureBase {
                 return job
             }
 
+        return jobRunner
+    }
+
+    /// This holds what a test needs about the group polls set up by `stubPollsLoadingSupplementalForNewMember`
+    final class NewMemberSupplementalPoll: SupplementalsPoll, @unchecked Sendable {
+        let newMemberState: [ConfigDump.Variant: LibSession.Config]
+        let membersMessage: Data
+
+        init(
+            cache: LibSession.Cache,
+            deviceState: [ConfigDump.Variant: LibSession.Config],
+            poller: GroupPoller,
+            swarm: [(hash: String, data: Data)],
+            rekeyMessage: Data,
+            supplementals: [Data],
+            newMemberState: [ConfigDump.Variant: LibSession.Config],
+            membersMessage: Data
+        ) {
+            self.newMemberState = newMemberState
+            self.membersMessage = membersMessage
+
+            super.init(
+                cache: cache,
+                deviceState: deviceState,
+                poller: poller,
+                swarm: swarm,
+                rekeyMessage: rekeyMessage,
+                supplementals: supplementals,
+                supplementalsForRekey: supplementals.count
+            )
+        }
+
+        /// Returns whether this device's members config holds `memberId`
+        func deviceHasMember(_ memberId: String) -> Bool {
+            guard case .groupMembers(let membersConf) = deviceState[.groupMembers] else { return false }
+
+            var member: config_group_member = config_group_member()
+            var cMemberId: [CChar] = memberId.cString(using: .utf8)!
+
+            return groups_members_get(membersConf, &member, &cMemberId)
+        }
+
+        /// Returns the generation of the newest key the new member holds after loading `keysMessage`
+        func newMemberGeneration(afterLoading keysMessage: Data) -> Int {
+            guard case .groupKeys(let keysConf, let infoConf, let membersConf) = newMemberState[.groupKeys] else {
+                return Int.min
+            }
+
+            var bytes: [UInt8] = Array(keysMessage)
+            var cHash: [CChar] = "HASH-DEVICE-REKEY".cString(using: .utf8)!
+            _ = groups_keys_load_message(keysConf, &cHash, &bytes, bytes.count, 1234567890, infoConf, membersConf)
+
+            return Int(groups_keys_current_generation(keysConf))
+        }
+    }
+
+    /// The session id of the member whose invite makes libSession ask for a rekey in `stubPollsLoadingSupplementalForNewMember`
+    static var newMemberId: String { newMemberKeys.sessionId }
+
+    /// A real key pair for the new member, so the member can load a keys message and take its key from it
+    static let newMemberKeys: (ed25519SecretKey: [UInt8], sessionId: String) = {
+        var seed: [UInt8] = [UInt8](repeating: 0x58, count: 32)
+        var edPublicKey: [UInt8] = [UInt8](repeating: 0, count: 32)
+        var edSecretKey: [UInt8] = [UInt8](repeating: 0, count: 64)
+        var x25519PublicKey: [UInt8] = [UInt8](repeating: 0, count: 32)
+        _ = session_ed25519_key_pair_seed(&seed, &edPublicKey, &edSecretKey)
+        _ = session_to_curve25519_pubkey(&edPublicKey, &x25519PublicKey)
+
+        return (edSecretKey, "05" + x25519PublicKey.map { String(format: "%02x", $0) }.joined())
+    }()
+
+    /// Stubs ordinary polls of `groupId`'s keys and members namespaces by a second device of the admin, merged by a real
+    /// cache
+    ///
+    /// The inviting device rekeys once, loads the rekey back, and issues supplementals the way inviting with access to
+    /// history does, one member after another, until there are enough of them, holding more bytes than the rekey, for
+    /// libSession to ask for a rekey. The last of them is for the new member, and the inviting device's members message adds
+    /// that member. The device under test is the admin's second device, which holds no members yet. The keys namespace starts
+    /// with the rekey and every supplemental but the new member's, and the members namespace starts empty. A test stores the
+    /// new member's supplemental and the members message when it wants a poll to load them.
+    ///
+    /// The job runner keeps each job a poll queues, runs none of them, and reports none of them as queued.
+    func stubPollsLoadingSupplementalForNewMember() async throws -> NewMemberSupplementalPoll {
+        let inviterState: [ConfigDump.Variant: LibSession.Config] = try adminGroupState()
+        let rekeyMessage: Data = try rekey(inviterState, hash: "HASH-REKEY")
+        var supplementals: [Data] = []
+
+        while
+            supplementals.count < SwarmPollerTestFixture.fewestSupplementalsForRekey ||
+            supplementals.map({ $0.count }).reduce(0, +) <= rekeyMessage.count
+        {
+            supplementals.append(
+                try keySupplement(inviterState, for: SwarmPollerTestFixture.invitedMemberId(supplementals.count))
+            )
+        }
+
+        /// A supplemental for one member is as long whoever it is for, so the new member's still makes libSession ask
+        supplementals[supplementals.count - 1] = try keySupplement(inviterState, for: SwarmPollerTestFixture.newMemberId)
+
+        guard
+            case .groupMembers(let inviterMembersConf) = inviterState[.groupMembers],
+            let inviterMembers: LibSession.Config = inviterState[.groupMembers]
+        else { throw LibSessionError.unableToCreateConfigObject(groupId.hexString) }
+
+        var newMember: config_group_member = config_group_member()
+        newMember.set(\.session_id, to: SwarmPollerTestFixture.newMemberId)
+        groups_members_set(inviterMembersConf, &newMember)
+        try LibSessionError.throwIfNeeded(inviterMembersConf)
+
+        guard
+            let membersMessage: Data = try inviterMembers.push(variant: .groupMembers)?.pushData.first?.data.first
+        else { throw LibSessionError.unableToCreateConfigObject(groupId.hexString) }
+
+        let deviceState: [ConfigDump.Variant: LibSession.Config] = try LibSession.createGroupState(
+            groupSessionId: groupId,
+            userED25519SecretKey: Array(Data(hex: TestConstants.edSecretKey)),
+            groupIdentityPrivateKey: Data(hex: SwarmPollerTestFixture.groupSecretKey)
+        )
+        let newMemberState: [ConfigDump.Variant: LibSession.Config] = try LibSession.createGroupState(
+            groupSessionId: groupId,
+            userED25519SecretKey: SwarmPollerTestFixture.newMemberKeys.ed25519SecretKey,
+            groupIdentityPrivateKey: nil
+        )
+        let poll: NewMemberSupplementalPoll = NewMemberSupplementalPoll(
+            cache: realGroupCache(deviceState),
+            deviceState: deviceState,
+            poller: groupAdminPoller(namespaces: [.configGroupKeys, .configGroupMembers]),
+            swarm: [(hash: "HASH-REKEY", data: rekeyMessage)] + supplementals
+                .dropLast()
+                .enumerated()
+                .map { index, data in (hash: "HASH-SUPPLEMENT-\(index + 1)", data: data) },
+            rekeyMessage: rekeyMessage,
+            supplementals: supplementals,
+            newMemberState: newMemberState,
+            membersMessage: membersMessage
+        )
+        try await stubForegroundKeysPolls(poll)
+        try await recordQueuedJobs(in: poll)
+
         return poll
+    }
+
+    /// Stores the new member's supplemental and the members message that adds the new member on `poll`'s swarm
+    func storeNewMemberInvite(on poll: NewMemberSupplementalPoll) {
+        poll.store(hash: "HASH-SUPPLEMENT-NEW-MEMBER", data: poll.supplementals[poll.supplementals.count - 1])
+        poll.storeMembers(hash: "HASH-MEMBERS-NEW-MEMBER", data: poll.membersMessage)
     }
 
     /// Returns a supplemental keys message from the admin's view, addressed to `memberId` alone
@@ -3258,6 +3610,7 @@ private class SwarmPollerTestFixture: FixtureBase {
             .thenReturn([snode])
         try await mockGeneralCache.when { $0.userExists }.thenReturn(true)
         try await mockLibSessionCache.when { $0.activeHashes(for: .any) }.thenReturn([])
+        try await stubNoGroupKeysConfig()
         try await mockCrypto
             .when { try $0.tryGenerate(.signature(message: .any, ed25519SecretKey: .any)) }
             .thenReturn(Authentication.Signature.standard(signature: Array("TestSignature".data(using: .utf8)!)))

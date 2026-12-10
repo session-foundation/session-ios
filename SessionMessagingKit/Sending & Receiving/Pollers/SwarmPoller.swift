@@ -65,7 +65,7 @@ extension SwarmPollerType {
     /// **Note:** The returned messages will have already been processed by the `Poller`, they are only returned
     /// for cases where we need explicit/custom behaviours to occur (eg. Onboarding)
     public func poll(forceSynchronousProcessing: Bool) async throws -> PollResult<PollResponse> {
-        let outcome: (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool) = try await performPoll(
+        let outcome: (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool, configLeftForJob: Bool) = try await performPoll(
             forceSynchronousProcessing: forceSynchronousProcessing
         )
 
@@ -162,7 +162,61 @@ extension SwarmPollerType {
             )
         }
 
+        /// Last, so that a rekey libSession asks for after the backfill's merge goes through the same checks
+        await rekeyIfKeysNeedIt(pollToken: outcome.pollToken, configLeftForJob: outcome.configLeftForJob)
+
         return outcome.result
+    }
+
+    /// Rekey the group when libSession asks for a rekey, once this device has taken in everything this poll fetched
+    ///
+    /// The rekey encrypts the new key to this device's members view. A member invited with access to history is added by a
+    /// members message and given keys by a supplemental, and the supplemental can be the one that makes libSession ask. The
+    /// poll that fetches the supplemental often fetches that members message too, and an ordinary poll merges keys messages
+    /// itself but leaves members messages to a job, so a rekey made by the merge would leave out the very member it was
+    /// asked for. So a poll rekeys only after the merges, and only when this poll left local state level with the swarm, by
+    /// the same check the forced rekey uses.
+    ///
+    /// A poll that fails a check makes no rekey. libSession keeps asking until a rekey is made, so a later poll acts on it.
+    private func rekeyIfKeysNeedIt(pollToken: ConfigRecovery.PollToken, configLeftForJob: Bool) async {
+        guard
+            let sessionId: SessionId = try? SessionId(from: destination.target),
+            sessionId.prefix == .group
+        else { return }
+
+        /// A config message this poll left to a job has not merged yet, and it can be the members message the rekey needs
+        guard !configLeftForJob else { return }
+
+        guard await dependencies[singleton: .configRecovery].localStateIsLevelWithSwarm(
+            swarmPublicKey: destination.target,
+            asOf: pollToken
+        ) else { return }
+
+        guard LibSession.groupKeysNeedRekey(groupSessionId: sessionId, using: dependencies) else { return }
+
+        /// A job an earlier poll queued may still hold a members message, for instance one waiting to retry after failing
+        let pendingConfigMerge: JobState? = await dependencies[singleton: .jobRunner].firstJobMatching(
+            filters: JobRunner.Filters(
+                include: [
+                    .variant(.configMessageReceive),
+                    .threadId(destination.target),
+                    .executionPhase(.pending),
+                    .executionPhase(.running)
+                ]
+            )
+        )
+
+        guard pendingConfigMerge == nil else { return }
+
+        do {
+            /// The rekey's keys message stays pending until it is loaded back from the swarm, and the config sync pushes it
+            try await dependencies[singleton: .storage].write { [dependencies] db in
+                try LibSession.rekey(db, groupSessionId: sessionId, using: dependencies)
+            }
+        }
+        catch {
+            Log.error(.poller, "Failed to rekey \(destination.target) due to error: \(error).")
+        }
     }
 
     /// Re-read one node's whole keys namespace, deliberately without a `lastHash`
@@ -204,7 +258,7 @@ extension SwarmPollerType {
 
     private func performPoll(
         forceSynchronousProcessing: Bool
-    ) async throws -> (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool) {
+    ) async throws -> (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool, configLeftForJob: Bool) {
         /// Open the poll before anything else runs, because the token has to name the poll that is about to happen
         ///
         /// Minting this at the end instead would produce a check that can never refuse. The token would name the poll
@@ -369,7 +423,7 @@ extension SwarmPollerType {
 
         /// No need to do anything if there are no messages
         guard rawMessageCount > 0 else {
-            return (PollResult(response: []), detectionReport, pollToken, sentConfigTtlExtension)
+            return (PollResult(response: []), detectionReport, pollToken, sentConfigTtlExtension, !configNamespacesMergedLater.isEmpty)
         }
         
         /// Process the response
@@ -409,7 +463,9 @@ extension SwarmPollerType {
         }
         
         /// If we don't want to forcible process the response synchronously then just finish immediately
-        guard forceSynchronousProcessing else { return (processedResponse.pollResult, detectionReport, pollToken, sentConfigTtlExtension) }
+        guard forceSynchronousProcessing else {
+            return (processedResponse.pollResult, detectionReport, pollToken, sentConfigTtlExtension, !configNamespacesMergedLater.isEmpty)
+        }
         
         /// We want to try to handle the receive jobs immediately in the background
         await withThrowingTaskGroup(of: Void.self) { [dependencies] group in
@@ -429,7 +485,7 @@ extension SwarmPollerType {
             }
         }
         
-        return (processedResponse.pollResult, detectionReport, pollToken, sentConfigTtlExtension)
+        return (processedResponse.pollResult, detectionReport, pollToken, sentConfigTtlExtension, !configNamespacesMergedLater.isEmpty)
     }
 }
 
