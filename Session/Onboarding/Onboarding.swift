@@ -100,6 +100,26 @@ extension Onboarding {
         return (try Interaction.fetchCount(db) > 0)
     }
 
+    /// Whether registering a new account would write over data which belongs to an existing one
+    ///
+    /// Data belongs to an account when something records that account - the identity rows, the copy of the key kept for the
+    /// extensions or the user config dumps - or when it includes messages, which registering would leave behind a new Session
+    /// ID. The caller passes `extensionMetadataSessionId` only when that copy holds a key
+    ///
+    /// Conversations without messages don't count. A device signed out on an older version can be left holding only an empty
+    /// conversation, and refusing there would leave a user who has lost their recovery password with no way into the app
+    static func databaseContainsAccountData(
+        _ db: ObservingDatabase,
+        extensionMetadataSessionId: SessionId?
+    ) throws -> Bool {
+        guard try databaseContainsUserData(db) else { return false }
+        guard try !Identity.hasStoredIdentity(db) else { return true }
+        guard extensionMetadataSessionId == nil else { return true }
+        guard try AppSetup.userConfigSessionIds(db).isEmpty else { return true }
+
+        return (try Interaction.fetchCount(db) > 0)
+    }
+
     /// Whether restoring `restoringSessionId` would write over data which belongs to a different account
     ///
     /// The owner comes from the first record of it which exists: the identity rows, then the copy of the key kept for the
@@ -637,19 +657,24 @@ extension Onboarding {
             self.userProfileConfigMessage = userProfileConfigMessage
         }
         
+        /// Returns the Session ID from the copy of the key kept for the extensions, when that copy holds a key
+        ///
+        /// Versions up to 2.15.5 overwrote the metadata with an empty key and an invalid Session ID whenever there was no user,
+        /// so metadata in that state is not a record of who owns the database
+        private func usableExtensionMetadataSessionId() -> SessionId? {
+            guard
+                dependencies[singleton: .extensionHelper].userMetadataExists(),
+                let metadata: ExtensionHelper.UserMetadata = dependencies[singleton: .extensionHelper].loadUserMetadata(),
+                !metadata.ed25519SecretKey.isEmpty,
+                metadata.sessionId != .invalid
+            else { return nil }
+
+            return metadata.sessionId
+        }
+
         func databaseContainsOtherAccountData() async throws -> Bool {
             let restoringSessionId: SessionId = userSessionId
-
-            /// Versions up to 2.15.5 overwrote the metadata with an empty key and an invalid Session ID whenever there was no
-            /// user, so metadata in that state is not a record of who owns the database
-            let extensionMetadataSessionId: SessionId? = (dependencies[singleton: .extensionHelper].userMetadataExists() ?
-                dependencies[singleton: .extensionHelper].loadUserMetadata() :
-                nil
-            ).flatMap { metadata in
-                guard !metadata.ed25519SecretKey.isEmpty, metadata.sessionId != .invalid else { return nil }
-
-                return metadata.sessionId
-            }
+            let extensionMetadataSessionId: SessionId? = usableExtensionMetadataSessionId()
 
             return try await dependencies[singleton: .storage].read { [dependencies] db in
                 try Onboarding.databaseContainsOtherAccountData(
@@ -665,7 +690,7 @@ extension Onboarding {
             /// Registration stores the identity with `upsert` and deletes nothing else, so registering into a database
             /// which already has one replaces that identity in place and leaves its conversations, contacts and messages
             /// behind a new Session ID - with no copy of the overwritten key and no database backup to go back to. A
-            /// `register` flow reaching a database which already contains user data means the "do I have an account?"
+            /// `register` flow reaching a database which already holds an account's data means the "do I have an account?"
             /// decision was answered wrongly, so refuse instead of completing it
             ///
             /// A read which fails has to refuse as well: "I could not tell" is not "it is empty", and confusing those
@@ -673,11 +698,12 @@ extension Onboarding {
             ///
             /// This runs before anything else because every step below is a side effect
             if initialFlow == .register {
-                let databaseContainsUserData: Bool = try await dependencies[singleton: .storage].read { db in
-                    try Onboarding.databaseContainsUserData(db)
+                let extensionMetadataSessionId: SessionId? = usableExtensionMetadataSessionId()
+                let databaseContainsAccountData: Bool = try await dependencies[singleton: .storage].read { db in
+                    try Onboarding.databaseContainsAccountData(db, extensionMetadataSessionId: extensionMetadataSessionId)
                 }
                 
-                guard !databaseContainsUserData else {
+                guard !databaseContainsAccountData else {
                     Log.critical(.onboarding, "Refusing to register into a database which already contains user data.")
                     throw Onboarding.RegistrationError.userDataAlreadyPresent
                 }
