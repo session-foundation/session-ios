@@ -83,8 +83,7 @@ public enum ConfigMessageReceiveJob: JobExecutor {
             /// nothing about whether every config namespace answered, so it can say we lost something but never that we are
             /// level. The next poll whose config namespaces all answer empty says that
             if !tookInEverything {
-                await dependencies[singleton: .configRecovery]
-                    .markMergeIncompleteForSwarm(swarmPublicKey: swarmPublicKey)
+                await ConfigRecovery.markMergeIncomplete(swarmPublicKey: swarmPublicKey, using: dependencies)
             }
             
             return .success
@@ -95,8 +94,7 @@ public enum ConfigMessageReceiveJob: JobExecutor {
 
             /// After the cancellation check, which rethrows so the job can be run again - only a failure that is final loses
             /// the messages, and those are past the `lastHash` like any other merge that did not take them in
-            await dependencies[singleton: .configRecovery]
-                .markMergeIncompleteForSwarm(swarmPublicKey: swarmPublicKey)
+            await ConfigRecovery.markMergeIncomplete(swarmPublicKey: swarmPublicKey, using: dependencies)
             
             await removeDependencyOnMessageReceiveJobs()
             throw JobRunnerError.permanentFailure(error)

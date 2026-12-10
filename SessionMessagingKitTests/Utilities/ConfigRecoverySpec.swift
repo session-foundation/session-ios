@@ -1308,6 +1308,35 @@ class ConfigRecoverySpec: AsyncSpec {
                 await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupSwarm) }
                     .to(beFalse())
             }
+
+            // MARK: -- saves the re-fetch its lost message needs, until the group's state is removed
+            it("saves the re-fetch its lost message needs, until the group's state is removed") {
+                try await fixture.mockLibSessionCache
+                    .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                    .thenReturn(false)
+
+                _ = try await ConfigMessageReceiveJob.run(fixture.configMessageReceiveJob(), using: fixture.dependencies)
+
+                let saved: ConfigRecovery.SavedConfigRefetch? = try await fixture.mockStorage.read { db in
+                    ConfigRecovery.savedConfigRefetch(db, swarmPublicKey: fixture.groupSwarm)
+                }
+                expect(saved).to(equal(ConfigRecovery.SavedConfigRefetch(attempts: 0)))
+
+                /// Leaving, deleting, destroying and being kicked all remove the group's libSession state
+                try await fixture.mockStorage.write { db in
+                    try ClosedGroup.removeData(
+                        db,
+                        threadIds: [fixture.groupSwarm],
+                        dataToRemove: [.libSessionState],
+                        using: fixture.dependencies
+                    )
+                }
+
+                let savedAfterRemoval: ConfigRecovery.SavedConfigRefetch? = try await fixture.mockStorage.read { db in
+                    ConfigRecovery.savedConfigRefetch(db, swarmPublicKey: fixture.groupSwarm)
+                }
+                expect(savedAfterRemoval).to(beNil())
+            }
         }
 
         // MARK: - force rekeying

@@ -273,6 +273,9 @@ extension SwarmPollerType {
         let pollToken: ConfigRecovery.PollToken = await dependencies[singleton: .configRecovery]
             .beginPoll(swarmPublicKey: destination.target)
 
+        /// A re-fetch still pending when the app last stopped is due on this swarm's first poll since
+        await ConfigRecovery.restorePendingConfigRefetch(swarmPublicKey: destination.target, using: dependencies)
+
         let requestedConfigNamespaces: Set<Network.StorageServer.Namespace> = Set(namespaces.filter { $0.isConfigNamespace })
 
         /// After a failed merge, re-fetch the swarm's config messages from the start, because the one that failed is behind
@@ -303,6 +306,9 @@ extension SwarmPollerType {
                     )
                 }
             }
+
+            /// Saved as the attempt starts, so a relaunch during or after it keeps the count the deferrals double from
+            await ConfigRecovery.savePendingConfigRefetch(swarmPublicKey: destination.target, using: dependencies)
         }
 
         /// Select the node to poll
@@ -463,8 +469,11 @@ extension SwarmPollerType {
         guard rawMessageCount > 0 else {
             /// A re-fetch that every config namespace answered with nothing has taken in everything the swarm holds
             if isConfigRefetch && allConfigNamespacesAnswered {
-                await dependencies[singleton: .configRecovery]
-                    .completeConfigRefetch(swarmPublicKey: destination.target, token: pollToken)
+                await ConfigRecovery.completeConfigRefetch(
+                    swarmPublicKey: destination.target,
+                    token: pollToken,
+                    using: dependencies
+                )
             }
 
             return (PollResult(response: []), detectionReport, pollToken, sentConfigTtlExtension, !configNamespacesMergedLater.isEmpty)
@@ -503,16 +512,18 @@ extension SwarmPollerType {
                 }
 
             case .some(false):
-                await dependencies[singleton: .configRecovery]
-                    .markMergeIncompleteForSwarm(swarmPublicKey: destination.target)
+                await ConfigRecovery.markMergeIncomplete(swarmPublicKey: destination.target, using: dependencies)
         }
 
         /// A re-fetch merges every config namespace in this poll, so this is the whole of what the swarm holds. It ends the
         /// withdrawal only if every config namespace answered and nothing failed to merge. Otherwise the next attempt waits
         /// for the deferral this one set.
         if isConfigRefetch && allConfigNamespacesAnswered && configMergeWasComplete != false {
-            await dependencies[singleton: .configRecovery]
-                .completeConfigRefetch(swarmPublicKey: destination.target, token: pollToken)
+            await ConfigRecovery.completeConfigRefetch(
+                swarmPublicKey: destination.target,
+                token: pollToken,
+                using: dependencies
+            )
         }
         
         /// If we don't want to forcible process the response synchronously then just finish immediately

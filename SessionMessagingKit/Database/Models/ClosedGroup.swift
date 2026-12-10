@@ -339,7 +339,10 @@ public extension ClosedGroup {
         }
         
         if dataToRemove.contains(.libSessionState) {
-            threadIds.forEach { ConfigRecovery.removeKeysBackfillGiveUps(db, swarmPublicKey: $0) }
+            threadIds.forEach { threadId in
+                ConfigRecovery.removeKeysBackfillGiveUps(db, swarmPublicKey: threadId)
+                ConfigRecovery.removePendingConfigRefetch(db, swarmPublicKey: threadId)
+            }
         }
         
         if dataToRemove.contains(.authDetails) {

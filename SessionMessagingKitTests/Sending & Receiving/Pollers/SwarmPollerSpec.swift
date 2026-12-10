@@ -756,6 +756,65 @@ class SwarmPollerSpec: AsyncSpec {
                     await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
                         .to(beTrue())
                 }
+
+                // MARK: ---- re-fetches on the first poll after a relaunch, and deletes the saved re-fetch once it takes everything in
+                it("re-fetches on the first poll after a relaunch, and deletes the saved re-fetch once it takes everything in") {
+                    await expect { try await fixture.savedUserConfigRefetch() }.to(equal(ConfigRecovery.SavedConfigRefetch(attempts: 0)))
+
+                    fixture.relaunch()
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    let cursors: [Network.StorageServer.Namespace: String?] = fixture.lastPollCursors
+                    CurrentUserPoller.namespaces.filter { $0.isConfigNamespace }.forEach { namespace in
+                        expect(cursors[namespace]).to(equal(.some(nil)))
+                    }
+                    expect(cursors[.default]).to(equal(.some("MESSAGE-CURSOR")))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beTrue())
+                    await expect { try await fixture.savedUserConfigRefetch() }.to(beNil())
+                }
+
+                // MARK: ---- keeps a quiet poll after a relaunch from making the swarm level, and carries the attempts over
+                it("keeps a quiet poll after a relaunch from making the swarm level, and carries the attempts over") {
+                    let start: Date = fixture.dependencies.dateNow
+
+                    /// The first re-fetch loses a message again, and the saved re-fetch counts that attempt
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    await expect { try await fixture.savedUserConfigRefetch() }.to(equal(ConfigRecovery.SavedConfigRefetch(attempts: 1)))
+
+                    /// After the relaunch the next attempt is due at once, inside the deferral the first one set, and it fails
+                    /// because a config namespace does not answer
+                    fixture.relaunch()
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+                    try await fixture.stubPoll(namespacesAnswer: .firstConfigNamespaceFailed)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some(nil)))
+
+                    /// It was the second attempt, so a quiet poll later than one base deferral but earlier than two is an
+                    /// ordinary poll, and it leaves the swarm withdrawn
+                    try await fixture.storeUserCursor("PROFILE-CURSOR-2", namespace: .configUserProfile)
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
+                    fixture.dependencies.dateNow = start.addingTimeInterval(ConfigRecovery.baseConfigRefetchBackoff * 1.5)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some("PROFILE-CURSOR-2")))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                    await expect { try await fixture.savedUserConfigRefetch() }.to(equal(ConfigRecovery.SavedConfigRefetch(attempts: 2)))
+                }
             }
         }
 
@@ -2094,7 +2153,19 @@ private class SwarmPollerTestFixture: FixtureBase {
     /// initialiser instead would make correct wiring depend on *where the first property access happens* - a test reading it
     /// midway would repair itself for the rest of its body, and one reading it only at the end would silently assert against a
     /// different instance than the poller mutated
-    let recoveryStore: ConfigRecovery.Store = ConfigRecovery.Store()
+    private(set) var recoveryStore: ConfigRecovery.Store = ConfigRecovery.Store()
+
+    /// Replace the recovery store with an empty one, as a relaunch does, keeping the database
+    func relaunch() {
+        recoveryStore = ConfigRecovery.Store()
+        dependencies.set(singleton: .configRecovery, to: recoveryStore)
+    }
+
+    func savedUserConfigRefetch() async throws -> ConfigRecovery.SavedConfigRefetch? {
+        return try await mockStorage.read { [userSwarm] db in
+            ConfigRecovery.savedConfigRefetch(db, swarmPublicKey: userSwarm)
+        }
+    }
 
     lazy var poller: CurrentUserPoller = CurrentUserPoller(
         pollerName: "TestPoller",

@@ -241,12 +241,6 @@ public enum ConfigRecovery {
     /// reads as lapsed. An end date would keep the window shut for however far the clock moved - hours for a bar, days for
     /// the rekey cooldown - holding recovery off for a group that needs it, where letting it run early costs one redundant
     /// attempt
-    /// A swarm's pending re-fetch of its config messages: how many attempts have started, and how long the next one waits
-    struct ConfigRefetch {
-        var attempts: Int
-        var deferral: Window?
-    }
-
     struct Window {
         let start: Date
         let interval: TimeInterval
@@ -256,6 +250,12 @@ public enum ConfigRecovery {
 
             return (elapsed >= 0 && elapsed < interval)
         }
+    }
+
+    /// A swarm's pending re-fetch of its config messages: how many attempts have started, and how long the next one waits
+    struct ConfigRefetch {
+        var attempts: Int
+        var deferral: Window?
     }
 
     /// Apply what the latest detection said about a group's keys config to its `expired` flag
@@ -956,9 +956,83 @@ extension ConfigRecovery {
     }
 }
 
+// MARK: - Pending Config Re-fetch
+
+extension ConfigRecovery {
+    /// A swarm's pending re-fetch as saved, so a relaunch keeps the swarm withdrawn
+    ///
+    /// Saved because the fetch cursors survive a relaunch. Without it the first poll after one would start past the message
+    /// that failed to merge and read as level.
+    struct SavedConfigRefetch: Codable, Hashable {
+        let attempts: Int
+    }
+
+    static func savedConfigRefetch(_ db: ObservingDatabase, swarmPublicKey: String) -> SavedConfigRefetch? {
+        return db[.pendingConfigRefetch(swarmPublicKey)]
+    }
+
+    /// Record a failed merge, withdrawing the swarm until a re-fetch takes everything in, and save the pending re-fetch
+    static func markMergeIncomplete(swarmPublicKey: String, using dependencies: Dependencies) async {
+        await dependencies[singleton: .configRecovery].markMergeIncompleteForSwarm(swarmPublicKey: swarmPublicKey)
+        await savePendingConfigRefetch(swarmPublicKey: swarmPublicKey, using: dependencies)
+    }
+
+    /// Record a re-fetch that took everything in, and delete the saved re-fetch if that ended it
+    static func completeConfigRefetch(swarmPublicKey: String, token: PollToken, using dependencies: Dependencies) async {
+        await dependencies[singleton: .configRecovery].completeConfigRefetch(swarmPublicKey: swarmPublicKey, token: token)
+        await savePendingConfigRefetch(swarmPublicKey: swarmPublicKey, using: dependencies)
+    }
+
+    /// Save the swarm's pending re-fetch as the recovery store holds it now, or delete the saved one if there is none
+    static func savePendingConfigRefetch(swarmPublicKey: String, using dependencies: Dependencies) async {
+        let attempts: Int? = await dependencies[singleton: .configRecovery]
+            .pendingConfigRefetchAttempts(swarmPublicKey: swarmPublicKey)
+
+        do {
+            try await dependencies[singleton: .storage].write { db in
+                db[.pendingConfigRefetch(swarmPublicKey)] = attempts.map { SavedConfigRefetch(attempts: $0) }
+            }
+        }
+        catch {
+            Log.warn(.cat, "Failed to save the pending config re-fetch for \(swarmPublicKey) due to error: \(error).")
+        }
+    }
+
+    /// Load the swarm's saved re-fetch into the recovery store, once a session, before its first poll
+    static func restorePendingConfigRefetch(swarmPublicKey: String, using dependencies: Dependencies) async {
+        guard
+            await dependencies[singleton: .configRecovery].claimConfigRefetchRestore(swarmPublicKey: swarmPublicKey)
+        else { return }
+
+        do {
+            let saved: SavedConfigRefetch? = try await dependencies[singleton: .storage].read { db in
+                savedConfigRefetch(db, swarmPublicKey: swarmPublicKey)
+            }
+
+            guard let saved: SavedConfigRefetch = saved else { return }
+
+            await dependencies[singleton: .configRecovery]
+                .restoreConfigRefetch(swarmPublicKey: swarmPublicKey, attempts: saved.attempts)
+            Log.info(.cat, "Restored the pending config re-fetch for \(swarmPublicKey), so its next poll re-fetches its config messages.")
+        }
+        catch {
+            Log.warn(.cat, "Failed to load the pending config re-fetch for \(swarmPublicKey) due to error: \(error).")
+        }
+    }
+
+    /// Called whenever the group's libSession state is removed, so a group that is gone keeps no saved re-fetch
+    static func removePendingConfigRefetch(_ db: ObservingDatabase, swarmPublicKey: String) {
+        db[.pendingConfigRefetch(swarmPublicKey)] = Optional<SavedConfigRefetch>.none
+    }
+}
+
 private extension KeyValueStore.DataKey {
     static func keysBackfillGiveUps(_ swarmPublicKey: String) -> KeyValueStore.DataKey {
         return KeyValueStore.DataKey("configRecoveryKeysBackfillGiveUps-\(swarmPublicKey)")
+    }
+
+    static func pendingConfigRefetch(_ swarmPublicKey: String) -> KeyValueStore.DataKey {
+        return KeyValueStore.DataKey("configRecoveryPendingConfigRefetch-\(swarmPublicKey)")
     }
 }
 
@@ -1041,6 +1115,12 @@ public extension ConfigRecovery {
         /// the fetch cursor and nothing short of a re-fetch offers it again.
         private var configRefetches: [String: ConfigRefetch] = [:]
 
+        /// Swarms whose saved re-fetch has been loaded this session
+        ///
+        /// Loaded before a swarm's first poll rather than at launch. Only a poll can make a swarm level, so a swarm not yet
+        /// polled can't be read as level before its saved re-fetch is back.
+        private var configRefetchRestoresClaimed: Set<String> = []
+
         /// Swarms with a recovery attempt in flight
         private var inProgress: Set<String> = []
 
@@ -1116,6 +1196,24 @@ public extension ConfigRecovery {
             configRefetches[swarmPublicKey] = refetch
 
             return true
+        }
+
+        public func pendingConfigRefetchAttempts(swarmPublicKey: String) -> Int? {
+            return configRefetches[swarmPublicKey]?.attempts
+        }
+
+        public func claimConfigRefetchRestore(swarmPublicKey: String) -> Bool {
+            return configRefetchRestoresClaimed.insert(swarmPublicKey).inserted
+        }
+
+        public func restoreConfigRefetch(swarmPublicKey: String, attempts: Int) {
+            swarmsWithIncompleteMerge.insert(swarmPublicKey)
+
+            /// No deferral, so the first poll after a relaunch re-fetches. The attempts carry over, so the deferrals keep
+            /// doubling from where they were
+            var refetch: ConfigRefetch = (configRefetches[swarmPublicKey] ?? ConfigRefetch(attempts: 0, deferral: nil))
+            refetch.attempts = max(refetch.attempts, attempts)
+            configRefetches[swarmPublicKey] = refetch
         }
 
         public func completeConfigRefetch(swarmPublicKey: String, token: PollToken) {
@@ -1298,6 +1396,15 @@ public protocol ConfigRecoveryStoreType: Actor {
     ///
     /// Does nothing unless the swarm was waiting for a re-fetch and `token` names its current poll.
     func completeConfigRefetch(swarmPublicKey: String, token: ConfigRecovery.PollToken)
+
+    /// How many re-fetch attempts the given swarm's pending re-fetch has started, or `nil` if it isn't waiting for one
+    func pendingConfigRefetchAttempts(swarmPublicKey: String) -> Int?
+
+    /// Claim the one load of the given swarm's saved re-fetch this session, returning `false` once it has been claimed
+    func claimConfigRefetchRestore(swarmPublicKey: String) -> Bool
+
+    /// Withdraw the given swarm with a re-fetch due on its next poll, carrying over the attempts a saved re-fetch had started
+    func restoreConfigRefetch(swarmPublicKey: String, attempts: Int)
 
     /// Claim the swarm for a recovery attempt, returning the hashes to attempt (or `nil` if a guard says not to)
     func beginRecovery(
