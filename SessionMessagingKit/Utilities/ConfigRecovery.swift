@@ -217,12 +217,36 @@ public enum ConfigRecovery {
     /// to give up on it. Capping the interval rather than the count is what keeps this a deferral rather than a budget
     private static let maxFailureBackoff: TimeInterval = (30 * 60)
 
+    /// How long to defer the next re-fetch of a swarm's config messages after a re-fetch that did not take everything in,
+    /// doubling per consecutive attempt
+    ///
+    /// The first re-fetch after a failed merge is not deferred at all. Most merge failures are temporary, such as an info or
+    /// members message encrypted with a key this device had not loaded yet, so the next poll usually takes everything in.
+    static let baseConfigRefetchBackoff: TimeInterval = 60
+
+    /// The longest a re-fetch of a swarm's config messages is ever deferred
+    ///
+    /// This bounds the interval, never the attempt count. A message that can never merge stops being fetched once it expires
+    /// or is replaced, so the attempts end on their own.
+    static let maxConfigRefetchBackoff: TimeInterval = (60 * 60)
+
+    /// Returns how long to defer the next attempt after `attempts` consecutive ones, doubling from `base` and holding at `max`
+    static func backoffInterval(attempts: Int, base: TimeInterval, max maxInterval: TimeInterval) -> TimeInterval {
+        return min(base * pow(2, TimeInterval(Swift.max(attempts, 1) - 1)), maxInterval)
+    }
+
     /// A period that starts at `start` and lasts `interval`, which every recovery bar, backoff and cooldown is kept as
     ///
     /// Judged by the time elapsed since it started rather than by comparing `now` to an end date, so a clock moved backwards
     /// reads as lapsed. An end date would keep the window shut for however far the clock moved - hours for a bar, days for
     /// the rekey cooldown - holding recovery off for a group that needs it, where letting it run early costs one redundant
     /// attempt
+    /// A swarm's pending re-fetch of its config messages: how many attempts have started, and how long the next one waits
+    struct ConfigRefetch {
+        var attempts: Int
+        var deferral: Window?
+    }
+
     struct Window {
         let start: Date
         let interval: TimeInterval
@@ -1000,12 +1024,22 @@ public extension ConfigRecovery {
 
         /// Swarms where we are known to have failed to take a config message in
         ///
-        /// This is sticky for the session, and it has to be. A config message which parses but fails to merge - skipped by
+        /// No ordinary poll clears this, and none can. A config message which parses but fails to merge - skipped by
         /// the merge, or lost with the rest of its batch when the merge throws - has already
         /// had its `lastHash` advanced past it (that happens at parse time, before the merge), so the next poll won't return
         /// it - and a poll that returns no config messages is otherwise read as "we're level with the swarm". Without this,
-        /// a lossy merge is corrected for exactly one poll and then silently becomes indistinguishable from a clean one
+        /// a lossy merge is corrected for exactly one poll and then silently becomes indistinguishable from a clean one.
+        ///
+        /// Only a poll that re-fetched the swarm's config messages from the start and took them all in clears it (see
+        /// `configRefetches`), because only that poll has been offered the message that failed again
         private var swarmsWithIncompleteMerge: Set<String> = []
+
+        /// The re-fetch of config messages each withdrawn swarm is waiting for
+        ///
+        /// A swarm in `swarmsWithIncompleteMerge` has one of these until a poll that re-fetched its config messages from the
+        /// start takes all of them in. That is the only way back to level, because the message that failed to merge is behind
+        /// the fetch cursor and nothing short of a re-fetch offers it again.
+        private var configRefetches: [String: ConfigRefetch] = [:]
 
         /// Swarms with a recovery attempt in flight
         private var inProgress: Set<String> = []
@@ -1052,12 +1086,55 @@ public extension ConfigRecovery {
 
         public func markMergeIncompleteForSwarm(swarmPublicKey: String) {
             swarmsWithIncompleteMerge.insert(swarmPublicKey)
-            Log.warn(.cat, "Failed to take in every config message for \(swarmPublicKey), so its local state can't be treated as level with the swarm for the rest of this session.")
+
+            /// A failure during or after a re-fetch keeps the deferral that re-fetch set, so the attempts keep doubling
+            if configRefetches[swarmPublicKey] == nil {
+                configRefetches[swarmPublicKey] = ConfigRefetch(attempts: 0, deferral: nil)
+            }
+
+            Log.warn(.cat, "Failed to take in every config message for \(swarmPublicKey), so its local state can't be treated as level with the swarm until a poll re-fetches its config messages and takes them all in.")
+        }
+
+        public func beginConfigRefetch(
+            swarmPublicKey: String,
+            now: Date,
+            baseBackoff: TimeInterval,
+            maxBackoff: TimeInterval
+        ) -> Bool {
+            guard
+                var refetch: ConfigRefetch = configRefetches[swarmPublicKey],
+                refetch.deferral?.contains(now) != true
+            else { return false }
+
+            /// Deferred as the attempt starts, so an attempt that ends without taking everything in, whether its merge failed
+            /// or a retrieve did, waits before the next one
+            refetch.attempts += 1
+            refetch.deferral = Window(
+                start: now,
+                interval: ConfigRecovery.backoffInterval(attempts: refetch.attempts, base: baseBackoff, max: maxBackoff)
+            )
+            configRefetches[swarmPublicKey] = refetch
+
+            return true
+        }
+
+        public func completeConfigRefetch(swarmPublicKey: String, token: PollToken) {
+            /// Only the poll that re-fetched can say it took everything in, and only while it is still the current poll
+            guard
+                configRefetches[swarmPublicKey] != nil,
+                currentPollToken[swarmPublicKey] == token
+            else { return }
+
+            configRefetches.removeValue(forKey: swarmPublicKey)
+            swarmsWithIncompleteMerge.remove(swarmPublicKey)
+            swarmsLevelWithLocalState[swarmPublicKey] = token
+            Log.info(.cat, "Re-fetched and took in every config message for \(swarmPublicKey), so its local state is level with the swarm again.")
         }
 
         public func localStateIsLevelWithSwarm(swarmPublicKey: String) -> Bool {
-            /// A known-lossy merge disqualifies the swarm outright, however many clean polls follow it - the message we failed
-            /// to take in is unreachable now, so a later quiet poll is not evidence we caught up
+            /// A known-lossy merge disqualifies the swarm outright, however many clean polls follow it, until a re-fetch takes
+            /// everything in - the message we failed to take in is behind the fetch cursor, so a later quiet poll is not
+            /// evidence we caught up
             return (
                 swarmsLevelWithLocalState[swarmPublicKey] != nil &&
                 !swarmsWithIncompleteMerge.contains(swarmPublicKey)
@@ -1167,10 +1244,10 @@ public extension ConfigRecovery {
 
             /// Double per consecutive failure, holding at the ceiling rather than ever running out - the interval is capped,
             /// the attempt count never is, which is what keeps this a deferral rather than a budget
-            let failures: Int = (consecutiveFailures[swarmPublicKey] ?? 1)
-            let interval: TimeInterval = min(
-                baseBackoff * pow(2, TimeInterval(failures - 1)),
-                maxBackoff
+            let interval: TimeInterval = ConfigRecovery.backoffInterval(
+                attempts: (consecutiveFailures[swarmPublicKey] ?? 1),
+                base: baseBackoff,
+                max: maxBackoff
             )
             backoffs[swarmPublicKey] = Window(start: now, interval: interval)
         }
@@ -1205,8 +1282,22 @@ public protocol ConfigRecoveryStoreType: Actor {
 
     /// Record that we failed to take in a config message for the given swarm
     ///
-    /// Sticky for the session - the message is unreachable after this, so no later poll can establish that we caught up
+    /// The swarm stays withdrawn until a poll that re-fetched its config messages from the start takes them all in, and that
+    /// re-fetch is scheduled here. The message is behind the fetch cursor, so no ordinary poll can establish that we caught up.
     func markMergeIncompleteForSwarm(swarmPublicKey: String)
+
+    /// Claim a re-fetch of the given swarm's config messages for the poll about to run, returning `false` if the swarm is not
+    /// waiting for one or the last attempt's deferral has not passed
+    ///
+    /// Each attempt defers the next, doubling from `baseBackoff` up to `maxBackoff`. The first attempt after a failed merge
+    /// is not deferred.
+    func beginConfigRefetch(swarmPublicKey: String, now: Date, baseBackoff: TimeInterval, maxBackoff: TimeInterval) -> Bool
+
+    /// Record that the poll `token` identifies re-fetched the given swarm's config messages from the start and took them all
+    /// in, which makes the swarm level again as of that poll
+    ///
+    /// Does nothing unless the swarm was waiting for a re-fetch and `token` names its current poll.
+    func completeConfigRefetch(swarmPublicKey: String, token: ConfigRecovery.PollToken)
 
     /// Claim the swarm for a recovery attempt, returning the hashes to attempt (or `nil` if a guard says not to)
     func beginRecovery(

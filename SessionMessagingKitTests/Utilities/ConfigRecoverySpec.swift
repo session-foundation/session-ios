@@ -347,6 +347,108 @@ class ConfigRecoverySpec: AsyncSpec {
                     await expect { await fixture.claim(["H2"]) }.to(beNil())
                 }
 
+                // MARK: ---- schedules a re-fetch after a lossy merge, deferring each further attempt by a doubling delay up to the cap
+                it("schedules a re-fetch after a lossy merge, deferring each further attempt by a doubling delay up to the cap") {
+                    let base: TimeInterval = ConfigRecovery.baseConfigRefetchBackoff
+                    let cap: TimeInterval = ConfigRecovery.maxConfigRefetchBackoff
+                    let start: Date = fixture.dependencies.dateNow
+                    func begin(at now: Date) async -> Bool {
+                        await fixture.store.beginConfigRefetch(
+                            swarmPublicKey: fixture.userSwarm,
+                            now: now,
+                            baseBackoff: base,
+                            maxBackoff: cap
+                        )
+                    }
+
+                    /// A swarm with no lossy merge has nothing to re-fetch
+                    await expect { await begin(at: start) }.to(beFalse())
+
+                    await fixture.store.markMergeIncompleteForSwarm(swarmPublicKey: fixture.userSwarm)
+
+                    /// The first attempt is not deferred, and each attempt defers the next by twice as long as the last
+                    await expect { await begin(at: start) }.to(beTrue())
+
+                    var attemptStart: Date = start
+                    var deferral: TimeInterval = base
+
+                    while deferral < cap {
+                        await expect { await begin(at: attemptStart.addingTimeInterval(deferral - 1)) }.to(beFalse())
+                        attemptStart = attemptStart.addingTimeInterval(deferral)
+                        await expect { await begin(at: attemptStart) }.to(beTrue())
+                        deferral *= 2
+                    }
+
+                    /// Past the cap the deferral holds at the cap, and the attempts never run out
+                    for _ in 0..<2 {
+                        await expect { await begin(at: attemptStart.addingTimeInterval(cap - 1)) }.to(beFalse())
+                        attemptStart = attemptStart.addingTimeInterval(cap)
+                        await expect { await begin(at: attemptStart) }.to(beTrue())
+                    }
+                }
+
+                // MARK: ---- makes the swarm level again only through the current poll's completed re-fetch
+                it("makes the swarm level again only through the current poll's completed re-fetch") {
+                    await fixture.store.markMergeIncompleteForSwarm(swarmPublicKey: fixture.userSwarm)
+
+                    let refetchToken: ConfigRecovery.PollToken = await fixture.store.beginPoll(swarmPublicKey: fixture.userSwarm)
+                    await expect {
+                        await fixture.store.beginConfigRefetch(
+                            swarmPublicKey: fixture.userSwarm,
+                            now: fixture.dependencies.dateNow,
+                            baseBackoff: ConfigRecovery.baseConfigRefetchBackoff,
+                            maxBackoff: ConfigRecovery.maxConfigRefetchBackoff
+                        )
+                    }.to(beTrue())
+
+                    /// A quiet answer to the re-fetch poll marks it level, but only the completed re-fetch ends the withdrawal
+                    await fixture.store.markLocalStateLevelWithSwarm(swarmPublicKey: fixture.userSwarm, token: refetchToken)
+                    await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+
+                    /// A re-fetch poll that is no longer the current poll can't end it either
+                    let laterToken: ConfigRecovery.PollToken = await fixture.store.beginPoll(swarmPublicKey: fixture.userSwarm)
+                    await fixture.store.completeConfigRefetch(swarmPublicKey: fixture.userSwarm, token: refetchToken)
+                    await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+
+                    await fixture.store.completeConfigRefetch(swarmPublicKey: fixture.userSwarm, token: laterToken)
+                    await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beTrue())
+                    await expect {
+                        await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm, asOf: laterToken)
+                    }.to(beTrue())
+
+                    /// Nothing is left to re-fetch
+                    await expect {
+                        await fixture.store.beginConfigRefetch(
+                            swarmPublicKey: fixture.userSwarm,
+                            now: fixture.dependencies.dateNow.addingTimeInterval(ConfigRecovery.maxConfigRefetchBackoff),
+                            baseBackoff: ConfigRecovery.baseConfigRefetchBackoff,
+                            maxBackoff: ConfigRecovery.maxConfigRefetchBackoff
+                        )
+                    }.to(beFalse())
+                }
+
+                // MARK: ---- does not end the withdrawal when a deferral passes without a re-fetch
+                it("does not end the withdrawal when a deferral passes without a re-fetch") {
+                    await fixture.store.markMergeIncompleteForSwarm(swarmPublicKey: fixture.userSwarm)
+                    _ = await fixture.store.beginConfigRefetch(
+                        swarmPublicKey: fixture.userSwarm,
+                        now: fixture.dependencies.dateNow,
+                        baseBackoff: ConfigRecovery.baseConfigRefetchBackoff,
+                        maxBackoff: ConfigRecovery.maxConfigRefetchBackoff
+                    )
+
+                    fixture.dependencies.dateNow = fixture.dependencies.dateNow
+                        .addingTimeInterval(ConfigRecovery.maxConfigRefetchBackoff * 2)
+                    await fixture.markLevel(fixture.userSwarm)
+
+                    await expect { await fixture.store.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                    await expect { await fixture.claim(["H2"]) }.to(beNil())
+                }
+
                 // MARK: ---- keeps a lossy merge scoped to the swarm it happened on
                 it("keeps a lossy merge scoped to the swarm it happened on") {
                     await fixture.markLevel(fixture.userSwarm)

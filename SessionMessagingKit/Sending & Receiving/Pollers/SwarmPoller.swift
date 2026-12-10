@@ -273,6 +273,38 @@ extension SwarmPollerType {
         let pollToken: ConfigRecovery.PollToken = await dependencies[singleton: .configRecovery]
             .beginPoll(swarmPublicKey: destination.target)
 
+        let requestedConfigNamespaces: Set<Network.StorageServer.Namespace> = Set(namespaces.filter { $0.isConfigNamespace })
+
+        /// After a failed merge, re-fetch the swarm's config messages from the start, because the one that failed is behind
+        /// the cursor and no ordinary poll offers it again. Only the config namespaces are reset, so no chat message is
+        /// fetched and processed twice. Done before the cursors are read, and before the reset generation is, so this poll
+        /// fetches from the start and stores the new cursors.
+        ///
+        /// A poller that doesn't store messages merges nothing, so it never claims a re-fetch.
+        let isConfigRefetch: Bool = await {
+            guard shouldStoreMessages && !requestedConfigNamespaces.isEmpty else { return false }
+
+            return await dependencies[singleton: .configRecovery].beginConfigRefetch(
+                swarmPublicKey: destination.target,
+                now: dependencies.dateNow,
+                baseBackoff: ConfigRecovery.baseConfigRefetchBackoff,
+                maxBackoff: ConfigRecovery.maxConfigRefetchBackoff
+            )
+        }()
+
+        if isConfigRefetch {
+            try await dependencies[singleton: .storage].write { [destination, dependencies] db in
+                try requestedConfigNamespaces.forEach { namespace in
+                    try SnodeReceivedMessageInfo.invalidateCursor(
+                        db,
+                        swarmPublicKey: destination.target,
+                        namespace: namespace,
+                        using: dependencies
+                    )
+                }
+            }
+        }
+
         /// Select the node to poll
         let swarm: Set<LibSession.Snode> = try await dependencies[singleton: .network]
             .getSwarm(for: destination.target, ignoreStrikeCount: false)
@@ -373,6 +405,7 @@ extension SwarmPollerType {
                     namespace.isConfigNamespace &&
                     !namespace.shouldHandleSynchronously &&
                     !forceSynchronousProcessing &&
+                    !isConfigRefetch &&
                     !messages.isEmpty
                 }
                 .map { $0.namespace }
@@ -407,7 +440,6 @@ extension SwarmPollerType {
         /// whose sub-requests all errored is indistinguishable *by count* from a poll of a swarm that genuinely holds nothing.
         /// Keying off "no messages came back" alone would treat a total failure as proof we're up to date, which is the same
         /// hazard the precondition exists to prevent, just approached from the other side
-        let requestedConfigNamespaces: Set<Network.StorageServer.Namespace> = Set(namespaces.filter { $0.isConfigNamespace })
         let answeredNamespaces: Set<Network.StorageServer.Namespace> = Set(response.keys)
 
         /// Computed once and used by BOTH markers below, deliberately.
@@ -429,6 +461,12 @@ extension SwarmPollerType {
 
         /// No need to do anything if there are no messages
         guard rawMessageCount > 0 else {
+            /// A re-fetch that every config namespace answered with nothing has taken in everything the swarm holds
+            if isConfigRefetch && allConfigNamespacesAnswered {
+                await dependencies[singleton: .configRecovery]
+                    .completeConfigRefetch(swarmPublicKey: destination.target, token: pollToken)
+            }
+
             return (PollResult(response: []), detectionReport, pollToken, sentConfigTtlExtension, !configNamespacesMergedLater.isEmpty)
         }
         
@@ -442,6 +480,7 @@ extension SwarmPollerType {
                 shouldStoreMessages: shouldStoreMessages,
                 ignoreDedupeFiles: false,
                 forceSynchronousProcessing: forceSynchronousProcessing,
+                mergeConfigInPoll: isConfigRefetch,
                 sortedMessages: sortedMessages,
                 cursorResetGeneration: cursorResetGeneration,
                 /// Once per config namespace merged here, so one incomplete merge has to survive a later complete one
@@ -466,6 +505,14 @@ extension SwarmPollerType {
             case .some(false):
                 await dependencies[singleton: .configRecovery]
                     .markMergeIncompleteForSwarm(swarmPublicKey: destination.target)
+        }
+
+        /// A re-fetch merges every config namespace in this poll, so this is the whole of what the swarm holds. It ends the
+        /// withdrawal only if every config namespace answered and nothing failed to merge. Otherwise the next attempt waits
+        /// for the deferral this one set.
+        if isConfigRefetch && allConfigNamespacesAnswered && configMergeWasComplete != false {
+            await dependencies[singleton: .configRecovery]
+                .completeConfigRefetch(swarmPublicKey: destination.target, token: pollToken)
         }
         
         /// If we don't want to forcible process the response synchronously then just finish immediately
@@ -511,6 +558,7 @@ public enum SwarmPoller {
         shouldStoreMessages: Bool,
         ignoreDedupeFiles: Bool,
         forceSynchronousProcessing: Bool,
+        mergeConfigInPoll: Bool = false,
         sortedMessages: [(namespace: Network.StorageServer.Namespace, messages: [Network.StorageServer.Message], lastHash: String?)],
         cursorResetGeneration: UInt64? = nil,
         onConfigMergeOutcome: ((Bool) -> Void)? = nil,
@@ -647,10 +695,17 @@ public enum SwarmPoller {
                 }
                 
                 /// If this message should be stored and should be handled synchronously then do so here before processing the next namespace
+                ///
+                /// `mergeConfigInPoll` merges every config namespace here, in processing order, so the caller learns whether the
+                /// poll took in everything it fetched rather than leaving some of it to a job
                 guard
                     shouldStoreMessages &&
                     !processedMessages.isEmpty &&
-                    (namespace.shouldHandleSynchronously || forceSynchronousProcessing)
+                    (
+                        namespace.shouldHandleSynchronously ||
+                        forceSynchronousProcessing ||
+                        (mergeConfigInPoll && namespace.isConfigNamespace)
+                    )
                 else { return processedMessages }
                 
                 var unhandledMessageCount: Int = 0

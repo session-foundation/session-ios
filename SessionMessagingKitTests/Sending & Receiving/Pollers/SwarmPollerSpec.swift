@@ -434,6 +434,12 @@ class SwarmPollerSpec: AsyncSpec {
                         .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
                         .wasCalled(atLeast: 1, timeout: .milliseconds(500))
 
+                    /// The next poll re-fetches the config messages from the start, and its merge throws again, which defers
+                    /// the attempt after it
+                    try await fixture.stubPoll(namespacesAnswer: .allAnsweredOneReturnedAConfig)
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
                     try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
                     _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
@@ -454,6 +460,11 @@ class SwarmPollerSpec: AsyncSpec {
                         .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
                         .thenReturn(false)
                     _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    /// The next poll re-fetches the config messages from the start and loses one again, which defers the
+                    /// attempt after it, so the quiet poll that follows is an ordinary one
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
 
                     try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty, expireMissing: ["H2"])
@@ -596,6 +607,12 @@ class SwarmPollerSpec: AsyncSpec {
                     await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
                         .to(beFalse())
 
+                    /// The next poll re-fetches the config messages from the start and the same message fails again, which
+                    /// defers the attempt after it
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    expect(merge.results).to(equal([false, false]))
+
                     try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
                     _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
                         .toNot(throwError())
@@ -627,6 +644,93 @@ class SwarmPollerSpec: AsyncSpec {
                     expect(merges).to(equal(2))
                     await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
                         .to(beFalse())
+                }
+            }
+
+            // MARK: -- after a merge loses a message
+            ///
+            /// The message that failed is behind the cursor, so the poll after it re-fetches every config namespace from the
+            /// start, and only a re-fetch that takes in everything the swarm holds makes the swarm level again
+            context("after a merge loses a message") {
+                beforeEach {
+                    try await fixture.storeUserCursor("MESSAGE-CURSOR", namespace: .default)
+                    try await fixture.storeUserCursor("PROFILE-CURSOR", namespace: .configUserProfile)
+                    try await fixture.stubPoll(namespacesAnswer: .allAnsweredOneReturnedAConfig)
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(false)
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: true) }
+                        .toNot(throwError())
+
+                    /// The merge withdrew the swarm, and that poll still sent the stored cursors
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some("PROFILE-CURSOR")))
+                }
+
+                // MARK: ---- re-fetches the config namespaces from the start, keeps the message cursor, and is level once it takes everything in
+                it("re-fetches the config namespaces from the start, keeps the message cursor, and is level once it takes everything in") {
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    let cursors: [Network.StorageServer.Namespace: String?] = fixture.lastPollCursors
+                    CurrentUserPoller.namespaces.filter { $0.isConfigNamespace }.forEach { namespace in
+                        expect(cursors[namespace]).to(equal(.some(nil)))
+                    }
+                    expect(cursors[.default]).to(equal(.some("MESSAGE-CURSOR")))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beTrue())
+                }
+
+                // MARK: ---- stays withdrawn when a config namespace does not answer the re-fetch
+                it("stays withdrawn when a config namespace does not answer the re-fetch") {
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+                    try await fixture.stubPoll(namespacesAnswer: .firstConfigNamespaceFailed)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some(nil)))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                }
+
+                // MARK: ---- re-fetches again only once the deferral has passed, and a quiet poll before then stays withdrawn
+                it("re-fetches again only once the deferral has passed, and a quiet poll before then stays withdrawn") {
+                    let start: Date = fixture.dependencies.dateNow
+
+                    /// The first re-fetch loses a message again
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some(nil)))
+
+                    /// A cursor stored after it shows whether a later poll reset the cursors
+                    try await fixture.storeUserCursor("PROFILE-CURSOR-2", namespace: .configUserProfile)
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
+                    fixture.dependencies.dateNow = start.addingTimeInterval(ConfigRecovery.baseConfigRefetchBackoff - 1)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some("PROFILE-CURSOR-2")))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+
+                    fixture.dependencies.dateNow = start.addingTimeInterval(ConfigRecovery.baseConfigRefetchBackoff)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// This poll re-fetched, every config namespace answered with nothing, and the swarm is level again
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some(nil)))
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beTrue())
                 }
             }
         }
@@ -1432,6 +1536,39 @@ class SwarmPollerSpec: AsyncSpec {
                     expect(poll.newMemberGeneration(afterLoading: pendingRekey)).to(equal(1))
                 }
 
+                // MARK: ---- takes in a members message whose merge failed by re-fetching it, and then rekeys for the new member
+                it("takes in a members message whose merge failed by re-fetching it, and then rekeys for the new member") {
+                    let poll: SwarmPollerTestFixture.NewMemberSupplementalPoll = try await fixture
+                        .stubPollsLoadingSupplementalForNewMember()
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    fixture.storeNewMemberInvite(on: poll)
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The job holding the members message fails for good, which withdraws the swarm as the job itself does.
+                    /// The members message is behind the cursor, so only a re-fetch offers it again
+                    await fixture.recoveryStore.markMergeIncompleteForSwarm(swarmPublicKey: fixture.groupId.hexString)
+                    expect(poll.deviceHasMember(SwarmPollerTestFixture.newMemberId)).to(beFalse())
+                    expect(poll.pendingKeysMessage).to(beNil())
+
+                    _ = try await require { try await poll.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// The re-fetch merged the members message in the poll and left the swarm level, so the poll rekeyed, and
+                    /// the new member can read the rekey
+                    expect(poll.deviceHasMember(SwarmPollerTestFixture.newMemberId)).to(beTrue())
+                    await expect {
+                        await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.groupId.hexString)
+                    }.to(beTrue())
+
+                    let pendingRekey: Data = try require(poll.pendingKeysMessage).toNot(beNil())
+                    expect(poll.newMemberGeneration(afterLoading: pendingRekey)).to(equal(1))
+                }
+
                 // MARK: ---- does not rekey from a poll that did not leave it level with the swarm
                 it("does not rekey from a poll that did not leave it level with the swarm") {
                     let poll: SwarmPollerTestFixture.NewMemberSupplementalPoll = try await fixture
@@ -2168,10 +2305,11 @@ private class SwarmPollerTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
-            .then { [storesSent] args in
+            .then { [storesSent, sentBodies] args in
                 let body: String = ((args[2] as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
                 let stores: Int = (body.components(separatedBy: "\"method\":\"store\"").count - 1)
                 (0..<stores).forEach { _ in storesSent.increment() }
+                sentBodies.append(body)
             }
             .thenReturn(
                 /// The storage server shape (`{"results": […]}`), not the bare array SOGS returns - these tests drive a
@@ -2345,6 +2483,9 @@ private class SwarmPollerTestFixture: FixtureBase {
     /// Store sub-requests the recovery round sent, across every poll in the test
     let storesSent: Counter = Counter()
 
+    /// Every request body `stubSend` answered, in order
+    let sentBodies: BodyLog = BodyLog()
+
     /// Group polls that carried an `expire`, across every poll in the test
     let expiresSent: Counter = Counter()
 
@@ -2409,6 +2550,37 @@ private class SwarmPollerTestFixture: FixtureBase {
                 )
             ]
         )
+    }
+
+    /// Appended to synchronously from inside the network stub, so what is read after the poll returns is final
+    final class BodyLog: @unchecked Sendable {
+        private let lock: NSLock = NSLock()
+        private var bodies: [String] = []
+
+        var all: [String] { lock.withLock { bodies } }
+
+        func append(_ body: String) { lock.withLock { bodies.append(body) } }
+    }
+
+    /// Returns the cursor each retrieve in the last request `stubSend` answered sent, by namespace
+    var lastPollCursors: [Network.StorageServer.Namespace: String?] {
+        let retrieves = (sentBodies.all.last(where: { $0.contains("\"method\":\"retrieve\"") })
+            .map { SwarmPollerTestFixture.retrieves(inBatchBody: $0) } ?? [])
+
+        return retrieves.reduce(into: [:]) { result, retrieve in result[retrieve.namespace] = .some(retrieve.cursor) }
+    }
+
+    /// Store `hash` as the user swarm's cursor for `namespace` on the polled node
+    func storeUserCursor(_ hash: String, namespace: Network.StorageServer.Namespace) async throws {
+        try await mockStorage.write { [snode, userSwarm] db in
+            _ = try SnodeReceivedMessageInfo(
+                snode: snode,
+                swarmPublicKey: userSwarm,
+                namespace: namespace,
+                hash: hash,
+                expirationDateMs: 9_999_999_999_999
+            ).inserted(db)
+        }
     }
 
     /// Incremented synchronously from inside the network stub, so a count read after the poll returns is final
