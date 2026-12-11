@@ -354,7 +354,7 @@ class SwarmPollerSpec: AsyncSpec {
             context("when every namespace failed") {
                 // MARK: ---- does not treat the local state as level with the swarm
                 it("does not treat the local state as level with the swarm") {
-                    /// A failed retrieve is dropped from the response entirely, so this arrives with the same message count
+                    /// A failed retrieve returns no messages, so this arrives with the same message count
                     /// as a swarm that genuinely holds nothing. It tells us nothing about swarm state, and treating it as
                     /// "level" would let recovery run on the strength of a total failure
                     try await fixture.stubPoll(namespacesAnswer: .allFailed)
@@ -2713,7 +2713,7 @@ private class SwarmPollerTestFixture: FixtureBase {
 
                 case .oneConfigFailedAnotherReturnedAConfig:
                     switch index {
-                        case 1: return failedRetrieve        /// .configUserProfile - dropped from the response
+                        case 1: return failedRetrieve        /// .configUserProfile - kept in the response without data
                         case 2: return configRetrieve("CONFIG-HASH")    /// .configContacts - returns something to merge
                         default: return emptyRetrieve
                     }

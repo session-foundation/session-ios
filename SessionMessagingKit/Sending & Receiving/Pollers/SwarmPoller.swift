@@ -462,11 +462,16 @@ extension SwarmPollerType {
         /// hold, whereas levelness is precisely "is there something on the swarm we haven't merged" - unknowable from a
         /// liveness check on known hashes. `retrieve` is the only instrument that answers it.
         ///
-        /// The "answered" half is not a formality. A failed retrieve is dropped from the response entirely, so a poll
-        /// whose sub-requests all errored is indistinguishable *by count* from a poll of a swarm that genuinely holds nothing.
-        /// Keying off "no messages came back" alone would treat a total failure as proof we're up to date, which is the same
-        /// hazard the precondition exists to prevent, just approached from the other side
-        let answeredNamespaces: Set<Network.StorageServer.Namespace> = Set(response.keys)
+        /// The "answered" half is not a formality. A failed retrieve returns no messages, so a poll whose sub-requests all
+        /// errored is indistinguishable *by count* from a poll of a swarm that genuinely holds nothing. Keying off "no messages
+        /// came back" alone would treat a total failure as proof we're up to date, which is the same hazard the precondition
+        /// exists to prevent, just approached from the other side.
+        ///
+        /// A failed retrieve stays in the response without data, so that a group poll can read its status code. Only a
+        /// namespace that returned data has answered
+        let answeredNamespaces: Set<Network.StorageServer.Namespace> = Set(
+            response.compactMap { namespace, result in (result.data == nil ? nil : namespace) }
+        )
 
         /// Computed once and used by BOTH markers below, deliberately.
         ///
@@ -865,8 +870,9 @@ public enum SwarmPoller {
                             }
                         }
 
-                        /// The `lastHash` for these messages was stored outside the savepoint, so it has moved past them and no
-                        /// later poll will offer them again - a merge that threw lost them as surely as one that skipped them
+                        /// The `lastHash` for these messages moves past them, so no later poll will offer them again. The job above
+                        /// retries them, but it can fail the same way, so the merge still counts as incomplete until the re-fetch
+                        /// this starts reports taking everything in
                         onConfigMergeOutcome?(false)
 
                         invalidMessageCount += 1
