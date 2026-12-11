@@ -1515,7 +1515,7 @@ class SwarmPollerSpec: AsyncSpec {
                     let poll: SwarmPollerTestFixture.RejectedKeysPoll = try await fixture.stubPollWithRejectedKeysMessage()
 
                     try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -2416,7 +2416,7 @@ class SwarmPollerSpec: AsyncSpec {
                     try await fixture.stubJobRunnerAdds()
                     try await fixture.mockLibSessionCache
                         .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
-                        .thenReturn(())
+                        .thenReturn(true)
                     try await fixture.storeCursor("H0", namespace: .configGroupKeys)
 
                     _ = try await fixture.processSnodeResponse(namespace: .configGroupKeys, hashes: ["K1", "K2"])

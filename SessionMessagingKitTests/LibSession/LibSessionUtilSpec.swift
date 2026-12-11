@@ -2894,7 +2894,7 @@ fileprivate extension LibSessionUtilSpec {
                                 serverTimestampMs: 2000,
                                 data: validMessage
                             )
-                        ])
+                        ]).latestServerTimestampMs
                     }.toNot(throwError())
                     expect(latestTimestampMs).to(equal(2000))
                     expect(LibSessionError(conf)).to(beNil())
@@ -2913,7 +2913,7 @@ fileprivate extension LibSessionUtilSpec {
                                 serverTimestampMs: 1000,
                                 data: Data([0xFF, 0xFF, 0xFF])
                             )
-                        ])
+                        ]).latestServerTimestampMs
                     }.toNot(throwError())
                     expect(latestTimestampMs).to(beNil())
                 }
