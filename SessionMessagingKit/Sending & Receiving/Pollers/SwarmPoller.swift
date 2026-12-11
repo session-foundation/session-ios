@@ -456,11 +456,11 @@ extension SwarmPollerType {
         /// failed *and* another returned a mergeable message took the second and marked the swarm level - claiming we are
         /// level with a swarm we did not fully hear back from. Sharing the value is what stops them drifting apart again
         let allConfigNamespacesAnswered: Bool = requestedConfigNamespaces.isSubset(of: answeredNamespaces)
+        let configNamespacesReturnedNothing: Bool = !sortedMessages.contains(where: {
+            $0.namespace.isConfigNamespace && !$0.messages.isEmpty
+        })
 
-        if
-            allConfigNamespacesAnswered,
-            !sortedMessages.contains(where: { $0.namespace.isConfigNamespace && !$0.messages.isEmpty })
-        {
+        if allConfigNamespacesAnswered && configNamespacesReturnedNothing {
             await dependencies[singleton: .configRecovery]
                 .markLocalStateLevelWithSwarm(swarmPublicKey: destination.target, token: pollToken)
         }
@@ -516,9 +516,17 @@ extension SwarmPollerType {
         }
 
         /// A re-fetch merges every config namespace in this poll, so this is the whole of what the swarm holds. It ends the
-        /// withdrawal only if every config namespace answered and nothing failed to merge. Otherwise the next attempt waits
-        /// for the deferral this one set.
-        if isConfigRefetch && allConfigNamespacesAnswered && configMergeWasComplete != false {
+        /// withdrawal only if every config namespace answered and either the merge reported taking everything in or there
+        /// was nothing to merge. Otherwise the next attempt waits for the deferral this one set.
+        ///
+        /// No reported outcome is not a complete merge. Config messages always parse, so a re-fetch that returned some and
+        /// reported no outcome had its response dropped, because a cursor changed while the retrieve was in flight, and
+        /// merged none of it.
+        if
+            isConfigRefetch &&
+            allConfigNamespacesAnswered &&
+            (configMergeWasComplete == true || configNamespacesReturnedNothing)
+        {
             await ConfigRecovery.completeConfigRefetch(
                 swarmPublicKey: destination.target,
                 token: pollToken,

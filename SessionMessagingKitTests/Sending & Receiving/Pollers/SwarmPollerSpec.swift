@@ -757,6 +757,36 @@ class SwarmPollerSpec: AsyncSpec {
                         .to(beTrue())
                 }
 
+                // MARK: ---- stays withdrawn, keeping the saved re-fetch, when the re-fetch's response is dropped
+                it("stays withdrawn, keeping the saved re-fetch, when the re-fetch's response is dropped") {
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(true)
+
+                    /// The message cursor's message is deleted while the re-fetch is in flight, as a deletion marks it, so the
+                    /// cursors no longer match the ones the request used and the poll drops its response
+                    try await fixture.stubPoll(namespacesAnswer: .allAnsweredOneReturnedAConfig) { db in
+                        _ = try SnodeReceivedMessageInfo
+                            .filter(SnodeReceivedMessageInfo.Columns.hash == "MESSAGE-CURSOR")
+                            .updateAll(db, SnodeReceivedMessageInfo.Columns.wasDeletedOrInvalid.set(to: true))
+                    }
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    /// These premises show the poll was a re-fetch that every config namespace answered, and that the only
+                    /// merge was the one before it
+                    expect(fixture.lastPollCursors[.configUserProfile]).to(equal(.some(nil)))
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(500))
+
+                    await expect { await fixture.recoveryStore.localStateIsLevelWithSwarm(swarmPublicKey: fixture.userSwarm) }
+                        .to(beFalse())
+                    await expect { try await fixture.savedUserConfigRefetch() }
+                        .to(equal(ConfigRecovery.SavedConfigRefetch(attempts: 1)))
+                }
+
                 // MARK: ---- re-fetches on the first poll after a relaunch, and deletes the saved re-fetch once it takes everything in
                 it("re-fetches on the first poll after a relaunch, and deletes the saved re-fetch once it takes everything in") {
                     await expect { try await fixture.savedUserConfigRefetch() }.to(equal(ConfigRecovery.SavedConfigRefetch(attempts: 0)))
@@ -2293,7 +2323,11 @@ private class SwarmPollerTestFixture: FixtureBase {
     ///
     /// With `expireMissing`, the device holds those hashes as `userProfile` config and the poll's `expire` answer knows none of
     /// them, which is a conclusive detection that they have expired
-    func stubPoll(namespacesAnswer: NamespacesAnswer, expireMissing: Set<String> = []) async throws {
+    func stubPoll(
+        namespacesAnswer: NamespacesAnswer,
+        expireMissing: Set<String> = [],
+        whileRetrieving: ((ObservingDatabase) throws -> Void)? = nil
+    ) async throws {
         try await stubPollDependencies()
 
         if !expireMissing.isEmpty {
@@ -2346,7 +2380,8 @@ private class SwarmPollerTestFixture: FixtureBase {
 
         try await stubSend(
             (expireMissing.isEmpty ? [] : [expireBody(unchanged: [])]) +
-            zip(namespaces, bodies).map { _, body in body }
+            zip(namespaces, bodies).map { _, body in body },
+            whileRetrieving: whileRetrieving
         )
     }
 
@@ -2388,7 +2423,8 @@ private class SwarmPollerTestFixture: FixtureBase {
     ///
     /// A recovery `sequence` gets the same answer, which it can't read as a landed store - but its stores are counted as they
     /// go out, so a test can see that recovery reached the swarm
-    func stubSend(_ bodies: [Data]) async throws {
+    /// `whileRetrieving` runs in its own write transaction while the request is in flight, after the poll has read its cursors
+    func stubSend(_ bodies: [Data], whileRetrieving: ((ObservingDatabase) throws -> Void)? = nil) async throws {
         try await mockNetwork
             .when {
                 try await $0.send(
@@ -2400,7 +2436,13 @@ private class SwarmPollerTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
-            .then { [storesSent, sentBodies] args in
+            .then { [storesSent, sentBodies, mockStorage, dependencies] args in
+                if let whileRetrieving = whileRetrieving {
+                    try? mockStorage.syncState.testDbWriter?.write { db in
+                        try whileRetrieving(ObservingDatabase.create(db, using: dependencies))
+                    }
+                }
+
                 let body: String = ((args[2] as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "")
                 let stores: Int = (body.components(separatedBy: "\"method\":\"store\"").count - 1)
                 (0..<stores).forEach { _ in storesSent.increment() }
@@ -2666,15 +2708,30 @@ private class SwarmPollerTestFixture: FixtureBase {
     }
 
     /// Store `hash` as the user swarm's cursor for `namespace` on the polled node
+    /// Stored on every node of the swarm `MockNetwork.defaultInitialSetup` stubs, because a poll picks one of them at random
+    /// and reads only that node's cursor
     func storeUserCursor(_ hash: String, namespace: Network.StorageServer.Namespace) async throws {
-        try await mockStorage.write { [snode, userSwarm] db in
-            _ = try SnodeReceivedMessageInfo(
-                snode: snode,
-                swarmPublicKey: userSwarm,
-                namespace: namespace,
-                hash: hash,
-                expirationDateMs: 9_999_999_999_999
-            ).inserted(db)
+        let defaultSwarm: [LibSession.Snode] = [(10, 1), (20, 2), (30, 3)].map { httpsPort, quicPort in
+            LibSession.Snode(
+                ed25519PubkeyHex: TestConstants.edPublicKey,
+                ip: "1.1.1.1",
+                httpsPort: UInt16(httpsPort),
+                quicPort: UInt16(quicPort),
+                version: "2.11.0",
+                swarmId: 1
+            )
+        }
+
+        try await mockStorage.write { [userSwarm] db in
+            try defaultSwarm.forEach { node in
+                _ = try SnodeReceivedMessageInfo(
+                    snode: node,
+                    swarmPublicKey: userSwarm,
+                    namespace: namespace,
+                    hash: hash,
+                    expirationDateMs: 9_999_999_999_999
+                ).inserted(db)
+            }
         }
     }
 
