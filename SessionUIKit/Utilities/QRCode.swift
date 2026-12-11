@@ -23,9 +23,11 @@ public enum QRCode {
     /// Pass `shouldCache: false` for sensitive values (eg. the recovery password) so neither the value nor its image outlive the
     /// screen showing them
     ///
+    /// Returns `nil` if the image couldn't be created (eg. because memory was low)
+    ///
     /// **Note:** If the `hasBackground` value is true then the QRCode will be black and white and
     /// the `withRenderingMode(.alwaysTemplate)` won't work correctly on some iOS versions (eg. iOS 16)
-    public static func generate(for string: String, hasBackground: Bool, iconName: String?, shouldCache: Bool = true) -> UIImage {
+    public static func generate(for string: String, hasBackground: Bool, iconName: String?, shouldCache: Bool = true) -> UIImage? {
         guard shouldCache else { return createImage(for: string, hasBackground: hasBackground, iconName: iconName) }
         
         let key: NSString = cacheKey(for: string, hasBackground: hasBackground, iconName: iconName)
@@ -34,10 +36,10 @@ public enum QRCode {
             return cachedImage
         }
         
-        let image: UIImage = createImage(for: string, hasBackground: hasBackground, iconName: iconName)
-        
-        /// Don't cache an image that failed to render (eg. because memory was low) or it would be shown even once memory recovers
-        guard let cgImage: CGImage = image.cgImage else { return image }
+        guard
+            let image: UIImage = createImage(for: string, hasBackground: hasBackground, iconName: iconName),
+            let cgImage: CGImage = image.cgImage
+        else { return nil }
         
         cache.setObject(image, forKey: key, cost: (cgImage.bytesPerRow * cgImage.height))
         
@@ -55,16 +57,16 @@ public enum QRCode {
         hasBackground: Bool,
         iconName: String?,
         createContext: (_ pixelWidth: Int, _ pixelHeight: Int) -> CGContext? = createBitmapContext
-    ) -> UIImage {
+    ) -> UIImage? {
         // 1. Create QR code data
         guard let data = string.data(using: .utf8),
               let qrFilter = CIFilter(name: "CIQRCodeGenerator") else {
-            return UIImage()
+            return nil
         }
 
         qrFilter.setValue(data, forKey: "inputMessage")
         qrFilter.setValue("H", forKey: "inputCorrectionLevel") // High error correction for embedded icon
-        guard var qrCIImage = qrFilter.outputImage else { return UIImage() }
+        guard var qrCIImage = qrFilter.outputImage else { return nil }
 
         // 2. Optional coloring
         if hasBackground {
@@ -92,7 +94,7 @@ public enum QRCode {
         // 4. Draw final image
         //
         // We create the bitmap context ourselves because `UIGraphicsBeginImageContextWithOptions` crashes (with an assertion)
-        // when it can't allocate the bitmap, which happens when memory is low, whereas we can return an empty image instead
+        // when it can't allocate the bitmap, which happens when memory is low, whereas we can return `nil` instead
         let size = qrUIImage.size
         let scale: CGFloat = UIGraphicsImageRendererFormat.preferred().scale
         let pixelWidth: Int = Int(ceil(size.width * scale))
@@ -102,7 +104,7 @@ public enum QRCode {
             pixelWidth > 0,
             pixelHeight > 0,
             let context: CGContext = createContext(pixelWidth, pixelHeight)
-        else { return UIImage() }
+        else { return nil }
         
         // Match UIKit's drawing coordinates (origin at the top left, measured in points)
         context.translateBy(x: 0, y: CGFloat(pixelHeight))
@@ -138,7 +140,7 @@ public enum QRCode {
 
         UIGraphicsPopContext()
 
-        guard let finalImage: CGImage = context.makeImage() else { return UIImage() }
+        guard let finalImage: CGImage = context.makeImage() else { return nil }
         
         return UIImage(cgImage: finalImage, scale: scale, orientation: .up)
     }

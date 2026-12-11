@@ -14,14 +14,15 @@ class QRCodeSpec: QuickSpec {
             it("only generates an image once for the same input") {
                 let accountId: String = "05\(String(repeating: "a", count: 64))"
                 let start: CFTimeInterval = CACurrentMediaTime()
-                let first: UIImage = QRCode.generate(for: accountId, hasBackground: false, iconName: "SessionWhite40")
+                let first: UIImage? = QRCode.generate(for: accountId, hasBackground: false, iconName: "SessionWhite40")
                 let firstDuration: CFTimeInterval = (CACurrentMediaTime() - start)
-                let images: [UIImage] = (0..<20).map { _ in
+                let images: [UIImage?] = (0..<20).map { _ in
                     QRCode.generate(for: accountId, hasBackground: false, iconName: "SessionWhite40")
                 }
                 let repeatDuration: CFTimeInterval = (CACurrentMediaTime() - start - firstDuration)
                 print("[QRCodeSpec] first generate \(Int(firstDuration * 1000))ms, 20 more \(Int(repeatDuration * 1000))ms")
                 
+                expect(first).toNot(beNil())
                 expect(images.allSatisfy { $0 === first }).to(beTrue())
             }
             
@@ -44,10 +45,11 @@ class QRCodeSpec: QuickSpec {
             
             // MARK: -- generates a different image for different input
             it("generates a different image for different input") {
-                let first: UIImage = QRCode.generate(for: "05\(String(repeating: "b", count: 64))", hasBackground: false, iconName: nil)
-                let second: UIImage = QRCode.generate(for: "05\(String(repeating: "c", count: 64))", hasBackground: false, iconName: nil)
-                let third: UIImage = QRCode.generate(for: "05\(String(repeating: "b", count: 64))", hasBackground: true, iconName: nil)
+                let first: UIImage? = QRCode.generate(for: "05\(String(repeating: "b", count: 64))", hasBackground: false, iconName: nil)
+                let second: UIImage? = QRCode.generate(for: "05\(String(repeating: "c", count: 64))", hasBackground: false, iconName: nil)
+                let third: UIImage? = QRCode.generate(for: "05\(String(repeating: "b", count: 64))", hasBackground: true, iconName: nil)
                 
+                expect(first).toNot(beNil())
                 expect(first).toNot(beIdenticalTo(second))
                 expect(first).toNot(beIdenticalTo(third))
             }
@@ -55,9 +57,9 @@ class QRCodeSpec: QuickSpec {
             // MARK: -- does not keep an image generated with shouldCache false
             it("does not keep an image generated with shouldCache false") {
                 let recoveryPassword: String = String(repeating: "e", count: 64)
-                let image: UIImage = QRCode.generate(for: recoveryPassword, hasBackground: false, iconName: nil, shouldCache: false)
+                let image: UIImage? = QRCode.generate(for: recoveryPassword, hasBackground: false, iconName: nil, shouldCache: false)
                 
-                expect(image.size.width).to(beGreaterThan(0))
+                expect(image?.size.width).to(beGreaterThan(0))
                 expect(QRCode.cachedImage(for: recoveryPassword, hasBackground: false, iconName: nil)).to(beNil())
             }
             
@@ -74,18 +76,17 @@ class QRCodeSpec: QuickSpec {
                 expect(QRCode.cachedImage(for: accountIds.last!, hasBackground: false, iconName: "SessionWhite40")).toNot(beNil())
             }
             
-            // MARK: -- returns an empty image when the bitmap can't be created
-            it("returns an empty image when the bitmap can't be created") {
+            // MARK: -- returns nil when the bitmap can't be created
+            it("returns nil when the bitmap can't be created") {
                 /// `UIGraphicsBeginImageContextWithOptions` used to crash here when memory was low
-                let image: UIImage = QRCode.createImage(
+                let image: UIImage? = QRCode.createImage(
                     for: "05\(String(repeating: "f", count: 64))",
                     hasBackground: false,
                     iconName: "SessionWhite40",
                     createContext: { _, _ in nil }
                 )
                 
-                expect(image.cgImage).to(beNil())
-                expect(image.size).to(equal(.zero))
+                expect(image).to(beNil())
             }
             
             // MARK: -- draws the same image as UIKit's image context did
@@ -93,12 +94,13 @@ class QRCodeSpec: QuickSpec {
                 let accountId: String = "05\(String(repeating: "1", count: 64))"
                 
                 for hasBackground in [false, true] {
-                    let image: UIImage = QRCode.createImage(for: accountId, hasBackground: hasBackground, iconName: "SessionWhite40")
+                    let image: UIImage? = QRCode.createImage(for: accountId, hasBackground: hasBackground, iconName: "SessionWhite40")
                     let reference: UIImage? = referenceImage(for: accountId, hasBackground: hasBackground, iconName: "SessionWhite40")
                     
-                    expect(image.size).to(equal(reference?.size))
-                    expect(image.scale).to(equal(reference?.scale))
-                    expect(maxChannelDifference(image.cgImage, reference?.cgImage)).to(beLessThanOrEqualTo(2))
+                    expect(image).toNot(beNil())
+                    expect(image?.size).to(equal(reference?.size))
+                    expect(image?.scale).to(equal(reference?.scale))
+                    expect(maxChannelDifference(image?.cgImage, reference?.cgImage)).to(beLessThanOrEqualTo(2))
                 }
             }
         }
