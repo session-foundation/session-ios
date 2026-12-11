@@ -101,7 +101,8 @@ public class HomeViewModel: NavigatableStateHolder {
         let forceOffline: Bool
         let hasSavedThread: Bool
         let hasSavedMessage: Bool
-        let showViewedSeedBanner: Bool
+        let hasViewedSeed: Bool
+        let hasReachedSeedBannerThreshold: Bool
         let hasHiddenMessageRequests: Bool
         let unreadMessageRequestThreadCount: Int
         let currentPinnedConversationCount: Int
@@ -118,6 +119,8 @@ public class HomeViewModel: NavigatableStateHolder {
         let unsupportedMessageBannerTriggeredAtMs: Int64?
         let unsupportedMessageBannerOtherDeviceTriggeredAtMs: Int64?
         let unsupportedMessageBannerDismissedAtMs: Int64?
+        
+        var showViewedSeedBanner: Bool { !hasViewedSeed && hasReachedSeedBannerThreshold }
         
         var unsupportedMessageBanner: UnsupportedMessageBanner.State {
             UnsupportedMessageBanner.state(
@@ -193,7 +196,8 @@ public class HomeViewModel: NavigatableStateHolder {
                 forceOffline: dependencies[feature: .forceOffline],
                 hasSavedThread: false,
                 hasSavedMessage: false,
-                showViewedSeedBanner: true,
+                hasViewedSeed: false,
+                hasReachedSeedBannerThreshold: false,
                 hasHiddenMessageRequests: false,
                 unreadMessageRequestThreadCount: 0,
                 currentPinnedConversationCount: 0,
@@ -243,7 +247,8 @@ public class HomeViewModel: NavigatableStateHolder {
         var forceOffline: Bool = previousState.forceOffline
         var hasSavedThread: Bool = previousState.hasSavedThread
         var hasSavedMessage: Bool = previousState.hasSavedMessage
-        var showViewedSeedBanner: Bool = previousState.showViewedSeedBanner
+        var hasViewedSeed: Bool = previousState.hasViewedSeed
+        var hasReachedSeedBannerThreshold: Bool = previousState.hasReachedSeedBannerThreshold
         var hasHiddenMessageRequests: Bool = previousState.hasHiddenMessageRequests
         var unreadMessageRequestThreadCount: Int = previousState.unreadMessageRequestThreadCount
         var currentPinnedConversationCount: Int = previousState.currentPinnedConversationCount
@@ -278,7 +283,8 @@ public class HomeViewModel: NavigatableStateHolder {
             /// Load the values needed from `libSession`
             dependencies.mutate(cache: .libSession) { libSession in
                 userProfile = libSession.profile
-                showViewedSeedBanner = !libSession.get(.hasViewedSeed)
+                hasViewedSeed = libSession.get(.hasViewedSeed)
+                hasReachedSeedBannerThreshold = libSession.get(.hasReachedSeedBannerThreshold)
                 hasHiddenMessageRequests = libSession.get(.hasHiddenMessageRequests)
             }
             
@@ -367,6 +373,15 @@ public class HomeViewModel: NavigatableStateHolder {
             loadPageEvent: loadPageEvent
         )
         
+        /// The recovery password banner waits until the user has sent a few messages, so it reaches people who have
+        /// something on this device worth protecting rather than every account the moment it is created. The count only
+        /// runs until the threshold is first reached; after that the persisted flag answers on its own.
+        let requiresSeedBannerThresholdCheck: Bool = (
+            !hasViewedSeed &&
+            !hasReachedSeedBannerThreshold &&
+            (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation))
+        )
+        
         /// Peform any database changes
         if fetchRequirements.needsAnyFetch {
             do {
@@ -419,6 +434,14 @@ public class HomeViewModel: NavigatableStateHolder {
                             .fetchCount(db)
                     }
                     
+                    /// A failed count only delays the banner, so it shouldn't fail the rest of this read
+                    if
+                        requiresSeedBannerThresholdCheck,
+                        (try? Interaction.hasReachedSeedBannerThreshold(db)) == true
+                    {
+                        hasReachedSeedBannerThreshold = true
+                    }
+                    
                     /// Fetch any required data from the cache
                     (loadResult, dataCache) = try ConversationDataHelper.fetchFromDatabase(
                         db,
@@ -437,6 +460,10 @@ public class HomeViewModel: NavigatableStateHolder {
         else if !changes.databaseOnlyEvents.isEmpty {
             let eventList: String = changes.databaseOnlyEvents.map { "\($0)" }.joined(separator: ", ")
             Log.warn(.homeViewModel, "Fetch requirements indicated no fetch was required even though there were database only events, they will be ignored [\(eventList)].")
+        }
+        
+        if requiresSeedBannerThresholdCheck && hasReachedSeedBannerThreshold {
+            dependencies.setAsync(.hasReachedSeedBannerThreshold, true)
         }
         
         /// Peform any `libSession` changes
@@ -458,7 +485,7 @@ public class HomeViewModel: NavigatableStateHolder {
             switch event.key {
                 case .setting(.hasSavedThread): hasSavedThread = (updatedValue || hasSavedThread)
                 case .setting(.hasSavedMessage): hasSavedMessage = (updatedValue || hasSavedMessage)
-                case .setting(.hasViewedSeed): showViewedSeedBanner = !updatedValue // Inverted
+                case .setting(.hasViewedSeed): hasViewedSeed = updatedValue
                 case .setting(.hasHiddenMessageRequests): hasHiddenMessageRequests = updatedValue
                 default: break
             }
@@ -556,7 +583,8 @@ public class HomeViewModel: NavigatableStateHolder {
             forceOffline: forceOffline,
             hasSavedThread: hasSavedThread,
             hasSavedMessage: hasSavedMessage,
-            showViewedSeedBanner: showViewedSeedBanner,
+            hasViewedSeed: hasViewedSeed,
+            hasReachedSeedBannerThreshold: hasReachedSeedBannerThreshold,
             hasHiddenMessageRequests: hasHiddenMessageRequests,
             unreadMessageRequestThreadCount: unreadMessageRequestThreadCount,
             currentPinnedConversationCount: currentPinnedConversationCount,

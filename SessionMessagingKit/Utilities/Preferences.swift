@@ -54,6 +54,11 @@ public extension Setting.BoolKey {
     /// A flag indicating whether the user has ever viewed their seed
     static let hasViewedSeed: Setting.BoolKey = "hasViewedSeed"
     
+    /// A flag indicating whether the user has sent enough messages for the recovery password banner to be shown
+    ///
+    /// **Note:** Once set this stays set, so the messages are only counted until the threshold is first reached
+    static let hasReachedSeedBannerThreshold: Setting.BoolKey = "hasReachedSeedBannerThreshold"
+    
     /// A flag indicating whether the user hides the recovery password permanently
     static let hideRecoveryPasswordPermanently: Setting.BoolKey = "hideRecoveryPasswordPermanently"
     
@@ -109,6 +114,12 @@ public extension KeyValueStore.IntKey {
     
     /// This is the ticket number for the pro revocations request (it's used to to track the version of pro revocations the current device has)
     static let proRevocationsTicket: KeyValueStore.IntKey = "proRevocationsTicket"
+    
+    /// The number of messages the user has sent from this device, counted toward the recovery password banner
+    ///
+    /// **Note:** This counts sends rather than stored messages, so messages that later disappear or are deleted still count. It
+    /// starts at zero when it was introduced (earlier messages are covered by counting what is stored) and stops at the threshold
+    static let seedBannerSentMessageCount: KeyValueStore.IntKey = "seedBannerSentMessageCount"
 
     /// Unix seconds at which we last started a `get_pro_status`, backing the status floor. Stamped on the attempt,
     /// not on success, so a failing network can't turn every trigger into an unthrottled retry.

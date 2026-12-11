@@ -1696,6 +1696,7 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                         using: dependencies
                                     )
                                     .inserted(db)
+                                    Interaction.recordSentMessageForSeedBanner(db, threadVariant: thread.variant, using: dependencies)
                                     
                                     try MessageSender.send(
                                         db,
