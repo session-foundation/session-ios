@@ -117,6 +117,12 @@ final class CallMessageCell: MessageCell {
     
     // MARK: - Updating
     
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        
+        timerView.prepareForReuse()
+    }
+    
     override func update(
         with cellViewModel: MessageViewModel,
         playbackInfo: ConversationViewModel.PlaybackInfo?,
