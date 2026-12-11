@@ -176,7 +176,8 @@ class ConfigurationSyncJobSpec: AsyncSpec {
 
                     await expect { try await runJob() }.toNot(throwError())
 
-                    /// A missing hash leaves the whole split config unconfirmed, the same as a failed single-message push
+                    /// The failed part reports no hash, and the config after it is still paired with its own hash rather than with
+                    /// a neighbouring message's
                     expect(confirmedPushes?.map { $0.variant }).to(equal([.userProfile, .userProfile, .contacts]))
                     expect(confirmedPushes?.map { $0.hash ?? "noHash" }).to(equal(["profileHash1", "noHash", "contactsHash"]))
                 }
