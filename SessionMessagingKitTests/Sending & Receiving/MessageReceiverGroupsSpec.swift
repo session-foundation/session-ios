@@ -3778,6 +3778,140 @@ class MessageReceiverGroupsSpec: AsyncSpec {
                         .verify { try $0.markAsKicked(groupSessionIds: [fixture.groupId.hexString]) }
                         .wasCalled(exactly: 1, timeout: .milliseconds(100))
                 }
+
+                // MARK: ---- and the current user holds no group keys
+                context("and the current user holds no group keys") {
+                    beforeEach {
+                        fixture.deleteMessage = try! LibSessionMessage.groupKicked(
+                            memberId: "05\(TestConstants.publicKey)",
+                            groupKeysGen: 1
+                        ).1
+                        try await fixture.stubGroupKeysWithoutKeys()
+                        try await fixture.stubJoinedAt(2000)
+                    }
+
+                    // MARK: ------ does not apply a kick newer than the membership when access is unknown
+                    it("does not apply a kick newer than the membership when access is unknown") {
+                        await expect {
+                            try await fixture.mockStorage.write { db in
+                                try MessageReceiver.handleGroupDelete(
+                                    db,
+                                    groupSessionId: fixture.groupId,
+                                    plaintext: fixture.deleteMessage,
+                                    serverTimestampMs: 3_000_000,
+                                    using: fixture.dependencies
+                                )
+                            }
+                        }.to(throwError(MessageError.ignorableMessage))
+
+                        await fixture.mockLibSessionCache
+                            .verify { try $0.markAsKicked(groupSessionIds: [fixture.groupId.hexString]) }
+                            .wasNotCalled(timeout: .milliseconds(100))
+                    }
+
+                    // MARK: ------ holds a kick newer than the membership when access is unknown
+                    it("holds a kick newer than the membership when access is unknown") {
+                        expect(try fixture.kickedDecision(serverTimestampMs: 3_000_000, groupAccess: .unknown))
+                            .to(equal(.hold))
+                    }
+
+                    // MARK: ------ holds a kick when access is unknown and the join time is unknown
+                    it("holds a kick when access is unknown and the join time is unknown") {
+                        try await fixture.stubJoinedAt(0)
+
+                        expect(try fixture.kickedDecision(serverTimestampMs: 1_000_000, groupAccess: .unknown))
+                            .to(equal(.hold))
+                    }
+
+                    // MARK: ------ ignores a kick stored before the membership when access is unknown
+                    it("ignores a kick stored before the membership when access is unknown") {
+                        expect(try fixture.kickedDecision(serverTimestampMs: 1_000_000, groupAccess: .unknown))
+                            .to(equal(.ignore))
+                    }
+
+                    // MARK: ------ applies a kick when access was revoked, even one stored before the membership
+                    it("applies a kick when access was revoked, even one stored before the membership") {
+                        try await fixture.mockStorage.write { db in
+                                try MessageReceiver.handleGroupDelete(
+                                    db,
+                                    groupSessionId: fixture.groupId,
+                                    plaintext: fixture.deleteMessage,
+                                    serverTimestampMs: 1_000_000,
+                                    groupAccess: .revoked,
+                                    using: fixture.dependencies
+                                )
+                            }
+
+                        await fixture.mockLibSessionCache
+                            .verify { try $0.markAsKicked(groupSessionIds: [fixture.groupId.hexString]) }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+
+                    // MARK: ------ holds a recent kick when the group can still be read
+                    it("holds a recent kick when the group can still be read") {
+                        let nowMs: Int64 = await fixture.dependencies.networkOffsetTimestampMs()
+
+                        expect(try fixture.kickedDecision(serverTimestampMs: (nowMs - 60_000), groupAccess: .granted))
+                            .to(equal(.hold))
+                    }
+
+                    // MARK: ------ ignores a recent kick stored before the membership when the group can still be read
+                    it("ignores a recent kick stored before the membership when the group can still be read") {
+                        let nowMs: Int64 = await fixture.dependencies.networkOffsetTimestampMs()
+                        try await fixture.stubJoinedAt(TimeInterval(nowMs / 1000))
+
+                        expect(try fixture.kickedDecision(serverTimestampMs: (nowMs - 60_000), groupAccess: .granted))
+                            .to(equal(.ignore))
+                    }
+
+                    // MARK: ------ ignores an old kick when the group can still be read
+                    it("ignores an old kick when the group can still be read") {
+                        await expect {
+                            try await fixture.mockStorage.write { db in
+                                try MessageReceiver.handleGroupDelete(
+                                    db,
+                                    groupSessionId: fixture.groupId,
+                                    plaintext: fixture.deleteMessage,
+                                    serverTimestampMs: 3_000_000,
+                                    groupAccess: .granted,
+                                    using: fixture.dependencies
+                                )
+                            }
+                        }.to(throwError(MessageError.ignorableMessage))
+
+                        await fixture.mockLibSessionCache
+                            .verify { try $0.markAsKicked(groupSessionIds: [fixture.groupId.hexString]) }
+                            .wasNotCalled(timeout: .milliseconds(100))
+                    }
+                }
+
+                // MARK: ---- and the current user holds group keys
+                context("and the current user holds group keys") {
+                    // MARK: ------ still ignores a kick from an earlier key generation when access was revoked
+                    it("still ignores a kick from an earlier key generation when access was revoked") {
+                        fixture.deleteMessage = try! LibSessionMessage.groupKicked(
+                            memberId: "05\(TestConstants.publicKey)",
+                            groupKeysGen: 0
+                        ).1
+
+                        expect(try fixture.kickedDecision(serverTimestampMs: 3_000_000, groupAccess: .revoked))
+                            .to(equal(.ignore))
+                    }
+
+                    // MARK: ------ applies a current kick whatever the access
+                    it("applies a current kick whatever the access") {
+                        fixture.deleteMessage = try! LibSessionMessage.groupKicked(
+                            memberId: "05\(TestConstants.publicKey)",
+                            groupKeysGen: 1
+                        ).1
+                        try await fixture.stubJoinedAt(2000)
+
+                        expect(try fixture.kickedDecision(serverTimestampMs: 3_000_000, groupAccess: .unknown))
+                            .to(equal(.apply))
+                        expect(try fixture.kickedDecision(serverTimestampMs: 3_000_000, groupAccess: .granted))
+                            .to(equal(.apply))
+                    }
+                }
             }
 
             // MARK: -- when receiving a visible message from a member that is not accepted and the current user is a group admin
@@ -4110,6 +4244,54 @@ private class MessageReceiverGroupsTestFixture: FixtureBase {
         visibleMessage = messages.visibleMessage
         
         super.init()
+    }
+    
+    /// Swaps the admin keys config for that of a member who has not received any keys yet
+    func stubGroupKeysWithoutKeys() async throws {
+        var secretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var groupEdPK: [UInt8] = groupKeyPair.publicKey
+        var infoConf: UnsafeMutablePointer<config_object>!
+        var membersConf: UnsafeMutablePointer<config_object>!
+        var keysConf: UnsafeMutablePointer<config_group_keys>!
+        _ = groups_info_init(&infoConf, &groupEdPK, nil, nil, 0, nil)
+        _ = groups_members_init(&membersConf, &groupEdPK, nil, nil, 0, nil)
+        _ = groups_keys_init(&keysConf, &secretKey, &groupEdPK, nil, infoConf, membersConf, nil, 0, nil)
+        
+        try await mockLibSessionCache
+            .when { $0.config(for: .groupKeys, sessionId: .any) }
+            .thenReturn(.groupKeys(keysConf, info: infoConf, members: membersConf))
+    }
+    
+    func kickedDecision(
+        serverTimestampMs: Int64,
+        groupAccess: LibSessionMessage.GroupAccess
+    ) throws -> LibSessionMessage.GroupKickedDecision {
+        return try LibSessionMessage.groupKickedDecision(
+            plaintext: deleteMessage,
+            userSessionId: SessionId(.standard, hex: TestConstants.publicKey),
+            groupSessionId: groupId,
+            serverTimestampMs: serverTimestampMs,
+            groupAccess: groupAccess,
+            using: dependencies
+        )
+    }
+
+    func stubJoinedAt(_ joinedAt: TimeInterval) async throws {
+        try await mockLibSessionCache
+            .when { $0.groupInfo(for: .any) }
+            .thenReturn([
+                LibSession.GroupInfo(
+                    groupSessionId: groupId.hexString,
+                    groupIdentityPrivateKey: nil,
+                    name: "TestGroup",
+                    authData: Data([1, 2, 3]),
+                    priority: 0,
+                    joinedAt: joinedAt,
+                    invited: false,
+                    wasKickedFromGroup: false,
+                    wasGroupDestroyed: false
+                )
+            ])
     }
     
     static func create() async throws -> MessageReceiverGroupsTestFixture {

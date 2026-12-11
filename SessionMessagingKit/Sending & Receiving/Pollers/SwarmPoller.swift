@@ -110,10 +110,30 @@ extension SwarmPollerType {
         )
         
         /// Get all of the messages and sort them by their required `processingOrder`
+        ///
+        /// A held `groupKicked` message leaves its whole namespace out of this poll, because processing any message in it
+        /// would store the namespace's cursor past the kick and the next poll would not fetch the kick again
         typealias MessageData = (namespace: Network.StorageServer.Namespace, messages: [Network.StorageServer.Message], lastHash: String?)
+        let groupAccess: LibSessionMessage.GroupAccess = LibSessionMessage.GroupAccess(
+            configResponses: namespaces.filter { $0.isConfigNamespace }.map { response[$0] }
+        )
         let sortedMessages: [MessageData] = response
             .compactMap { namespace, result -> MessageData? in
                 (result.data?.messages).map { (namespace, $0, result.data?.lastHash) }
+            }
+            .filter { [destination, dependencies] namespace, messages, _ in
+                guard
+                    namespace == .revokedRetrievableGroupMessages,
+                    SwarmPoller.holdsGroupKicked(
+                        messages,
+                        swarmPublicKey: destination.target,
+                        groupAccess: groupAccess,
+                        using: dependencies
+                    )
+                else { return true }
+
+                Log.info(.poller, "Holding a kicked message until a poll can tell whether the group can still be read.")
+                return false
             }
             .sorted { lhs, rhs in lhs.namespace.processingOrder < rhs.namespace.processingOrder }
         let rawMessageCount: Int = sortedMessages.map { $0.messages.count }.reduce(0, +)
@@ -139,6 +159,7 @@ extension SwarmPollerType {
                 forceSynchronousProcessing: forceSynchronousProcessing,
                 sortedMessages: sortedMessages,
                 cursorResetGeneration: cursorResetGeneration,
+                groupAccess: groupAccess,
                 using: dependencies
             )
         }
@@ -186,6 +207,7 @@ public enum SwarmPoller {
         forceSynchronousProcessing: Bool,
         sortedMessages: [(namespace: Network.StorageServer.Namespace, messages: [Network.StorageServer.Message], lastHash: String?)],
         cursorResetGeneration: UInt64? = nil,
+        groupAccess: LibSessionMessage.GroupAccess = .unknown,
         using dependencies: Dependencies
     ) throws -> ([Job], [Job], PollResult<SwarmPoller.PollResponse>) {
         /// No need to do anything if there are no messages
@@ -266,6 +288,7 @@ public enum SwarmPoller {
                                 serverTimestampMs: message.timestampMs,
                                 serverExpirationTimestamp: TimeInterval(Double(message.expirationTimestampMs) / 1000)
                             ),
+                            groupAccess: groupAccess,
                             using: dependencies
                         )
 
@@ -638,6 +661,78 @@ private extension Error {
         switch self {
             case is CancellationError, DatabaseError.SQLITE_INTERRUPT, DatabaseError.SQLITE_ABORT: return true
             default: return false
+        }
+    }
+}
+
+// MARK: - Held kicks
+
+internal extension SwarmPoller {
+    /// Returns whether any of the revoked namespace's messages is a `groupKicked` message which has to wait for a poll
+    /// that can show whether the user can still read the group
+    static func holdsGroupKicked(
+        _ messages: [Network.StorageServer.Message],
+        swarmPublicKey: String,
+        groupAccess: LibSessionMessage.GroupAccess,
+        using dependencies: Dependencies
+    ) -> Bool {
+        /// A revoked access never holds a kick, so the messages are not decrypted in that case
+        guard
+            groupAccess != .revoked,
+            let groupSessionId: SessionId = try? SessionId(from: swarmPublicKey),
+            groupSessionId.prefix == .group
+        else { return false }
+
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+
+        return messages.contains { message in
+            let kicks: [MessageReceiver.LibSessionMessageInfo] = ((try? MessageReceiver.decryptLibSessionMessage(
+                threadId: swarmPublicKey,
+                threadVariant: .group,
+                message: LibSessionMessage(ciphertext: message.data),
+                decodedMessage: .empty(sender: groupSessionId),
+                using: dependencies
+            )) ?? [])
+
+            return kicks.contains { senderSessionId, domain, plaintext in
+                guard domain == LibSession.Crypto.Domain.kickedMessage else { return false }
+
+                let decision: LibSessionMessage.GroupKickedDecision? = try? LibSessionMessage.groupKickedDecision(
+                    plaintext: plaintext,
+                    userSessionId: userSessionId,
+                    groupSessionId: senderSessionId,
+                    serverTimestampMs: message.timestampMs,
+                    groupAccess: groupAccess,
+                    using: dependencies
+                )
+
+                return (decision == .hold)
+            }
+        }
+    }
+}
+
+internal extension LibSessionMessage.GroupAccess {
+    /// Creates the access shown by a poll's config namespace responses, which has one entry for each config namespace
+    /// polled and is `nil` where the namespace got no response.
+    ///
+    /// One refused signature is enough to show that access was revoked, while any other failure only means the poll
+    /// couldn't tell
+    init(configResponses: [Network.StorageServer.PollResponse.Value?]) {
+        let succeeded: (Network.StorageServer.PollResponse.Value?) -> Bool = { response in
+            guard let response: Network.StorageServer.PollResponse.Value = response else { return false }
+
+            return ((200..<300).contains(response.info.code) && response.data != nil)
+        }
+
+        if configResponses.contains(where: { $0?.info.code == 401 }) {
+            self = .revoked
+        }
+        else if !configResponses.isEmpty && configResponses.allSatisfy(succeeded) {
+            self = .granted
+        }
+        else {
+            self = .unknown
         }
     }
 }

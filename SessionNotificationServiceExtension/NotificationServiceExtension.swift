@@ -531,11 +531,15 @@ public final class NotificationServiceExtension: UNNotificationServiceExtension 
                     switch domain {
                         case LibSession.Crypto.Domain.kickedMessage:
                             /// Ensure the `groupKicked` message was valid before continuing
+                            ///
+                            /// A notification can't show whether the user can still read the group, so a kick which needs
+                            /// that answer is left for the poller, which fetches the same kick
                             try LibSessionMessage.validateGroupKickedMessage(
                                 plaintext: plaintext,
                                 userSessionId: userSessionId,
                                 groupSessionId: senderSessionId,
                                 serverTimestampMs: libSessionMessage.serverTimestampMs,
+                                groupAccess: .unknown,
                                 using: dependencies
                             )
                             

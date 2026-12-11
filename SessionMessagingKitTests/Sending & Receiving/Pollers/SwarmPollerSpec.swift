@@ -584,6 +584,81 @@ class SwarmPollerSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a group poll fetching a kick while the current user holds no group keys
+        describe("a group poll fetching a kick while the current user holds no group keys") {
+            beforeEach {
+                try await fixture.stubKickPoll()
+            }
+
+            // MARK: -- when a config namespace fails for a reason other than a refused signature
+            context("when a config namespace fails for a reason other than a refused signature") {
+                beforeEach {
+                    fixture.configCodes = [200, 500, 200]
+                }
+
+                // MARK: ---- does not move the cursor past the kick
+                it("does not move the cursor past the kick") {
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response).to(beEmpty())
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(beNil())
+                }
+
+                // MARK: ---- lets the next poll decide
+                it("lets the next poll decide") {
+                    _ = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    fixture.configCodes = [200, 200, 200]
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response.map { $0.groupAccess }).to(equal([.granted]))
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(equal("K1"))
+                }
+            }
+
+            // MARK: -- when a config namespace refuses the signature
+            context("when a config namespace refuses the signature") {
+                // MARK: ---- passes the kick on as revoked
+                it("passes the kick on as revoked") {
+                    fixture.configCodes = [200, 401, 500]
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response.map { $0.groupAccess }).to(equal([.revoked]))
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(equal("K1"))
+                }
+            }
+
+            // MARK: -- when every config namespace succeeds
+            context("when every config namespace succeeds") {
+                // MARK: ---- does not move the cursor past a recent kick
+                it("does not move the cursor past a recent kick") {
+                    fixture.configCodes = [200, 200, 200]
+                    fixture.kickTimestampMs = (await fixture.dependencies.networkOffsetTimestampMs() - 60_000)
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response).to(beEmpty())
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(beNil())
+                }
+
+                // MARK: ---- passes an old kick on as granted
+                it("passes an old kick on as granted") {
+                    fixture.configCodes = [200, 200, 200]
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response.map { $0.groupAccess }).to(equal([.granted]))
+                }
+            }
+        }
+
         // MARK: - a SwarmPoller handling a config namespace synchronously
         describe("a SwarmPoller handling a config namespace synchronously") {
             // MARK: -- when the merge throws
@@ -617,6 +692,72 @@ class SwarmPollerSpec: AsyncSpec {
                     await expect { try await fixture.cursor(namespace: .configGroupKeys) }.to(equal("K2"))
                     expect(fixture.addedJobs).to(beEmpty())
                 }
+            }
+        }
+
+        // MARK: - a LibSessionMessage
+        describe("a LibSessionMessage") {
+            // MARK: -- reads a missing group access as unknown
+            it("reads a missing group access as unknown") {
+                /// A receive job saved before the group access was stored has no value for it
+                let message: LibSessionMessage = LibSessionMessage(ciphertext: Data([1, 2, 3]))
+                message.groupAccess = .revoked
+                var json: [String: Any] = try JSONSerialization
+                    .jsonObject(with: try JSONEncoder().encode(message)) as! [String: Any]
+                json["groupAccess"] = nil
+
+                let decoded: LibSessionMessage = try JSONDecoder().decode(
+                    LibSessionMessage.self,
+                    from: try JSONSerialization.data(withJSONObject: json)
+                )
+
+                expect(decoded.groupAccess).to(equal(.unknown))
+            }
+
+            // MARK: -- keeps its group access through encoding
+            it("keeps its group access through encoding") {
+                let message: LibSessionMessage = LibSessionMessage(ciphertext: Data([1, 2, 3]))
+                message.groupAccess = .revoked
+
+                let decoded: LibSessionMessage = try JSONDecoder().decode(
+                    LibSessionMessage.self,
+                    from: try JSONEncoder().encode(message)
+                )
+
+                expect(decoded.groupAccess).to(equal(.revoked))
+            }
+        }
+
+        // MARK: - a group's access shown by a poll
+        describe("a group's access shown by a poll") {
+            // MARK: -- is revoked when any config namespace refuses the signature
+            it("is revoked when any config namespace refuses the signature") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(401), configResponse(500)]))
+                    .to(equal(.revoked))
+            }
+
+            // MARK: -- is granted when every config namespace succeeds
+            it("is granted when every config namespace succeeds") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(200), configResponse(200)]))
+                    .to(equal(.granted))
+            }
+
+            // MARK: -- is unknown when a config namespace fails for another reason
+            it("is unknown when a config namespace fails for another reason") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(500), configResponse(200)]))
+                    .to(equal(.unknown))
+            }
+
+            // MARK: -- is unknown when a config namespace has no response
+            it("is unknown when a config namespace has no response") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), nil, configResponse(200)]))
+                    .to(equal(.unknown))
+            }
+
+            // MARK: -- is unknown when a successful response has no messages
+            it("is unknown when a successful response has no messages") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(200, hasBody: false)]))
+                    .to(equal(.unknown))
             }
         }
     }
@@ -820,13 +961,109 @@ private class SwarmPollerTestFixture: FixtureBase {
         }
     }
 
-    /// Stub a poll whose retrieve returns `hashes`, running `resetWhileRetrieving` in its own write transaction while the
-    /// retrieve is in flight - after the poll has read its cursor, before it has the response
-    func stubCursorPoll(
-        namespace: Network.StorageServer.Namespace = .configGroupInfo,
-        hashes: [String],
-        resetWhileRetrieving: ((ObservingDatabase) throws -> Void)?
-    ) async throws {
+    // MARK: - Kicks
+
+    /// The status codes the group's keys, info and members namespaces return, in that order
+    var configCodes: [Int] = [200, 200, 200]
+
+    /// The time the kick was stored, which defaults to after the stubbed `joinedAt` of 2,000s and long before now
+    var kickTimestampMs: Int64 = 3_000_000
+
+    /// A group poll of `groupId`'s config namespaces and its revoked namespace
+    lazy var kickPoller: GroupPoller = GroupPoller(
+        pollerName: "TestGroupPoller",
+        destination: .swarm(groupId.hexString),
+        swarmDrainStrategy: .limitedReuse(count: 6),
+        namespaces: [.configGroupKeys, .configGroupInfo, .configGroupMembers, .revokedRetrievableGroupMessages],
+        failureCount: 0,
+        numConsecutiveEmptyPolls: 0,
+        shouldStoreMessages: false,
+        logStartAndStopCalls: false,
+        customAuthMethod: Authentication.groupAdmin(
+            groupSessionId: groupId,
+            ed25519SecretKey: Array(Data(hex: TestConstants.edSecretKey))
+        ),
+        key: nil,
+        using: dependencies
+    )
+
+    /// Stub a poll in which the revoked namespace returns a kick of the current user, stored after they joined the group,
+    /// while the current user holds no group keys. Each config namespace returns the matching entry of `configCodes`
+    func stubKickPoll() async throws {
+        try await stubPollPrerequisites()
+
+        var secretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var groupEdPK: [UInt8] = groupId.publicKey
+        var infoConf: UnsafeMutablePointer<config_object>!
+        var membersConf: UnsafeMutablePointer<config_object>!
+        var keysConf: UnsafeMutablePointer<config_group_keys>!
+        _ = groups_info_init(&infoConf, &groupEdPK, nil, nil, 0, nil)
+        _ = groups_members_init(&membersConf, &groupEdPK, nil, nil, 0, nil)
+        _ = groups_keys_init(&keysConf, &secretKey, &groupEdPK, nil, infoConf, membersConf, nil, 0, nil)
+        try await mockLibSessionCache
+            .when { $0.config(for: .groupKeys, sessionId: .any) }
+            .thenReturn(.groupKeys(keysConf, info: infoConf, members: membersConf))
+        try await mockLibSessionCache
+            .when { $0.groupInfo(for: .any) }
+            .thenReturn([
+                LibSession.GroupInfo(
+                    groupSessionId: groupId.hexString,
+                    groupIdentityPrivateKey: nil,
+                    name: "TestGroup",
+                    authData: Data([1, 2, 3]),
+                    priority: 0,
+                    joinedAt: 2000,
+                    invited: false,
+                    wasKickedFromGroup: false,
+                    wasGroupDestroyed: false
+                )
+            ])
+        try await mockCrypto
+            .when { [groupId] in
+                try $0.tryGenerate(
+                    .plaintextWithMultiEncrypt(
+                        ciphertext: .any,
+                        senderSessionId: groupId,
+                        ed25519PrivateKey: .any,
+                        domain: .any
+                    )
+                )
+            }
+            .thenReturn(try LibSessionMessage.groupKicked(memberId: userSessionId.hexString, groupKeysGen: 1).1)
+
+        try await mockNetwork
+            .when {
+                try await $0.send(
+                    endpoint: MockEndpoint.any,
+                    destination: .any,
+                    body: .any,
+                    category: .any,
+                    requestTimeout: .any,
+                    overallTimeout: .any
+                )
+            }
+            .thenReturn { [weak self] _ -> (ResponseInfoType, Data?) in
+                let configResults: [String] = (self?.configCodes ?? []).map { code in
+                    guard code == 200 else {
+                        return "{\"code\":\(code),\"headers\":{},\"body\":\"retrieve signature verification failed\"}"
+                    }
+
+                    return "{\"code\":200,\"headers\":{},\"body\":{\"messages\":[],\"more\":false,\"hf\":[2,11],\"t\":0}}"
+                }
+                let kickResult: String = [
+                    "{\"code\":200,\"headers\":{},\"body\":{\"messages\":[",
+                    "{\"data\":\"\(Data([1, 2, 3]).base64EncodedString())\",\"expiration\":9999999999999,",
+                    "\"hash\":\"K1\",\"timestamp\":\(self?.kickTimestampMs ?? 0)}",
+                    "],\"more\":false,\"hf\":[2,11],\"t\":0}}"
+                ].joined()
+
+                return MockNetwork.response(
+                    data: "{\"results\":[\((configResults + [kickResult]).joined(separator: ","))]}".data(using: .utf8)!
+                )
+            }
+    }
+
+    private func stubPollPrerequisites() async throws {
         try await mockNetwork.defaultInitialSetup(using: dependencies)
         try await mockNetwork
             .when { try await $0.getSwarm(for: .any, ignoreStrikeCount: .any) }
@@ -836,6 +1073,16 @@ private class SwarmPollerTestFixture: FixtureBase {
         try await mockCrypto
             .when { try $0.tryGenerate(.signature(message: .any, ed25519SecretKey: .any)) }
             .thenReturn(Authentication.Signature.standard(signature: Array("TestSignature".data(using: .utf8)!)))
+    }
+
+    /// Stub a poll whose retrieve returns `hashes`, running `resetWhileRetrieving` in its own write transaction while the
+    /// retrieve is in flight - after the poll has read its cursor, before it has the response
+    func stubCursorPoll(
+        namespace: Network.StorageServer.Namespace = .configGroupInfo,
+        hashes: [String],
+        resetWhileRetrieving: ((ObservingDatabase) throws -> Void)?
+    ) async throws {
+        try await stubPollPrerequisites()
 
         let items: String = hashes
             .map { hash in
@@ -1091,6 +1338,21 @@ private class SwarmPollerTestFixture: FixtureBase {
             .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
             .thenThrow(TestError.mock)
     }
+}
+
+// MARK: - Convenience
+
+private extension ProcessedMessage {
+    var groupAccess: LibSessionMessage.GroupAccess? {
+        switch self {
+            case .standard(_, _, let messageInfo, _): return (messageInfo.message as? LibSessionMessage)?.groupAccess
+            default: return nil
+        }
+    }
+}
+
+private func configResponse(_ code: Int, hasBody: Bool = true) -> Network.StorageServer.PollResponse.Value? {
+    return (info: Network.ResponseInfo(code: code), data: (hasBody ? (messages: [], lastHash: nil) : nil))
 }
 
 // MARK: - SignedAuthenticationMethod
