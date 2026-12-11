@@ -278,7 +278,278 @@ class StorageSpec: AsyncSpec {
                     await expect { await storage.state.first() }.to(equal(.readyForUse))
                 }
             }
+            
+            // MARK: -- when suspended with a write in progress
+            ///
+            /// These use a file-backed `DatabasePool` observing GRDB's suspension notifications (as the app's database does), and a
+            /// second connection to see whether the SQLite write lock is held
+            context("when suspended with a write in progress") {
+                @TestState var directory: URL! = URL(fileURLWithPath: NSTemporaryDirectory())
+                    .appendingPathComponent("StorageSpec-\(UUID().uuidString)")
+                @TestState var storage: Storage!
+                @TestState var probe: DatabaseQueue!
+                
+                beforeEach {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let path: String = directory.appendingPathComponent("db.sqlite").path
+                    var config: Configuration = Configuration()
+                    config.observesSuspensionNotifications = true
+                    let pool: DatabasePool = try DatabasePool(path: path, configuration: config)
+                    try await pool.write { db in try db.execute(sql: "CREATE TABLE storageSpecRows (value TEXT)") }
+                    
+                    storage = Storage.createForTesting(writer: pool, using: dependencies)
+                    try await storage.perform(migrations: [])
+                    
+                    var probeConfig: Configuration = Configuration()
+                    probeConfig.busyMode = .immediateError
+                    probe = try DatabaseQueue(path: path, configuration: probeConfig)
+                }
+                
+                afterEach {
+                    NotificationCenter.default.post(name: Database.resumeNotification, object: nil)
+                    try? FileManager.default.removeItem(at: directory)
+                }
+                
+                // MARK: ---- releases the write lock without waiting for the write to finish
+                it("releases the write lock without waiting for the write to finish") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    expect(StorageSpecLock.isFree(probe)).to(beFalse())
+                    
+                    storage.suspendImmediately(waitingUpTo: 0)
+                    
+                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .milliseconds(250))
+                    await write.finish()
+                }
+                
+                // MARK: ---- rolls the write back and works normally once resumed
+                ///
+                /// A transaction GRDB believed was still open at the end of the write would trip its
+                /// `preconditionNoUnsafeTransactionLeft` and crash the test run
+                it("rolls the write back and works normally once resumed") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    storage.suspendImmediately(waitingUpTo: 0)
+                    await write.finish()
+                    
+                    await storage.resumeDatabaseAccess()
+                    try await storage.write { db in try db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('after')") }
+                    
+                    let values: [String] = try await storage.read { db in
+                        try String.fetchAll(db, sql: "SELECT value FROM storageSpecRows")
+                    }
+                    expect(values).to(equal(["after"]))
+                }
+                
+                // MARK: ---- rolls back a write nested in a savepoint
+                it("rolls back a write nested in a savepoint") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: true)
+                    await write.waitUntilStarted()
+                    storage.suspendImmediately(waitingUpTo: 0)
+                    
+                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .milliseconds(250))
+                    await write.finish()
+                    await storage.resumeDatabaseAccess()
+                    try await storage.write { db in try db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('after')") }
+                    
+                    let count: Int? = try await storage.read { db in
+                        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM storageSpecRows")
+                    }
+                    expect(count).to(equal(1))
+                }
+                
+                // MARK: ---- suspends without waiting for the write
+                it("suspends without waiting for the write") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    
+                    let start: Date = Date()
+                    await storage.suspendDatabaseAccess()
+                    
+                    expect(Date().timeIntervalSince(start)).to(beLessThan(0.5))
+                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .milliseconds(250))
+                    await write.finish()
+                }
+                
+                // MARK: ---- can be resumed straight after an immediate suspension
+                ///
+                /// The state change of `suspendImmediately` lands asynchronously, so a resume arriving first must not be lost
+                it("can be resumed straight after an immediate suspension") {
+                    storage.suspendImmediately(waitingUpTo: 0)
+                    await storage.resumeDatabaseAccess()
+                    
+                    await expect { await storage.state.first() }.to(equal(.readyForUse))
+                    try await storage.write { db in try db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('after')") }
+                    
+                    let count: Int? = try await storage.read { db in
+                        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM storageSpecRows")
+                    }
+                    expect(count).to(equal(1))
+                }
+                
+                // MARK: ---- is not marked as failed when an immediate suspension interrupts a migration
+                ///
+                /// `suspendImmediately` suspends SQLite access before the state changes, so a migration failing from it must still end
+                /// up suspended (and resumable) rather than `migrationsFailed`, which nothing would ever resume
+                it("is not marked as failed when an immediate suspension interrupts a migration") {
+                    var config: Configuration = Configuration()
+                    config.observesSuspensionNotifications = true
+                    let pool: DatabasePool = try DatabasePool(
+                        path: directory.appendingPathComponent("migrating.sqlite").path,
+                        configuration: config
+                    )
+                    let migratingStorage: Storage = Storage.createForTesting(writer: pool, using: dependencies)
+                    let migrating: Task<Void, Error> = Task {
+                        try await migratingStorage.perform(migrations: [StorageSpecInterruptedMigration.self])
+                    }
+                    await Task.detached { StorageSpecInterruptedMigration.started.wait() }.value
+                    
+                    migratingStorage.suspendImmediately(waitingUpTo: 0)
+                    StorageSpecInterruptedMigration.finish.signal()
+                    _ = try? await migrating.value
+                    
+                    /// `AppDelegate.handleFailedEnvironmentSetup` reads `syncState` as soon as the migration throws, and would show
+                    /// the startup error for anything but `.suspended`
+                    expect(migratingStorage.syncState.state).to(equal(.suspended))
+                    await expect { await migratingStorage.state.first() }.to(equal(.suspended))
+                    await migratingStorage.resumeDatabaseAccess()
+                    await expect { await migratingStorage.state.first() }.to(equal(.pendingMigrations))
+                }
+                
+                // MARK: ---- releases the write lock at the next statement of a write which pauses between statements
+                ///
+                /// A cancelled database access throws `CancellationError` from every later statement instead of performing GRDB's
+                /// suspension rollback, so cancelling a write which is busy with other work would leave it holding the lock until it returned
+                it("releases the write lock at the next statement of a write which pauses between statements") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false, pauseAfterStart: 0.5)
+                    await write.waitUntilStarted()
+                    await storage.suspendDatabaseAccess()
+                    
+                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .seconds(1))
+                    await write.finish()
+                }
+                
+                // MARK: ---- only waits once when several expiring tasks suspend together
+                it("only waits once when several expiring tasks suspend together") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    storage.suspendImmediately(waitingUpTo: 0.3)
+                    
+                    let start: Date = Date()
+                    storage.suspendImmediately(waitingUpTo: 0.3)
+                    
+                    expect(Date().timeIntervalSince(start)).to(beLessThan(0.1))
+                    await write.finish()
+                }
+                
+                // MARK: ---- releases the write lock when the caller of a suspended write is cancelled
+                ///
+                /// An expiring background task suspends the database and then cancels its work, and a cancelled write throws
+                /// `CancellationError` instead of being rolled back, so the cancellation must not reach a write while suspended
+                it("releases the write lock when the caller of a suspended write is cancelled") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false, pauseAfterStart: 0.5)
+                    await write.waitUntilStarted()
+                    storage.suspendImmediately(waitingUpTo: 0)
+                    write.cancel()
+                    
+                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .seconds(1))
+                    await write.finish()
+                }
+                
+                // MARK: ---- still waits for running writes when the database was already suspended
+                ///
+                /// Backgrounding usually suspends the database before any background task expires, and the expiry is the last chance
+                /// for a running write to reach its next statement (and be rolled back) before the app is suspended
+                it("still waits for running writes when the database was already suspended") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    await storage.suspendDatabaseAccess()
+                    
+                    let start: Date = Date()
+                    storage.suspendImmediately(waitingUpTo: 0.3)
+                    
+                    expect(Date().timeIntervalSince(start)).to(beGreaterThan(0.25))
+                    await write.finish()
+                }
+            }
         }
+    }
+}
+
+// MARK: - StorageSpecInterruptedMigration
+
+private enum StorageSpecInterruptedMigration: Migration {
+    static let identifier: String = "StorageSpecInterruptedMigration"
+    static let minExpectedRunDuration: TimeInterval = 0
+    static let createdTables: [(TableRecord & FetchableRecord).Type] = []
+    static let started: DispatchSemaphore = DispatchSemaphore(value: 0)
+    static let finish: DispatchSemaphore = DispatchSemaphore(value: 0)
+
+    static func migrate(_ db: ObservingDatabase, using dependencies: Dependencies) throws {
+        started.signal()
+        finish.wait()
+        try db.execute(sql: "CREATE TABLE storageSpecInterruptedTable (id INTEGER PRIMARY KEY)")
+    }
+}
+
+// MARK: - StorageSpecLock
+
+private enum StorageSpecLock {
+    /// `BEGIN IMMEDIATE` with no busy timeout fails while another connection holds the write lock
+    static func isFree(_ probe: DatabaseQueue) -> Bool {
+        do {
+            try probe.writeWithoutTransaction { db in
+                try db.execute(sql: "BEGIN IMMEDIATE")
+                try db.execute(sql: "ROLLBACK")
+            }
+            return true
+        }
+        catch { return false }
+    }
+}
+
+// MARK: - StorageSpecLongWrite
+
+/// A write which takes the lock and then keeps going for about two seconds, swallowing every statement error the way a caller
+/// processing a batch item by item might, so only GRDB's suspension can release the lock early
+private final class StorageSpecLongWrite: @unchecked Sendable {
+    private let started: DispatchSemaphore = DispatchSemaphore(value: 0)
+    private var task: Task<Void, Never>?
+    
+    init(storage: Storage, inSavepoint: Bool, pauseAfterStart: TimeInterval = 0) {
+        task = Task { [started] in
+            _ = try? await storage.write { db in
+                let insertRows: () throws -> Void = {
+                    try db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('first')")
+                    started.signal()
+                    
+                    /// Work which doesn't touch the database, eg. decrypting the next message
+                    if pauseAfterStart > 0 { usleep(UInt32(pauseAfterStart * 1_000_000)) }
+                    
+                    for _ in 0..<400 {
+                        try? db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('more')")
+                        usleep(5_000)
+                    }
+                }
+                
+                switch inSavepoint {
+                    case true: try db.inSavepoint { try insertRows(); return .commit }
+                    case false: try insertRows()
+                }
+            }
+        }
+    }
+    
+    func waitUntilStarted() async {
+        await Task.detached { [started] in started.wait() }.value
+    }
+    
+    func finish() async {
+        await task?.value
+    }
+    
+    func cancel() {
+        task?.cancel()
     }
 }
 
