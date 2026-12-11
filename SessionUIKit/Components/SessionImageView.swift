@@ -24,6 +24,8 @@ public class SessionImageView: UIImageView {
             /// any animation data
             imageLoadTask?.cancel()
             stopAnimationLoop()
+            streamConsumptionTask?.cancel()
+            streamConsumptionTask = nil
             currentLoadIdentifier = nil
             frameBuffer = nil
             currentFrameIndex = 0
@@ -117,10 +119,20 @@ public class SessionImageView: UIImageView {
         super.didMoveToWindow()
         
         switch window {
-            case .none: pauseAnimationLoop() /// Pause when not visible
+            case .none:
+                /// Stop animating when not visible (a paused `CADisplayLink` stays on the run loop and retains this view, so
+                /// it would never be released) and stop observing so large animations can release their frames (they get
+                /// reloaded and the animation restarts if the view becomes visible again)
+                stopAnimationLoop()
+                stopObservingLoadEvents()
+            
             case .some:
                 /// Resume only if it has animation data and was meant to be animating
                 if let frameBuffer: ImageDataManager.FrameBuffer = frameBuffer, frameBuffer.frameCount > 1 {
+                    if shouldAnimateImage && streamConsumptionTask == nil {
+                        observeLoadEvents(of: frameBuffer)
+                    }
+                    
                     resumeAnimationLoop()
                 }
         }
@@ -299,29 +311,43 @@ public class SessionImageView: UIImageView {
         
         guard buffer.durations.count > 1 && self.shouldAnimateImage else { return }
         
-        Task {
-            if buffer.isComplete {
-                return await MainActor.run {
-                    if self.shouldAnimateImage {
-                        self.startAnimationLoop()
-                    }
-                }
-            }
+        /// If the view isn't visible yet then `didMoveToWindow` will start observing and animating once it is
+        guard window != nil else { return }
             
-            streamConsumptionTask = Task { @MainActor in
-                for await event in buffer.stream {
-                    guard !Task.isCancelled else { break }
+        if buffer.isComplete {
+            startAnimationLoop()
+        }
                     
-                    switch event {
-                        case .frameLoaded, .completed: break
-                        case .readyToAnimate:
-                            guard self.shouldAnimateImage else { continue }
+        observeLoadEvents(of: buffer)
+    }
                             
-                            startAnimationLoop()
-                    }
+    /// Observing the buffer's load events is what keeps its frames loaded (purgeable buffers drop all but the first frame once
+    /// the last observer stops), so we observe even when the buffer is already complete and stop when the view leaves the window
+    ///
+    /// **Note:** The stream never finishes (so the frames stay available while observed), which means the task must not
+    /// retain `self` or the view and its frames would never be released
+    @MainActor
+    private func observeLoadEvents(of buffer: ImageDataManager.FrameBuffer) {
+        streamConsumptionTask?.cancel()
+        streamConsumptionTask = Task { @MainActor [weak self] in
+            for await event in buffer.stream {
+                guard !Task.isCancelled else { break }
+                
+                switch event {
+                    case .frameLoaded, .completed: break
+                    case .readyToAnimate:
+                        guard self?.shouldAnimateImage == true else { continue }
+                        
+                        self?.startAnimationLoop()
                 }
             }
         }
+    }
+    
+    @MainActor
+    private func stopObservingLoadEvents() {
+        streamConsumptionTask?.cancel()
+        streamConsumptionTask = nil
     }
     
     @objc private func updateFrame(displayLink: CADisplayLink) {
