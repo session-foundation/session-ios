@@ -21,7 +21,7 @@ public struct DecodedMessage: Codable, Equatable {
     
     /// The decoded envelope data
     ///
-    /// **Note:** For legacy SOGS messages this value will be `null`
+    /// **Note:** For SOGS messages this value will be `null` as they are posted as a bare `Content`
     public let decodedEnvelope: DecodedEnvelope?
     
     /// The timestamp that the message was sent from the senders device
@@ -75,20 +75,7 @@ public struct DecodedMessage: Codable, Equatable {
             content: content,
             sender: senderSessionId,
             decodedPro: SessionPro.DecodedProForMessage(decodedValue.pro),
-            decodedEnvelope: {
-                guard decodedValue.has_envelope else { return nil }
-                
-                return DecodedEnvelope(
-                    success: decodedValue.success,
-                    envelope: Envelope(decodedValue.envelope),
-                    content: content,
-                    senderEd25519Pubkey: nil,    /// SOGS doesn't include the senders `ed25519` key
-                    senderX25519Pubkey: senderSessionId.publicKey,
-                    decodedPro: SessionPro.DecodedProForMessage(decodedValue.pro),
-                    errorLenInclNullTerminator: decodedValue.error_len_incl_null_terminator,
-                    sentTimestampMs: UInt64(floor(posted * 1000))
-                )
-            }(),
+            decodedEnvelope: nil,
             sentTimestampMs: UInt64(floor(posted * 1000))
         )
     }
