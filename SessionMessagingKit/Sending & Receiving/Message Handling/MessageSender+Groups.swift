@@ -596,10 +596,18 @@ extension MessageSender {
                         using: dependencies
                     )
                     
-                    /// If we want to grant access to historic messages then we need to generate a supplemental keys message,
-                    /// since our state doesn't care about the `GROUP_KEYS` needed for other members triggering a `keySupplement`
-                    /// change won't result in the `GROUP_KEYS` config changing so we need to push the change directly
+                    /// A member invited with access to history gets every key the group holds from a supplemental keys message.
+                    /// Issuing it doesn't change this device's own `GROUP_KEYS` config, because that config doesn't track the
+                    /// keys given to other members, so the supplemental is pushed directly.
+                    ///
+                    /// Usually no rekey follows the supplemental. A re-invited member doesn't need one to ignore the kick sent when
+                    /// it was removed, because that kick carries the generation from before the removal's rekey and the
+                    /// supplemental gives the member the newer key. libSession asks an admin to rekey once the supplementals against
+                    /// the newest generation outweigh a full rekey message, and a poll acts on that.
                     if allowAccessToHistoricMessages {
+                        /// A supplemental carries only the keys that have been loaded, so while a rekey is pending, for instance
+                        /// just after a removal, the supplemental can't give the member the newest key and a rekey has to follow it.
+                        let rekeyIsPending: Bool = LibSession.groupKeysRekeyIsPending(groupSessionId: sessionId, in: cache)
                         let supplementData: Data = try LibSession.keySupplement(
                             db,
                             groupSessionId: sessionId,
@@ -622,25 +630,30 @@ extension MessageSender {
                             using: dependencies
                         )
                         .discardingResponse()
+                        
+                        /// The new rekey takes the pending rekey's generation. When both reach the swarm they collide, and the
+                        /// rekey libSession then asks for resolves the collision.
+                        if rekeyIsPending {
+                            try LibSession.rekey(
+                                db,
+                                groupSessionId: sessionId,
+                                using: dependencies
+                            )
+                        }
                     }
-                    
-                    /// Since we have added new members we need to perform a `rekey` so that all new messages get
-                    /// encrypted using new keys and the `GROUP_KEYS` `seqNo` is increased
-                    ///
-                    /// **Note:** This **MUST** be called _after_ the new members have been added to the group, otherwise the
-                    /// keys may not be generated correctly for the newly added members
-                    ///
-                    /// **Note 2:** This **MUST** be done even when peforming a `keySupplement` because if the member
-                    /// with supplemental access was kicked from the group during the current key rotation then the kicked message
-                    /// would still be valid due to the `seqNo` and the member's device would consider the member kicked (we also
-                    /// do this after doing the `keySupplement` as otherwise the new key would be needlessly included in the
-                    /// `keySupplement` message)
-                    try LibSession.rekey(
-                        db,
-                        groupSessionId: sessionId,
-                        using: dependencies
-                    )
-                    
+                    else {
+                        /// A member invited without access to history gets a key only from a rekey, and new messages are then
+                        /// encrypted with a key that no earlier message used.
+                        ///
+                        /// The rekey has to come after the new members are added to the group, or it would not carry keys for
+                        /// them.
+                        try LibSession.rekey(
+                            db,
+                            groupSessionId: sessionId,
+                            using: dependencies
+                        )
+                    }
+
                     /// Since we have added them to `GROUP_MEMBERS` we may as well insert them into the database (even if the request
                     /// fails the local state will have already been updated anyway)
                     ///
@@ -768,12 +781,13 @@ extension MessageSender {
         await Task.yield() /// Yield to give the `jobRunner` the chance to add dependencies
         try Task.checkCancellation()
         
+        /// The supplemental is stored after the config push, so the members config that adds the new members reaches the swarm
+        /// first. Another admin device that polls between the two then sees the new members before the supplemental, and a
+        /// rekey it makes because of the supplemental includes them.
         try await ConfigurationSyncJob.run(
             swarmPublicKey: sessionId.hexString,
-            beforeSequenceRequests: [
-                requestData.unrevokeRequest,
-                requestData.maybeSupplementalKeyRequest
-            ].compactMap { $0 },
+            beforeSequenceRequests: [requestData.unrevokeRequest],
+            afterSequenceRequests: [requestData.maybeSupplementalKeyRequest].compactMap { $0 },
             requireAllBatchResponses: true,
             requireAllRequestsSucceed: true,
             using: dependencies
@@ -942,12 +956,11 @@ extension MessageSender {
         }
         try Task.checkCancellation()
         
+        /// The supplemental is stored after the config push, for the same reason as when the members were first invited
         try await ConfigurationSyncJob.run(
             swarmPublicKey: sessionId.hexString,
-            beforeSequenceRequests: [
-                requestData.unrevokeRequest,
-                requestData.maybeSupplementalKeyRequest
-            ].compactMap { $0 },
+            beforeSequenceRequests: [requestData.unrevokeRequest],
+            afterSequenceRequests: [requestData.maybeSupplementalKeyRequest].compactMap { $0 },
             requireAllBatchResponses: true,
             requireAllRequestsSucceed: true,
             using: dependencies

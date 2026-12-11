@@ -93,25 +93,26 @@ public enum ConfigurationSyncJob: JobExecutor {
             )
         )
         
+        /// A config too large for a single message is pushed as several, each of which is stored separately and gets its own hash,
+        /// so the store requests (and their responses) are one per message rather than one per config
+        let pushMessages: [(pushData: LibSession.PendingPushes.PushData, data: Data)] = pendingPushes.pushData
+            .flatMap { pushData in pushData.data.map { (pushData, $0) } }
         let request: Network.PreparedRequest<Network.BatchResponse> = try Network.StorageServer.preparedSequence(
             requests: []
                 .appending(contentsOf: additionalTransientData?.beforeSequenceRequests)
                 .appending(
-                    contentsOf: try pendingPushes.pushData
-                        .flatMap { pushData -> [ErasedPreparedRequest] in
-                            try pushData.data.map { data -> ErasedPreparedRequest in
-                                try Network.StorageServer.preparedSendMessage(
-                                    request: Network.StorageServer.SendMessageRequest(
-                                        recipient: swarmPublicKey,
-                                        namespace: pushData.variant.namespace,
-                                        data: data,
-                                        ttl: pushData.variant.ttl,
-                                        timestampMs: UInt64(messageSendTimestamp),
-                                        authMethod: authMethod
-                                    ),
-                                    using: dependencies
-                                )
-                            }
+                    contentsOf: try pushMessages.map { message -> ErasedPreparedRequest in
+                        try Network.StorageServer.preparedSendMessage(
+                            request: Network.StorageServer.SendMessageRequest(
+                                recipient: swarmPublicKey,
+                                namespace: message.pushData.variant.namespace,
+                                data: message.data,
+                                ttl: message.pushData.variant.ttl,
+                                timestampMs: UInt64(messageSendTimestamp),
+                                authMethod: authMethod
+                            ),
+                            using: dependencies
+                        )
                     }
                 )
                 .appending(try {
@@ -137,12 +138,11 @@ public enum ConfigurationSyncJob: JobExecutor {
             let response: Network.BatchResponse = try await request.send(using: dependencies)
             try Task.checkCancellation()
             
-            /// The number of responses returned might not match the number of changes sent but they will be returned
-            /// in the same order, this means we can just `zip` the two arrays as it will take the smaller of the two and
-            /// correctly align the response to the change (we need to manually remove any `beforeSequenceRequests`
-            /// results through)
-            let responseWithoutBeforeRequests = Array(response
-                .suffix(from: additionalTransientData?.beforeSequenceRequests.count ?? 0))
+            /// Responses come back in request order, so the response to each store request sits at that message's position after
+            /// the `beforeSequenceRequests` responses
+            let pushResponses: [Any] = Array(response
+                .dropFirst(additionalTransientData?.beforeSequenceRequests.count ?? 0)
+                .prefix(pushMessages.count))
             
             /// If we `requireAllRequestsSucceed` then ensure every request returned a 2XX status code and
             /// was successfully parsed
@@ -158,18 +158,21 @@ public enum ConfigurationSyncJob: JobExecutor {
                     })
             else { throw NetworkError.invalidResponse }
             
-            let results: [(pushData: LibSession.PendingPushes.PushData, hash: String?)] = zip(responseWithoutBeforeRequests, pendingPushes.pushData)
-                .map { (subResponse: Any, pushData: LibSession.PendingPushes.PushData) in
-                    /// If the request wasn't successful then just ignore it (the next time we sync this config we will try
-                    /// to send the changes again)
+            /// There is one result per message, so every part of a split config reports its own hash. A part that wasn't stored
+            /// reports `nil`; `createDumpMarkingAsPushed` does not confirm a config with a missing hash and throws instead, which
+            /// fails the job so that it retries the push.
+            let results: [(pushData: LibSession.PendingPushes.PushData, hash: String?)] = pushMessages
+                .enumerated()
+                .map { index, message in
                     guard
-                        let typedResponse: Network.BatchSubResponse<Network.StorageServer.SendMessagesResponse> = (subResponse as? Network.BatchSubResponse<Network.StorageServer.SendMessagesResponse>),
+                        index < pushResponses.count,
+                        let typedResponse: Network.BatchSubResponse<Network.StorageServer.SendMessagesResponse> = (pushResponses[index] as? Network.BatchSubResponse<Network.StorageServer.SendMessagesResponse>),
                         200...299 ~= typedResponse.code,
                         !typedResponse.failedToParseBody,
                         let sendMessageResponse: Network.StorageServer.SendMessagesResponse = typedResponse.body
-                    else { return (pushData, nil) }
+                    else { return (message.pushData, nil) }
                     
-                    return (pushData, sendMessageResponse.hash)
+                    return (message.pushData, sendMessageResponse.hash)
                 }
             
             /// Since this change was successful we need to mark it as pushed and generate any config dumps

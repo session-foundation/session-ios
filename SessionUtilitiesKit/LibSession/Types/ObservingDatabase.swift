@@ -47,8 +47,23 @@ public class ObservingDatabase: Equatable {
         /// If there is already an entry for `dedupeId` then don't do anything (this allows us to schedule an action to run at most once
         /// per commit (eg. scheduling a job to run after receiving messages)
         guard postCommitActions[dedupeId] == nil else { return }
-        
+
         postCommitActions[dedupeId] = closure
+    }
+
+    /// Runs `onCommit` or `onRollback` when the transaction this is called within ends. A savepoint rolling back does not trigger either
+    ///
+    /// Unlike `afterCommit` these run during the commit or rollback itself, on the writer queue, before the write returns to its caller.
+    /// `onCommit` gets the connection so it can read what was committed; neither closure may write
+    ///
+    /// **Warning:** GRDB doesn't notify transaction observers when SQLite rolls a transaction back itself (eg. after a statement is
+    /// interrupted), so neither closure runs for that transaction - and since the hook is still registered, it runs when the *next*
+    /// transaction ends instead. Callers must not assume `onCommit` means their own transaction committed
+    public func afterTransaction(
+        onCommit: @escaping @Sendable (Database) -> Void,
+        onRollback: @escaping @Sendable () -> Void
+    ) {
+        originalDb.afterNextTransaction(onCommit: onCommit, onRollback: { _ in onRollback() })
     }
 }
 

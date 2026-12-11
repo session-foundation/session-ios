@@ -2867,6 +2867,57 @@ fileprivate extension LibSessionUtilSpec {
                 
                 expect(groups_keys_size(conf)).to(equal(1))
             }
+
+            // MARK: -- when merging a message which fails to load
+            context("when merging a message which fails to load") {
+                // MARK: ---- still loads the messages after it
+                it("still loads the messages after it") {
+                    var pushResult: UnsafePointer<UInt8>? = nil
+                    var pushResultLen: Int = 0
+                    expect(groups_keys_rekey(conf, infoConf, membersConf, &pushResult, &pushResultLen)).to(beTrue())
+                    let validMessage: Data = Data(bytes: pushResult!, count: pushResultLen)
+
+                    let config: LibSession.Config = .groupKeys(keysConf!, info: infoConf!, members: membersConf!)
+                    var latestTimestampMs: Int64?
+
+                    expect {
+                        latestTimestampMs = try config.merge([
+                            ConfigMessageReceiveJob.Details.MessageInfo(
+                                namespace: .configGroupKeys,
+                                serverHash: "BadHash",
+                                serverTimestampMs: 1000,
+                                data: Data([0xFF, 0xFF, 0xFF])
+                            ),
+                            ConfigMessageReceiveJob.Details.MessageInfo(
+                                namespace: .configGroupKeys,
+                                serverHash: "ValidHash",
+                                serverTimestampMs: 2000,
+                                data: validMessage
+                            )
+                        ]).latestServerTimestampMs
+                    }.toNot(throwError())
+                    expect(latestTimestampMs).to(equal(2000))
+                    expect(LibSessionError(conf)).to(beNil())
+                }
+
+                // MARK: ---- reports nothing merged when no message loads
+                it("reports nothing merged when no message loads") {
+                    let config: LibSession.Config = .groupKeys(keysConf!, info: infoConf!, members: membersConf!)
+                    var latestTimestampMs: Int64? = 1
+
+                    expect {
+                        latestTimestampMs = try config.merge([
+                            ConfigMessageReceiveJob.Details.MessageInfo(
+                                namespace: .configGroupKeys,
+                                serverHash: "BadHash",
+                                serverTimestampMs: 1000,
+                                data: Data([0xFF, 0xFF, 0xFF])
+                            )
+                        ]).latestServerTimestampMs
+                    }.toNot(throwError())
+                    expect(latestTimestampMs).to(beNil())
+                }
+            }
         }
     }
 }

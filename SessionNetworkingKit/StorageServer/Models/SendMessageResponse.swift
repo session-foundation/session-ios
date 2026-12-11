@@ -11,7 +11,18 @@ extension Network.StorageServer {
         }
         
         public let hash: String
-        
+
+        /// Returns the hash that every node returned for this store, or `nil` if no node returned one or the nodes disagree.
+        ///
+        /// The hashes compared are the one at the top of the response and the one from each node in `swarm` that did not
+        /// fail. An empty hash counts as no hash.
+        public var hashReturnedByEveryNode: String? {
+            let hashes: Set<String> = Set([hash] + swarm.values.filter { !$0.failed }.compactMap { $0.hash })
+                .subtracting([""])
+
+            return (hashes.count == 1 ? hashes.first : nil)
+        }
+
         // MARK: - Initialization
         
         internal init(

@@ -65,7 +65,7 @@ public enum ConfigMessageReceiveJob: JobExecutor {
         }
         
         do {
-            try await dependencies[singleton: .storage].write { db in
+            let tookInEverything: Bool = try await dependencies[singleton: .storage].write { db in
                 try dependencies.mutate(cache: .libSession) { cache in
                     try cache.handleConfigMessages(
                         db,
@@ -73,6 +73,17 @@ public enum ConfigMessageReceiveJob: JobExecutor {
                         messages: details.messages
                     )
                 }
+            } ?? false
+
+            /// Applied out here because the recovery store is an actor and the write above is synchronous. A merge which lost
+            /// a message must not leave the swarm looking level - the message's `lastHash` has already moved past it, so it
+            /// will never be offered again.
+            ///
+            /// A complete merge records nothing. This job is not a poll: it merges the messages it was handed and knows
+            /// nothing about whether every config namespace answered, so it can say we lost something but never that we are
+            /// level. The next poll whose config namespaces all answer empty says that
+            if !tookInEverything {
+                await ConfigRecovery.markMergeIncomplete(swarmPublicKey: swarmPublicKey, using: dependencies)
             }
             
             return .success
@@ -80,6 +91,10 @@ public enum ConfigMessageReceiveJob: JobExecutor {
         catch {
             Log.error(.cat, "Couldn't receive config message due to error: \(error)")
             try Task.checkCancellation()
+
+            /// After the cancellation check, which rethrows so the job can be run again - only a failure that is final loses
+            /// the messages, and those are past the `lastHash` like any other merge that did not take them in
+            await ConfigRecovery.markMergeIncomplete(swarmPublicKey: swarmPublicKey, using: dependencies)
             
             await removeDependencyOnMessageReceiveJobs()
             throw JobRunnerError.permanentFailure(error)

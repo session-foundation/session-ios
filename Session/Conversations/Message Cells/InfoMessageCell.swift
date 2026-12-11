@@ -86,6 +86,7 @@ final class InfoMessageCell: MessageCell {
         
         label.font = InfoMessageCell.font
         actionLabel.font = InfoMessageCell.font
+        timerView.prepareForReuse()
     }
     
     override func update(

@@ -80,6 +80,19 @@ public enum SessionBackgroundTask {
         }
 
         let taskId: UIBackgroundTaskIdentifier = dependencies[singleton: .appContext].beginBackgroundTask {
+            /// iOS expires every background task together just before it suspends the app, so stop the database holding the
+            /// SQLite write lock before giving the time back - a write still open at suspension gets the app killed with `0xdead10cc`
+            ///
+            /// This has to happen before `onExpiration` cancels the work: a cancelled database access stops GRDB from rolling its
+            /// write back. During a call the app keeps running in the background (and the call needs the database), so like the other
+            /// background suspensions this is skipped then
+            if
+                dependencies[singleton: .appContext].isInBackground &&
+                !dependencies[defaults: .appGroup, key: .isCallOngoing]
+            {
+                dependencies[singleton: .storage].suspendImmediately()
+            }
+
             onExpiration()
             endTask()
         }

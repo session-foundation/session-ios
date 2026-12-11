@@ -189,6 +189,37 @@ class OnboardingSpec: AsyncSpec {
                 .thenReturn([:])
         }
         
+        // MARK: Helpers
+
+        func insertConversation(_ db: ObservingDatabase) throws {
+            try SessionThread(
+                id: SessionId(.standard, publicKey: Array(Data(repeating: 0x22, count: 32))).hexString,
+                variant: .contact,
+                creationDateTimestamp: 1234,
+                shouldBeVisible: true,
+                messageDraft: nil,
+                notificationSound: nil,
+                mutedUntilTimestamp: nil,
+                onlyNotifyForMentions: false,
+                markedAsUnread: false,
+                pinnedPriority: 0,
+                isDraft: false
+            ).insert(db)
+        }
+
+        func insertMessage(_ db: ObservingDatabase) throws {
+            let threadId: String = SessionId(.standard, publicKey: Array(Data(repeating: 0x22, count: 32))).hexString
+
+            _ = try Interaction(
+                threadId: threadId,
+                threadVariant: .contact,
+                authorId: threadId,
+                variant: .standardIncoming,
+                timestampMs: 1234,
+                using: dependencies
+            ).inserted(db)
+        }
+
         // MARK: - an Onboarding Cache - Initialization
         describe("an Onboarding Cache when initialising") {
             beforeEach {
@@ -941,11 +972,11 @@ class OnboardingSpec: AsyncSpec {
                     .wasNotCalled()
             }
             
-            // MARK: -- refuses to register when the identity is gone but the conversations remain
+            // MARK: -- refuses to register when the identity is gone but the messages remain
             ///
             /// The reported failure leaves everything except a readable identity, so this is the state a second
             /// registration actually finds - and an identity-only check would pass it straight through
-            it("refuses to register when the identity is gone but the conversations remain") {
+            it("refuses to register when the identity is gone but the messages remain") {
                 manager = Onboarding.Manager(flow: .register, using: dependencies)
                 try await manager.loadInitialState()
                 await manager.setDisplayName("TestCompleteName")
@@ -953,11 +984,9 @@ class OnboardingSpec: AsyncSpec {
                 
                 try await mockStorage.write { db in
                     _ = try Identity.deleteAll(db)
+                    try insertConversation(db)
+                    try insertMessage(db)
                 }
-                await expect {
-                    try await mockStorage.read { db in try SessionThread.fetchCount(db) }
-                }
-                .to(beGreaterThan(0))
                 
                 /// Need to set `mockLibSessionCache` again as it would have been cleared by the first creation
                 /// of the `Onboarding.Manager`
@@ -976,6 +1005,93 @@ class OnboardingSpec: AsyncSpec {
                     })
             }
             
+            // MARK: -- registers when nothing records an account and there are no messages
+            ///
+            /// A device signed out on 2.15.5 or earlier can be left holding only an empty conversation, and a user there who has
+            /// lost their recovery password has no other way into the app
+            it("registers when nothing records an account and there are no messages") {
+                try await mockStorage.write { db in try insertConversation(db) }
+
+                manager = Onboarding.Manager(flow: .register, using: dependencies)
+                try await manager.loadInitialState()
+                await manager.setDisplayName("TestCompleteName")
+
+                await expect { try await manager.completeRegistration() }.toNot(throwError())
+            }
+
+            // MARK: -- registers when the extension metadata holds no key and there are no messages
+            it("registers when the extension metadata holds no key and there are no messages") {
+                try await mockStorage.write { db in try insertConversation(db) }
+                try await mockExtensionHelper.when { $0.userMetadataExists() }.thenReturn(true)
+                try await mockExtensionHelper
+                    .when { $0.loadUserMetadata() }
+                    .thenReturn(
+                        ExtensionHelper.UserMetadata(
+                            sessionId: .invalid,
+                            ed25519SecretKey: [],
+                            unreadCount: 0
+                        )
+                    )
+
+                manager = Onboarding.Manager(flow: .register, using: dependencies)
+                try await manager.loadInitialState()
+                await manager.setDisplayName("TestCompleteName")
+
+                await expect { try await manager.completeRegistration() }.toNot(throwError())
+            }
+
+            // MARK: -- refuses to register when the extension metadata names an account
+            it("refuses to register when the extension metadata names an account") {
+                try await mockStorage.write { db in try insertConversation(db) }
+                try await mockExtensionHelper.when { $0.userMetadataExists() }.thenReturn(true)
+                try await mockExtensionHelper
+                    .when { $0.loadUserMetadata() }
+                    .thenReturn(
+                        ExtensionHelper.UserMetadata(
+                            sessionId: SessionId(.standard, publicKey: Array(Data(repeating: 0x11, count: 32))),
+                            ed25519SecretKey: Array(Data(repeating: 0x33, count: 64)),
+                            unreadCount: 0
+                        )
+                    )
+
+                manager = Onboarding.Manager(flow: .register, using: dependencies)
+                try await manager.loadInitialState()
+                await manager.setDisplayName("TestCompleteName")
+
+                await expect { try await manager.completeRegistration() }
+                    .to(throwError { error in
+                        switch error {
+                            case Onboarding.RegistrationError.userDataAlreadyPresent: break
+                            default: fail("Expected userDataAlreadyPresent, got \(error)")
+                        }
+                    })
+            }
+
+            // MARK: -- refuses to register when the user config dumps remain
+            it("refuses to register when the user config dumps remain") {
+                try await mockStorage.write { db in
+                    try insertConversation(db)
+                    try ConfigDump(
+                        variant: .userProfile,
+                        sessionId: SessionId(.standard, publicKey: Array(Data(repeating: 0x11, count: 32))).hexString,
+                        data: Data([1, 2, 3]),
+                        timestampMs: 1234
+                    ).insert(db)
+                }
+
+                manager = Onboarding.Manager(flow: .register, using: dependencies)
+                try await manager.loadInitialState()
+                await manager.setDisplayName("TestCompleteName")
+
+                await expect { try await manager.completeRegistration() }
+                    .to(throwError { error in
+                        switch error {
+                            case Onboarding.RegistrationError.userDataAlreadyPresent: break
+                            default: fail("Expected userDataAlreadyPresent, got \(error)")
+                        }
+                    })
+            }
+
             // MARK: -- treats a freshly migrated database as containing no user data
             ///
             /// The refusal is only safe while a database with the migrations run and nobody registered holds no user
@@ -1026,22 +1142,6 @@ class OnboardingSpec: AsyncSpec {
             /// writes, and the "other" account is one the mocks can never produce
             let restoringPublicKey: Data = Data(hex: TestConstants.publicKey)
             let otherPublicKey: Data = Data(repeating: 0x11, count: 32)
-
-            func insertConversation(_ db: ObservingDatabase) throws {
-                try SessionThread(
-                    id: SessionId(.standard, publicKey: Array(Data(repeating: 0x22, count: 32))).hexString,
-                    variant: .contact,
-                    creationDateTimestamp: 1234,
-                    shouldBeVisible: true,
-                    messageDraft: nil,
-                    notificationSound: nil,
-                    mutedUntilTimestamp: nil,
-                    onlyNotifyForMentions: false,
-                    markedAsUnread: false,
-                    pinnedPriority: 0,
-                    isDraft: false
-                ).insert(db)
-            }
 
             func expectRefusal() async {
                 await expect { try await manager.completeRegistration() }
@@ -1152,7 +1252,7 @@ class OnboardingSpec: AsyncSpec {
                     .thenReturn(
                         ExtensionHelper.UserMetadata(
                             sessionId: SessionId(.standard, publicKey: Array(otherPublicKey)),
-                            ed25519SecretKey: [],
+                            ed25519SecretKey: Array(Data(repeating: 0x33, count: 64)),
                             unreadCount: 0
                         )
                     )
@@ -1169,7 +1269,7 @@ class OnboardingSpec: AsyncSpec {
                     .thenReturn(
                         ExtensionHelper.UserMetadata(
                             sessionId: SessionId(.standard, publicKey: Array(restoringPublicKey)),
-                            ed25519SecretKey: [],
+                            ed25519SecretKey: Array(Data(repeating: 0x33, count: 64)),
                             unreadCount: 0
                         )
                     )
@@ -1222,12 +1322,64 @@ class OnboardingSpec: AsyncSpec {
                 await expect { try await manager.databaseContainsOtherAccountData() }.to(beTrue())
             }
 
-            // MARK: -- refuses when nothing identifies whose data it is
+            // MARK: -- refuses when nothing identifies whose messages they are
             ///
-            /// Data which can't be shown to be this account's is treated as another account's: restoring over it is the
-            /// direction which can't be undone
-            it("refuses when nothing identifies whose data it is") {
+            /// Messages which can't be shown to be this account's are treated as another account's, because restoring over
+            /// them is the direction which can't be undone
+            it("refuses when nothing identifies whose messages they are") {
+                try await mockStorage.write { db in
+                    try insertConversation(db)
+                    try insertMessage(db)
+                }
+
+                await expectRefusal()
+            }
+
+            // MARK: -- restores when nothing identifies whose data it is and there are no messages
+            it("restores when nothing identifies whose data it is and there are no messages") {
                 try await mockStorage.write { db in try insertConversation(db) }
+
+                await expect { try await manager.databaseContainsOtherAccountData() }.to(beFalse())
+                await expect { try await manager.completeRegistration() }.toNot(throwError())
+            }
+
+            // MARK: -- restores when the extension metadata holds no key and there are no messages
+            ///
+            /// Versions up to 2.15.5 overwrote the metadata with an empty key and an invalid Session ID when there was no
+            /// user, so a device signed out on one of them reaches onboarding with metadata in this state
+            it("restores when the extension metadata holds no key and there are no messages") {
+                try await mockStorage.write { db in try insertConversation(db) }
+                try await mockExtensionHelper.when { $0.userMetadataExists() }.thenReturn(true)
+                try await mockExtensionHelper
+                    .when { $0.loadUserMetadata() }
+                    .thenReturn(
+                        ExtensionHelper.UserMetadata(
+                            sessionId: .invalid,
+                            ed25519SecretKey: [],
+                            unreadCount: 0
+                        )
+                    )
+
+                await expect { try await manager.databaseContainsOtherAccountData() }.to(beFalse())
+                await expect { try await manager.completeRegistration() }.toNot(throwError())
+            }
+
+            // MARK: -- refuses when the extension metadata holds no key and there are messages
+            it("refuses when the extension metadata holds no key and there are messages") {
+                try await mockStorage.write { db in
+                    try insertConversation(db)
+                    try insertMessage(db)
+                }
+                try await mockExtensionHelper.when { $0.userMetadataExists() }.thenReturn(true)
+                try await mockExtensionHelper
+                    .when { $0.loadUserMetadata() }
+                    .thenReturn(
+                        ExtensionHelper.UserMetadata(
+                            sessionId: .invalid,
+                            ed25519SecretKey: [],
+                            unreadCount: 0
+                        )
+                    )
 
                 await expectRefusal()
             }
@@ -1236,7 +1388,8 @@ class OnboardingSpec: AsyncSpec {
         // MARK: - an Onboarding Cache - Complete Restoration
         describe("an Onboarding Cache when completing an account restoration") {
             @TestState var testCacheProfile: Profile!
-            
+            @TestState var addedJobs: AddedJobs! = AddedJobs()
+
             justBeforeEach {
                 /// The `profile_updated` timestamp in `libSession` is set to now so we need to set the value to some
                 /// distant future value to force the update logic to trigger
@@ -1314,39 +1467,64 @@ class OnboardingSpec: AsyncSpec {
                             )
                         ]
                     ))
+
+                try await mockJobRunner
+                    .when { $0.add(.any, job: .any, initialDependencies: .any) }
+                    .thenReturn { [addedJobs] args -> Job? in
+                        if let job: Job = args[1] as? Job {
+                            addedJobs?.append(job, initialDependencies: (args[2] as? [JobDependencyInitialInfo]) ?? [])
+                        }
+
+                        return nil
+                    }
             }
-            
+
             // MARK: -- starts a download job if there was a display picture
             it("starts a download job if there was a display picture") {
-                /// Since the `timestamp` is stored in `details` which gets encoded into raw data we can't mock it
-                await mockJobRunner
-                    .verify {
-                        $0.add(
-                            .any,
-                            job: Job(
-                                variant: .displayPictureDownload,
-                                threadId: nil,
-                                interactionId: nil,
-                                uniqueKey: DisplayPictureDownloadJob.generateUniqueKey(
-                                    id: "05\(TestConstants.publicKey)",
-                                    url: "http://filev2.getsession.org/file/1234"
-                                ),
-                                details: DisplayPictureDownloadJob.Details(
-                                    target: .profile(
-                                        id: "05\(TestConstants.publicKey)",
-                                        url: "http://filev2.getsession.org/file/1234",
-                                        encryptionKey: Data([
-                                            1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-                                        ])
-                                    ),
-                                    timestamp: testCacheProfile.profileLastUpdated
-                                )
-                            ),
-                            initialDependencies: []
-                        )
-                    }
-                    .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                /// libSession stamps the profile's update time from the system clock, which the test cannot fix. The job carries
+                /// the time held by the profile config the restore merged, and a full run of the suite has seen that time a second
+                /// later than the profile this test built. So the job is checked field by field, and its timestamp only has to
+                /// fall between that profile's time and the end of the restore.
+                await expect { addedJobs.jobs.filter { $0.job.variant == .displayPictureDownload }.count }
+                    .toEventually(equal(1), timeout: .milliseconds(100))
+
+                let restoreFinished: TimeInterval = Date().timeIntervalSince1970
+                let downloads: [(job: Job, initialDependencies: [JobDependencyInitialInfo])] = addedJobs.jobs
+                    .filter { $0.job.variant == .displayPictureDownload }
+                let expectedJob: Job = Job(
+                    variant: .displayPictureDownload,
+                    threadId: nil,
+                    interactionId: nil,
+                    uniqueKey: DisplayPictureDownloadJob.generateUniqueKey(
+                        id: "05\(TestConstants.publicKey)",
+                        url: "http://filev2.getsession.org/file/1234"
+                    )
+                )
+
+                try require(downloads.count).to(equal(1))
+
+                let decodedDetails: DisplayPictureDownloadJob.Details? = downloads[0].job.details.flatMap {
+                    try? JSONDecoder(using: dependencies).decode(DisplayPictureDownloadJob.Details.self, from: $0)
+                }
+                let details: DisplayPictureDownloadJob.Details = try require(decodedDetails).toNot(beNil())
+                let polledProfileUpdated: TimeInterval = try require(testCacheProfile.profileLastUpdated).toNot(beNil())
+
+                expect(downloads[0].job.uniqueHashValue).to(equal(expectedJob.uniqueHashValue))
+                expect(downloads[0].job.threadId).to(beNil())
+                expect(downloads[0].job.interactionId).to(beNil())
+                expect(downloads[0].initialDependencies).to(beEmpty())
+                expect(details.target).to(equal(
+                    .profile(
+                        id: "05\(TestConstants.publicKey)",
+                        url: "http://filev2.getsession.org/file/1234",
+                        encryptionKey: Data([
+                            1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                        ])
+                    )
+                ))
+                expect(details.timestamp).to(beGreaterThanOrEqualTo(polledProfileUpdated))
+                expect(details.timestamp).to(beLessThanOrEqualTo(restoreFinished))
             }
         }
         
@@ -1483,6 +1661,10 @@ class OnboardingSpec: AsyncSpec {
             /// The flows started from the landing screen run the same path, so without the gate they would repeat the line on
             /// every tap. The launch manager runs last so its call proves the detached work had time to happen at all
             it("are only gathered by the manager created at launch") {
+                /// The registration in `beforeEach` checks the extension metadata as well, so only the calls made from here on
+                /// can show whether the diagnostics ran
+                mockExtensionHelper.handler.clearCalls()
+
                 manager = Onboarding.Manager(flow: .restore, using: dependencies)
                 try await manager.loadInitialState()
                 manager = Onboarding.Manager(flow: .register, using: dependencies)
@@ -1832,5 +2014,19 @@ class OnboardingSpec: AsyncSpec {
                 }
             }
         }
+    }
+}
+
+// MARK: - AddedJobs
+
+/// Records each job added to a mock job runner, with the dependencies it was added with
+private final class AddedJobs: @unchecked Sendable {
+    private let lock: NSLock = NSLock()
+    private var _jobs: [(job: Job, initialDependencies: [JobDependencyInitialInfo])] = []
+
+    var jobs: [(job: Job, initialDependencies: [JobDependencyInitialInfo])] { lock.withLock { _jobs } }
+
+    func append(_ job: Job, initialDependencies: [JobDependencyInitialInfo]) {
+        lock.withLock { _jobs.append((job: job, initialDependencies: initialDependencies)) }
     }
 }

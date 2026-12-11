@@ -533,6 +533,8 @@ public extension Interaction {
         
         let interaction: TypedTableAlias<Interaction> = TypedTableAlias()
         let thread: TypedTableAlias<SessionThread> = TypedTableAlias()
+        let contact: TypedTableAlias<Contact> = TypedTableAlias()
+        let closedGroup: TypedTableAlias<ClosedGroup> = TypedTableAlias()
         let request: SQLRequest<Int64> = """
             SELECT \(interaction[.id])
             FROM \(Interaction.self)
@@ -547,7 +549,12 @@ public extension Interaction {
                     \(thread[.mutedUntilTimestamp]) < \(dependencies.dateNow.timeIntervalSince1970)
                 )
             )
+            -- Only count conversations the home screen shows (eg. not hidden ones or blocked contacts), otherwise
+            -- the badge can show unread messages the user has no way to find
+            LEFT JOIN \(Contact.self) ON \(contact[.id]) = \(thread[.id])
+            LEFT JOIN \(ClosedGroup.self) ON \(closedGroup[.threadId]) = \(thread[.id])
             WHERE (
+                \(ConversationInfoViewModel.homeFilterSQL(userSessionId: dependencies[cache: .general].sessionId)) AND
                 \(interaction[.wasRead]) = false AND
                 \(interaction[.variant]) IN \(Interaction.Variant.variantsToIncrementUnreadCount) AND (
                     -- Only count mentions if 'onlyNotifyForMentions' is set
@@ -1176,6 +1183,61 @@ public extension Interaction {
     }
 }
 
+// MARK: - Recovery Password Banner
+
+public extension Interaction {
+    /// The number of messages the user must have sent before the recovery password banner is shown
+    static let seedBannerSentMessageThreshold: Int = 5
+    
+    /// Records a message the user has just sent toward the recovery password banner. Community messages are excluded because
+    /// the community's server keeps them, so they are not what is lost along with this device
+    ///
+    /// **Note:** Call this for messages the user writes and sends, not for resends, reactions or control messages
+    static func recordSentMessageForSeedBanner(
+        _ db: ObservingDatabase,
+        threadVariant: SessionThread.Variant,
+        using dependencies: Dependencies
+    ) {
+        guard threadVariant != .community else { return }
+        
+        /// Nothing more needs counting once the banner has been earned or the recovery password has been viewed
+        let isNoLongerNeeded: Bool = dependencies.mutate(cache: .libSession) { cache in
+            cache.get(.hasViewedSeed) || cache.get(.hasReachedSeedBannerThreshold)
+        }
+        guard !isNoLongerNeeded else { return }
+        
+        let currentCount: Int = (db[.seedBannerSentMessageCount] ?? 0)
+        guard currentCount < seedBannerSentMessageThreshold else { return }
+        
+        db[.seedBannerSentMessageCount] = (currentCount + 1)
+    }
+    
+    /// Whether the user has sent enough messages for the recovery password banner, either by the messages recorded as they were
+    /// sent or by the messages currently stored in one-to-one conversations, groups and Note to Self (which covers messages sent
+    /// before the count was recorded). The two are never added together, so a message is never counted twice
+    static func hasReachedSeedBannerThreshold(_ db: ObservingDatabase) throws -> Bool {
+        guard (db[.seedBannerSentMessageCount] ?? 0) < seedBannerSentMessageThreshold else { return true }
+        
+        let interaction: TypedTableAlias<Interaction> = TypedTableAlias()
+        let thread: TypedTableAlias<SessionThread> = TypedTableAlias()
+        let request: SQLRequest<Int> = """
+            SELECT COUNT(*)
+            FROM (
+                SELECT 1
+                FROM \(Interaction.self)
+                JOIN \(SessionThread.self) ON \(thread[.id]) = \(interaction[.threadId])
+                WHERE (
+                    \(interaction[.variant]) = \(Interaction.Variant.standardOutgoing) AND
+                    \(thread[.variant]) != \(SessionThread.Variant.community)
+                )
+                LIMIT \(seedBannerSentMessageThreshold)
+            )
+        """
+        
+        return ((try request.fetchOne(db) ?? 0) >= seedBannerSentMessageThreshold)
+    }
+}
+
 // MARK: - Interaction.Variant Convenience
 
 public extension Interaction.Variant {
@@ -1624,7 +1686,9 @@ public extension Interaction {
         switch (shouldDeleteAll, hasAttachmentsFilter) {
             case (true, _), (_, .none): break
             case (_, .some(let requireAttachments)):
+                /// The explicit `select` is required as `asRequest(of:)` would otherwise decode the first column (`albumIndex`)
                 let interactionIdsWithAttachments: Set<Int64> = try InteractionAttachment
+                    .select(InteractionAttachment.Columns.interactionId)
                     .filter(info.map { $0.id }.contains(InteractionAttachment.Columns.interactionId))
                     .asRequest(of: Int64.self)
                     .fetchSet(db)

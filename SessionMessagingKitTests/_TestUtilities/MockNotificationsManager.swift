@@ -85,6 +85,10 @@ class MockNotificationsManager: NotificationsManagerType, Mockable {
         handler.mockNoReturn(args: [identifiers])
     }
     
+    public func cancelNotifications(threadIds: Set<String>) {
+        handler.mockNoReturn(args: [threadIds])
+    }
+    
     public func clearAllNotifications() {
         handler.mockNoReturn()
     }
@@ -111,6 +115,9 @@ extension MockNotificationsManager {
             .thenReturn(())
         try await self
             .when { $0.cancelNotifications(identifiers: .any) }
+            .thenReturn(())
+        try await self
+            .when { $0.cancelNotifications(threadIds: .any) }
             .thenReturn(())
         try await self
             .when { $0.settings(threadId: .any, threadVariant: .any) }

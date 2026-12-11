@@ -6,10 +6,10 @@ import Quick
 import Nimble
 import SessionUtil
 import SessionUIKit
-import SessionNetworkingKit
 import TestUtilities
 
 @testable import Session
+@testable import SessionNetworkingKit
 @testable import SessionMessagingKit
 @testable import SessionUtilitiesKit
 
@@ -234,7 +234,8 @@ class DatabaseSpec: AsyncSpec {
                     "AddUniqueJobConstraintBack",
                     "RecoverBrokenCommunityAttachments",
                     "RenameProColumnsForWireFormat",
-                    "AddUnsupportedMessageTable"
+                    "AddUnsupportedMessageTable",
+                    "AddSnodeReceivedMessageInfoLookupIndex"
                 ]))
             }
             
@@ -242,6 +243,37 @@ class DatabaseSpec: AsyncSpec {
             it("there are no duplicate migration names") {
                 expect(Set(SNMessagingKit.migrations.map { $0.identifier }).sorted())
                     .to(equal(SNMessagingKit.migrations.map { $0.identifier }.sorted()))
+            }
+
+            // MARK: -- plans the poller's cursor lookup on its index
+            it("plans the poller's cursor lookup on its index") {
+                try await mockStorage.perform(migrations: allMigrations)
+
+                let plan: String = try await mockStorage.read { db in
+                    let statement: Statement = try SnodeReceivedMessageInfo
+                        .lastNotExpiredRequest(
+                            for: LibSession.Snode(
+                                ed25519PubkeyHex: "1234",
+                                ip: "1.2.3.4",
+                                httpsPort: 1233,
+                                quicPort: 1234,
+                                version: "2.11.0",
+                                swarmId: 1
+                            ),
+                            namespace: .default,
+                            swarmPublicKey: TestConstants.publicKey,
+                            using: dependencies
+                        )
+                        .makePreparedRequest(db.originalDb, forSingleResult: true)
+                        .statement
+
+                    return try Row
+                        .fetchAll(db.originalDb, sql: "EXPLAIN QUERY PLAN \(statement.sql)", arguments: statement.arguments)
+                        .map { row -> String in row["detail"] ?? "" }
+                        .joined(separator: " | ")
+                }
+
+                expect(plan).to(contain("USING INDEX snodeReceivedMessageInfo_on_lookup"))
             }
         }
     }

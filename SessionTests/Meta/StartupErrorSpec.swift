@@ -58,5 +58,65 @@ class StartupErrorSpec: QuickSpec {
                 }
             }
         }
+        
+        // MARK: - a StartupFailureRecovery
+        describe("a StartupFailureRecovery") {
+            let databaseErrors: [(name: String, error: Error)] = [
+                ("startupFailed", StorageError.startupFailed),
+                ("databaseSuspended", StorageError.databaseSuspended),
+                ("invalidData", StorageError.invalidData),
+                ("databaseKeyMissingWithActiveDatabase", StorageError.databaseKeyMissingWithActiveDatabase),
+                ("SQLITE_LOCKED", DatabaseError(resultCode: .SQLITE_LOCKED))
+            ]
+            
+            // MARK: -- when the database is suspended
+            context("when the database is suspended") {
+                // MARK: ---- retries once the database is resumed, whatever the error
+                it("retries once the database is resumed, whatever the error") {
+                    (databaseErrors + [("CancellationError", CancellationError())]).forEach { name, error in
+                        expect(StartupFailureRecovery(error: error, databaseState: .suspended))
+                            .to(equal(.retryOnceDatabaseResumed), description: name)
+                    }
+                }
+            }
+            
+            // MARK: -- when the setup was cancelled
+            context("when the setup was cancelled") {
+                // MARK: ---- retries with a foreground scene if the database is usable
+                it("retries with a foreground scene if the database is usable") {
+                    let states: [Storage.State] = [.pendingMigrations, .readyForUse]
+                    
+                    states.forEach { state in
+                        expect(StartupFailureRecovery(error: CancellationError(), databaseState: state))
+                            .to(equal(.retryWithForegroundScene), description: "\(state)")
+                    }
+                }
+                
+                // MARK: ---- shows the alert if the database is not usable
+                it("shows the alert if the database is not usable") {
+                    let states: [Storage.State] = [.notSetup, .noDatabaseConnection, .performingMigrations, .migrationsFailed]
+                    
+                    states.forEach { state in
+                        expect(StartupFailureRecovery(error: CancellationError(), databaseState: state))
+                            .to(equal(.showAlert), description: "\(state)")
+                    }
+                }
+            }
+            
+            // MARK: -- when the setup failed for any other reason
+            context("when the setup failed for any other reason") {
+                // MARK: ---- shows the alert even if the database is usable
+                it("shows the alert even if the database is usable") {
+                    let states: [Storage.State] = [.pendingMigrations, .readyForUse, .migrationsFailed]
+                    
+                    states.forEach { state in
+                        databaseErrors.forEach { name, error in
+                            expect(StartupFailureRecovery(error: error, databaseState: state))
+                                .to(equal(.showAlert), description: "\(name) in \(state)")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
