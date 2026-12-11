@@ -371,7 +371,14 @@ public actor ImageDataManager: ImageDataManagerType {
                     width: firstFrameCgImage.width,
                     height: firstFrameCgImage.height
                 )
-            else { return }
+            else {
+                /// Creating the context allocates a frame sized bitmap, so this fails when memory is low; like the low memory stop
+                /// below, complete with the frames we have rather than leaving the buffer marked as loading (which would stop it
+                /// from ever loading again)
+                buffer.markComplete()
+                await stream.send(.completed)
+                return
+            }
         
             var (frameIndexesToBuffer, probeFrames) = await self.calculateHeuristicBuffer(
                 startIndex: 1,  /// We have already decoded the first frame so skip it

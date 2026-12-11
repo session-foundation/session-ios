@@ -368,13 +368,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         windowReadyContinuation = nil
     }
 
-    /// A setup which failed because the database was suspended isn't broken: the app went to the background part way through
-    /// startup and its background time ran out, cancelling the setup while it waited for the database to resume. Showing the
-    /// startup alert for that would offer to clear an account which is fine, so carry on with the setup once the database is
-    /// resumed instead (the wait has to be in a new task, since the setup task has been cancelled)
+    /// Shows the startup alert for a failed setup, unless the failure was the setup being cancelled by the background time running
+    /// out, in which case the database part of the setup is run again (see `StartupFailureRecovery`)
     ///
-    /// **The state must be read from `syncState`, not `state`.** This usually runs in that cancelled task, and `first()` on a stream
-    /// in a cancelled task generally returns `nil` before the current value arrives, which would show the alert for exactly this case
+    /// The rerun has to be in a new task, since this usually runs in the cancelled setup task
+    ///
+    /// **The state must be read from `syncState`, not `state`.** `first()` on a stream in a cancelled task generally returns `nil`
+    /// before the current value arrives, which would show the alert for exactly the cases which are meant to recover
     private func handleFailedEnvironmentSetup(_ error: Error, calledFrom lifecycleMethod: LifecycleMethod) async {
         let databaseState: Storage.State = dependencies[singleton: .storage].syncState.state
         
@@ -382,32 +382,54 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         /// of whether the failure was the setup being cancelled rather than the database itself)
         Log.error(.cat, "Environment setup failed (database state: \(databaseState), cancelled: \(Task.isCancelled), background: \(dependencies[singleton: .appContext].isInBackground)): \(error)")
         
-        guard databaseState == .suspended else {
-            return await MainActor.run { [weak self] in
-                self?.showFailedStartupAlert(calledFrom: lifecycleMethod, error: .databaseError(error))
-            }
+        switch StartupFailureRecovery(error: error, databaseState: databaseState) {
+            case .showAlert:
+                return await MainActor.run { [weak self] in
+                    self?.showFailedStartupAlert(calledFrom: lifecycleMethod, error: .databaseError(error))
+                }
+            
+            case .retryOnceDatabaseResumed:
+                Log.info(.cat, "Startup interrupted by suspension (\(error)), continuing once the database is resumed.")
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    await self?.rerunEnvironmentSetup(calledFrom: lifecycleMethod)
+                }
+            
+            case .retryWithForegroundScene:
+                Log.info(.cat, "Startup was cancelled (\(error)), continuing once a scene is in the foreground.")
+                let rerun: () -> Void = { [weak self] in
+                    Task.detached(priority: .userInitiated) { [weak self] in
+                        await self?.rerunEnvironmentSetup(calledFrom: lifecycleMethod)
+                    }
+                }
+                
+                guard foregroundSceneGate.isOpen(elseDefer: rerun) else { return }
+                
+                rerun()
         }
-
-        Log.info(.cat, "Startup interrupted by suspension (\(error)), continuing once the database is resumed.")
-        Task.detached(priority: .userInitiated) { [weak self, dependencies] in
-            _ = await dependencies[singleton: .storage].state.first(where: { $0 != .suspended })
-
-            try? await SessionBackgroundTask.run(
-                label: "Setup Environment", // stringlint:ignore
-                using: dependencies
-            ) { [weak self, dependencies] in
-                guard let self else { return }
-
-                do {
-                    try await AppSetup.completeEnvironmentSetup(
-                        loadingViewController: self.loadingViewController,
-                        using: dependencies
-                    )
-                    await self.completePostMigrationSetup(calledFrom: lifecycleMethod)
-                }
-                catch {
-                    await self.handleFailedEnvironmentSetup(error, calledFrom: lifecycleMethod)
-                }
+    }
+    
+    /// Runs the part of the setup which needs the database again, after an earlier run of it was cancelled
+    ///
+    /// The database may be suspended by the time this runs, even if it wasn't when the setup failed, and the setup can't complete
+    /// until it is resumed
+    private func rerunEnvironmentSetup(calledFrom lifecycleMethod: LifecycleMethod) async {
+        _ = await dependencies[singleton: .storage].state.first(where: { $0 != .suspended })
+        
+        try? await SessionBackgroundTask.run(
+            label: "Setup Environment", // stringlint:ignore
+            using: dependencies
+        ) { [weak self, dependencies] in
+            guard let self else { return }
+            
+            do {
+                try await AppSetup.completeEnvironmentSetup(
+                    loadingViewController: self.loadingViewController,
+                    using: dependencies
+                )
+                await self.completePostMigrationSetup(calledFrom: lifecycleMethod)
+            }
+            catch {
+                await self.handleFailedEnvironmentSetup(error, calledFrom: lifecycleMethod)
             }
         }
     }

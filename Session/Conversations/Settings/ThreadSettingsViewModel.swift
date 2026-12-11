@@ -1696,6 +1696,7 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                         using: dependencies
                                     )
                                     .inserted(db)
+                                    Interaction.recordSentMessageForSeedBanner(db, threadVariant: thread.variant, using: dependencies)
                                     
                                     try MessageSender.send(
                                         db,
@@ -2528,12 +2529,13 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
     }
     
     private func showQRCodeLightBox(for threadInfo: ConversationInfoViewModel) {
-        let qrCodeImage: UIImage = QRCode.generate(
-            for: threadInfo.qrCodeString,
-            hasBackground: false,
-            iconName: "SessionWhite40" // stringlint:ignore
-        )
-        .withRenderingMode(.alwaysTemplate)
+        guard
+            let qrCodeImage: UIImage = QRCode.generate(
+                for: threadInfo.qrCodeString,
+                hasBackground: false,
+                iconName: "SessionWhite40" // stringlint:ignore
+            )?.withRenderingMode(.alwaysTemplate)
+        else { return }
         
         let viewController = SessionHostingViewController(
             rootView: LightBox(

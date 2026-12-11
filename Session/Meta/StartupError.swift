@@ -48,3 +48,35 @@ internal enum StartupError: Error, CustomStringConvertible {
         }
     }
 }
+
+// MARK: - StartupFailureRecovery
+
+/// How startup carries on after the environment setup fails
+///
+/// A setup can fail without anything being wrong with the database: when the app runs out of background time part way through
+/// startup the setup task is cancelled, and showing the startup alert for that would offer to clear an account which is fine
+internal enum StartupFailureRecovery: Equatable {
+    /// The failure isn't one startup can recover from by itself, so the startup alert is shown
+    case showAlert
+    
+    /// The setup was cancelled while it waited for a suspended database, so its database part is run again once the database
+    /// is resumed
+    case retryOnceDatabaseResumed
+    
+    /// The setup was cancelled while the database was usable, so its database part is run again once a scene is in the foreground
+    ///
+    /// This happens when a launch in the background waits for a scene which doesn't connect until the app is foregrounded, long
+    /// after the background time ran out. Waiting for a foreground scene means a setup cancelled in the background isn't run again
+    /// until it can finish, rather than straight away with no background time left
+    case retryWithForegroundScene
+    
+    init(error: Error, databaseState: Storage.State) {
+        switch (databaseState, error) {
+            case (.suspended, _): self = .retryOnceDatabaseResumed
+            case (.pendingMigrations, is CancellationError), (.readyForUse, is CancellationError):
+                self = .retryWithForegroundScene
+            
+            default: self = .showAlert
+        }
+    }
+}
