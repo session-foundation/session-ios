@@ -406,6 +406,13 @@ public extension ClosedGroup {
             }
         }
         
+        if dataToRemove.contains(.libSessionState) {
+            threadIds.forEach { threadId in
+                ConfigRecovery.removeKeysBackfillGiveUps(db, swarmPublicKey: threadId)
+                ConfigRecovery.removePendingConfigRefetch(db, swarmPublicKey: threadId)
+            }
+        }
+        
         if dataToRemove.contains(.authDetails) {
             /// Need to explicitly trigger config updates here because relying on `updateAllAndConfig` will result in an
             /// error being thrown by `libSession` because it'll attempt to update the `GROUP_INFO` config if the user

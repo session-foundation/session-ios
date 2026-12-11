@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/session-foundation/libsession-util-spm",
       "state" : {
-        "revision" : "b4282ca923136091424c92213ca4b2c2a0a1b90a",
-        "version" : "1.9.6"
+        "revision" : "6a2f05c90d2eeaab68ac4295ba50602e7bb5458d",
+        "version" : "1.9.7"
       }
     },
     {

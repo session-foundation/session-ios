@@ -158,8 +158,9 @@ public enum ConfigurationSyncJob: JobExecutor {
                     })
             else { throw NetworkError.invalidResponse }
             
-            /// There is one result per message, so every part of a split config reports its own hash (or `nil` if that part wasn't
-            /// stored, in which case the config is left unconfirmed and the next sync will try to send the changes again)
+            /// There is one result per message, so every part of a split config reports its own hash. A part that wasn't stored
+            /// reports `nil`; `createDumpMarkingAsPushed` does not confirm a config with a missing hash and throws instead, which
+            /// fails the job so that it retries the push.
             let results: [(pushData: LibSession.PendingPushes.PushData, hash: String?)] = pushMessages
                 .enumerated()
                 .map { index, message in

@@ -31,7 +31,8 @@ class PhotoCollectionPickerViewModelSpec: AsyncSpec {
                 
                 expect(duration).to(beLessThan(0.5))
                 await expect(library.fetchCount).toEventually(equal(1), timeout: .seconds(3))
-                expect(viewModel.title).toNot(beEmpty())
+                let title: String = await MainActor.run { viewModel.title }
+                expect(title).toNot(beEmpty())
             }
             
             // MARK: -- does not fetch album contents when the list is shown again

@@ -3779,6 +3779,81 @@ class MessageReceiverGroupsSpec: AsyncSpec {
                         .wasCalled(exactly: 1, timeout: .milliseconds(100))
                 }
 
+                // MARK: ---- still applies a kick that has no swarm timestamp
+                it("still applies a kick that has no swarm timestamp") {
+                    /// Without the kick's swarm timestamp there is no telling it predates the current membership, and leaving a removed
+                    /// member in the group is worse than applying a replayed kick
+                    fixture.deleteMessage = try! LibSessionMessage.groupKicked(
+                        memberId: "05\(TestConstants.publicKey)",
+                        groupKeysGen: 1
+                    ).1
+                    let stubbedGroupInfo: LibSession.GroupInfo? = LibSession.GroupInfo(
+                        groupSessionId: fixture.groupId.hexString,
+                        groupIdentityPrivateKey: nil,
+                        name: "TestGroup",
+                        authData: Data([1, 2, 3]),
+                        priority: 0,
+                        joinedAt: 2000,
+                        invited: false,
+                        wasKickedFromGroup: false,
+                        wasGroupDestroyed: false
+                    )
+                    try await fixture.mockLibSessionCache
+                        .when { $0.groupInfo(for: .any) }
+                        .thenReturn([stubbedGroupInfo])
+
+                    try await fixture.mockStorage.write { db in
+                        try MessageReceiver.handleGroupDelete(
+                            db,
+                            groupSessionId: fixture.groupId,
+                            plaintext: fixture.deleteMessage,
+                            serverTimestampMs: nil,
+                            using: fixture.dependencies
+                        )
+                    }
+
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.markAsKicked(groupSessionIds: [fixture.groupId.hexString]) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                }
+
+                // MARK: ---- still applies a kick when the join time is unknown
+                it("still applies a kick when the join time is unknown") {
+                    /// A group with no join time recorded can't tell an older kick from a newer one, so the kick applies
+                    fixture.deleteMessage = try! LibSessionMessage.groupKicked(
+                        memberId: "05\(TestConstants.publicKey)",
+                        groupKeysGen: 1
+                    ).1
+                    let stubbedGroupInfo: LibSession.GroupInfo? = LibSession.GroupInfo(
+                        groupSessionId: fixture.groupId.hexString,
+                        groupIdentityPrivateKey: nil,
+                        name: "TestGroup",
+                        authData: Data([1, 2, 3]),
+                        priority: 0,
+                        joinedAt: 0,
+                        invited: false,
+                        wasKickedFromGroup: false,
+                        wasGroupDestroyed: false
+                    )
+                    try await fixture.mockLibSessionCache
+                        .when { $0.groupInfo(for: .any) }
+                        .thenReturn([stubbedGroupInfo])
+
+                    try await fixture.mockStorage.write { db in
+                        try MessageReceiver.handleGroupDelete(
+                            db,
+                            groupSessionId: fixture.groupId,
+                            plaintext: fixture.deleteMessage,
+                            serverTimestampMs: 1_000_000,
+                            using: fixture.dependencies
+                        )
+                    }
+
+                    await fixture.mockLibSessionCache
+                        .verify { try $0.markAsKicked(groupSessionIds: [fixture.groupId.hexString]) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                }
+
                 // MARK: ---- and the current user holds no group keys
                 context("and the current user holds no group keys") {
                     beforeEach {
