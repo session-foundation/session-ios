@@ -27,7 +27,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- removes the orphan dedupe record so the message can be reprocessed by a later poll
                 it("removes the orphan dedupe record so the message can be reprocessed by a later poll") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -57,7 +57,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- reports the failure against the message's server hash
                 it("reports the failure against the message's server hash") {
                     let result: PollResult<SwarmPoller.PollResponse> = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -111,7 +111,7 @@ class SwarmPollerSpec: AsyncSpec {
                         )
                     
                     let result: PollResult<SwarmPoller.PollResponse> = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -136,12 +136,109 @@ class SwarmPollerSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when the write is cancelled part way through the messages
+            context("when the write is cancelled part way through the messages") {
+                beforeEach {
+                    try await fixture.mockCrypto
+                        .when {
+                            try $0.tryGenerate(
+                                .decodedMessage(
+                                    encodedMessage: Data.any,
+                                    origin: .swarm(
+                                        publicKey: .any,
+                                        namespace: .groupMessages,
+                                        serverHash: .any,
+                                        serverTimestampMs: .any,
+                                        serverExpirationTimestamp: .any
+                                    )
+                                )
+                            )
+                        }
+                        .thenThrow(CancellationError())
+                }
+
+                // MARK: ---- stops at the first message and rethrows the cancellation
+                it("stops at the first message and rethrows the cancellation") {
+                    var thrownError: Error?
+
+                    do {
+                        _ = try await fixture.mockStorage.write { db in
+                            try SwarmPoller.processPollResponse(
+                                db,
+                                cat: .poller,
+                                source: .snode(fixture.snode),
+                                swarmPublicKey: fixture.groupId.hexString,
+                                shouldStoreMessages: true,
+                                ignoreDedupeFiles: false,
+                                forceSynchronousProcessing: false,
+                                sortedMessages: [(
+                                    namespace: .groupMessages,
+                                    messages: [
+                                        fixture.message(hash: "TestHash1"),
+                                        fixture.message(hash: "TestHash2"),
+                                        fixture.message(hash: "TestHash3")
+                                    ],
+                                    lastHash: nil
+                                )],
+                                using: fixture.dependencies
+                            )
+                        }
+                    }
+                    catch { thrownError = error }
+
+                    expect(thrownError).to(beAKindOf(CancellationError.self))
+                    await fixture.mockCrypto
+                        .verify {
+                            try $0.tryGenerate(
+                                .decodedMessage(
+                                    encodedMessage: Data.any,
+                                    origin: .swarm(
+                                        publicKey: .any,
+                                        namespace: .groupMessages,
+                                        serverHash: .any,
+                                        serverTimestampMs: .any,
+                                        serverExpirationTimestamp: .any
+                                    )
+                                )
+                            )
+                        }
+                        .wasCalled(exactly: 1)
+                }
+
+                // MARK: ---- keeps the extension's dedupe records on the notification extension import path
+                it("keeps the extension's dedupe records on the notification extension import path") {
+                    /// The messages will be fetched again, so removing the records the extension saved would let a later poll show
+                    /// notifications for messages the extension already handled
+                    _ = try? await fixture.mockStorage.write { db in
+                        try SwarmPoller.processPollResponse(
+                            db,
+                            cat: .poller,
+                            source: .pushNotification,
+                            swarmPublicKey: fixture.groupId.hexString,
+                            shouldStoreMessages: true,
+                            ignoreDedupeFiles: true,
+                            forceSynchronousProcessing: true,
+                            sortedMessages: [(
+                                namespace: .groupMessages,
+                                messages: [fixture.message(hash: "TestHash1"), fixture.message(hash: "TestHash2")],
+                                lastHash: nil
+                            )],
+                            using: fixture.dependencies
+                        )
+                    }
+
+                    await fixture.mockExtensionHelper
+                        .verify { try $0.removeDedupeRecord(threadId: .any, uniqueIdentifier: .any) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+            }
+
             // MARK: -- when a config message fails to merge on the notification extension import path
             context("when a config message fails to merge on the notification extension import path") {
                 // MARK: ---- removes the orphan dedupe record so the config message can be reprocessed by a later poll
                 it("removes the orphan dedupe record so the config message can be reprocessed by a later poll") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -176,7 +273,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- does not remove the dedupe record
                 it("does not remove the dedupe record") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .snode(fixture.snode),
@@ -204,7 +301,7 @@ class SwarmPollerSpec: AsyncSpec {
                 // MARK: ---- does not remove the dedupe record
                 it("does not remove the dedupe record") {
                     _ = try await fixture.mockStorage.write { db in
-                        SwarmPoller.processPollResponse(
+                        try SwarmPoller.processPollResponse(
                             db,
                             cat: .poller,
                             source: .pushNotification,
@@ -2118,8 +2215,7 @@ class SwarmPollerSpec: AsyncSpec {
                     /// the start of the write passes here - the cursor is still `H0` - so only a check made at the write
                     /// itself can see the reset.
                     ///
-                    /// The promotion reset on the messages namespace, from the message decode that precedes the cursor write.
-                    /// The decode reports the message as outdated, which is one of the outcomes that still stores its hash
+                    /// The promotion reset on the messages namespace, from the message decode that precedes the cursor write
                     try await fixture.storeCursor("H0", namespace: .groupMessages)
                     try await fixture.stubCursorPoll(namespace: .groupMessages, hashes: ["H1", "H2"], resetWhileRetrieving: nil)
                     try await fixture.resetInsideTheWriteBeforeFirstCursorWrite { db in
@@ -2138,6 +2234,262 @@ class SwarmPollerSpec: AsyncSpec {
                     expect(fixture.resetRan).to(beTrue())
                     await expect { try await fixture.cursor(namespace: .groupMessages) }.to(beNil())
                 }
+            }
+        }
+
+        // MARK: - a SwarmPoller whose retrieve returns messages it cannot decode
+        ///
+        /// The node returns the oldest messages after the cursor, up to a size cap. If the cursor stops short of messages that
+        /// fail to decode, every poll gets them back and nothing newer arrives from that node until they expire
+        describe("a SwarmPoller whose retrieve returns messages it cannot decode") {
+            // MARK: -- when undecodable messages are followed by valid ones
+            context("when undecodable messages are followed by valid ones") {
+                // MARK: ---- moves the cursor to the last hash and asks for messages after it
+                it("moves the cursor to the last hash and asks for messages after it") {
+                    try await fixture.stubDecodes([false, false, false, true, true])
+                    try await fixture.stubCursorPoll(
+                        namespace: .groupMessages,
+                        hashes: ["U1", "U2", "U3", "V1", "V2"],
+                        resetWhileRetrieving: nil
+                    )
+                    let poller: GroupPoller = fixture.groupPoller(namespace: .groupMessages)
+
+                    let result: PollResult<SwarmPoller.PollResponse> = try await require {
+                        try await poller.poll(forceSynchronousProcessing: false)
+                    }.toNot(throwError())
+                    _ = try await require { try await poller.poll(forceSynchronousProcessing: false) }.toNot(throwError())
+
+                    /// Premise: the first three failed to decode and the last two did not
+                    expect(result.invalidMessageCount).to(equal(3))
+                    expect(result.response.count).to(equal(2))
+                    await expect { try await fixture.cursor(namespace: .groupMessages) }.to(equal("V2"))
+                    expect(fixture.sentRetrieveCursors).to(equal(["", "V2"]))
+                }
+            }
+
+            // MARK: -- when valid messages are followed by undecodable ones
+            context("when valid messages are followed by undecodable ones") {
+                // MARK: ---- moves the cursor to the last hash and asks for messages after it
+                it("moves the cursor to the last hash and asks for messages after it") {
+                    try await fixture.stubDecodes([true, true, false, false, false])
+                    try await fixture.stubCursorPoll(
+                        namespace: .groupMessages,
+                        hashes: ["V1", "V2", "U1", "U2", "U3"],
+                        resetWhileRetrieving: nil
+                    )
+                    let poller: GroupPoller = fixture.groupPoller(namespace: .groupMessages)
+
+                    let result: PollResult<SwarmPoller.PollResponse> = try await require {
+                        try await poller.poll(forceSynchronousProcessing: false)
+                    }.toNot(throwError())
+                    _ = try await require { try await poller.poll(forceSynchronousProcessing: false) }.toNot(throwError())
+
+                    expect(result.invalidMessageCount).to(equal(3))
+                    expect(result.response.count).to(equal(2))
+                    await expect { try await fixture.cursor(namespace: .groupMessages) }.to(equal("U3"))
+                    expect(fixture.sentRetrieveCursors).to(equal(["", "U3"]))
+                }
+            }
+
+            // MARK: -- when every message is undecodable
+            context("when every message is undecodable") {
+                // MARK: ---- moves the cursor to the last hash and asks for messages after it
+                it("moves the cursor to the last hash and asks for messages after it") {
+                    try await fixture.storeCursor("H0", namespace: .groupMessages)
+                    try await fixture.stubCursorPoll(
+                        namespace: .groupMessages,
+                        hashes: ["U1", "U2", "U3"],
+                        resetWhileRetrieving: nil
+                    )
+                    let poller: GroupPoller = fixture.groupPoller(namespace: .groupMessages)
+
+                    let result: PollResult<SwarmPoller.PollResponse> = try await require {
+                        try await poller.poll(forceSynchronousProcessing: false)
+                    }.toNot(throwError())
+                    _ = try await require { try await poller.poll(forceSynchronousProcessing: false) }.toNot(throwError())
+
+                    expect(result.invalidMessageCount).to(equal(3))
+                    expect(result.response).to(beEmpty())
+                    await expect { try await fixture.cursor(namespace: .groupMessages) }.to(equal("U3"))
+                    expect(fixture.sentRetrieveCursors).to(equal(["H0", "U3"]))
+                }
+            }
+        }
+
+        // MARK: - a group poll fetching a kick while the current user holds no group keys
+        describe("a group poll fetching a kick while the current user holds no group keys") {
+            beforeEach {
+                try await fixture.stubKickPoll()
+            }
+
+            // MARK: -- when a config namespace fails for a reason other than a refused signature
+            context("when a config namespace fails for a reason other than a refused signature") {
+                beforeEach {
+                    fixture.configCodes = [200, 500, 200]
+                }
+
+                // MARK: ---- does not move the cursor past the kick
+                it("does not move the cursor past the kick") {
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response).to(beEmpty())
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(beNil())
+                }
+
+                // MARK: ---- lets the next poll decide
+                it("lets the next poll decide") {
+                    _ = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+                    fixture.configCodes = [200, 200, 200]
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response.map { $0.groupAccess }).to(equal([.granted]))
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(equal("K1"))
+                }
+            }
+
+            // MARK: -- when a config namespace refuses the signature
+            context("when a config namespace refuses the signature") {
+                // MARK: ---- passes the kick on as revoked
+                it("passes the kick on as revoked") {
+                    fixture.configCodes = [200, 401, 500]
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response.map { $0.groupAccess }).to(equal([.revoked]))
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(equal("K1"))
+                }
+            }
+
+            // MARK: -- when every config namespace succeeds
+            context("when every config namespace succeeds") {
+                // MARK: ---- does not move the cursor past a recent kick
+                it("does not move the cursor past a recent kick") {
+                    fixture.configCodes = [200, 200, 200]
+                    fixture.kickTimestampMs = (await fixture.dependencies.networkOffsetTimestampMs() - 60_000)
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response).to(beEmpty())
+                    await expect { try await fixture.cursor(namespace: .revokedRetrievableGroupMessages) }.to(beNil())
+                }
+
+                // MARK: ---- passes an old kick on as granted
+                it("passes an old kick on as granted") {
+                    fixture.configCodes = [200, 200, 200]
+
+                    let result = try await require { try await fixture.kickPoller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    expect(result.response.map { $0.groupAccess }).to(equal([.granted]))
+                }
+            }
+        }
+
+        // MARK: - a SwarmPoller handling a config namespace synchronously
+        describe("a SwarmPoller handling a config namespace synchronously") {
+            // MARK: -- when the merge throws
+            context("when the merge throws") {
+                // MARK: ---- moves the cursor to the last hash and hands the messages to a config job
+                it("moves the cursor to the last hash and hands the messages to a config job") {
+                    try await fixture.stubJobRunnerAdds()
+                    try await fixture.storeCursor("H0", namespace: .configGroupKeys)
+
+                    _ = try await fixture.processSnodeResponse(namespace: .configGroupKeys, hashes: ["K1", "K2"])
+
+                    await expect { try await fixture.cursor(namespace: .configGroupKeys) }.to(equal("K2"))
+                    expect(fixture.addedJobs.map { $0.variant }).to(equal([.configMessageReceive]))
+                    expect(fixture.addedJobs.first?.threadId).to(equal(fixture.groupId.hexString))
+                    expect(fixture.addedConfigJobHashes).to(equal(["K1", "K2"]))
+                }
+            }
+
+            // MARK: -- when the merge succeeds
+            context("when the merge succeeds") {
+                // MARK: ---- moves the cursor to the last hash without adding a job
+                it("moves the cursor to the last hash without adding a job") {
+                    try await fixture.stubJobRunnerAdds()
+                    try await fixture.mockLibSessionCache
+                        .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
+                        .thenReturn(())
+                    try await fixture.storeCursor("H0", namespace: .configGroupKeys)
+
+                    _ = try await fixture.processSnodeResponse(namespace: .configGroupKeys, hashes: ["K1", "K2"])
+
+                    await expect { try await fixture.cursor(namespace: .configGroupKeys) }.to(equal("K2"))
+                    expect(fixture.addedJobs).to(beEmpty())
+                }
+            }
+        }
+
+        // MARK: - a LibSessionMessage
+        describe("a LibSessionMessage") {
+            // MARK: -- reads a missing group access as unknown
+            it("reads a missing group access as unknown") {
+                /// A receive job saved before the group access was stored has no value for it
+                let message: LibSessionMessage = LibSessionMessage(ciphertext: Data([1, 2, 3]))
+                message.groupAccess = .revoked
+                var json: [String: Any] = try JSONSerialization
+                    .jsonObject(with: try JSONEncoder().encode(message)) as! [String: Any]
+                json["groupAccess"] = nil
+
+                let decoded: LibSessionMessage = try JSONDecoder().decode(
+                    LibSessionMessage.self,
+                    from: try JSONSerialization.data(withJSONObject: json)
+                )
+
+                expect(decoded.groupAccess).to(equal(.unknown))
+            }
+
+            // MARK: -- keeps its group access through encoding
+            it("keeps its group access through encoding") {
+                let message: LibSessionMessage = LibSessionMessage(ciphertext: Data([1, 2, 3]))
+                message.groupAccess = .revoked
+
+                let decoded: LibSessionMessage = try JSONDecoder().decode(
+                    LibSessionMessage.self,
+                    from: try JSONEncoder().encode(message)
+                )
+
+                expect(decoded.groupAccess).to(equal(.revoked))
+            }
+        }
+
+        // MARK: - a group's access shown by a poll
+        describe("a group's access shown by a poll") {
+            // MARK: -- is revoked when any config namespace refuses the signature
+            it("is revoked when any config namespace refuses the signature") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(401), configResponse(500)]))
+                    .to(equal(.revoked))
+            }
+
+            // MARK: -- is granted when every config namespace succeeds
+            it("is granted when every config namespace succeeds") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(200), configResponse(200)]))
+                    .to(equal(.granted))
+            }
+
+            // MARK: -- is unknown when a config namespace fails for another reason
+            it("is unknown when a config namespace fails for another reason") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(500), configResponse(200)]))
+                    .to(equal(.unknown))
+            }
+
+            // MARK: -- is unknown when a config namespace has no response
+            it("is unknown when a config namespace has no response") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), nil, configResponse(200)]))
+                    .to(equal(.unknown))
+            }
+
+            // MARK: -- is unknown when a successful response has no messages
+            it("is unknown when a successful response has no messages") {
+                expect(LibSessionMessage.GroupAccess(configResponses: [configResponse(200), configResponse(200, hasBody: false)]))
+                    .to(equal(.unknown))
             }
         }
     }
@@ -4039,13 +4391,109 @@ private class SwarmPollerTestFixture: FixtureBase {
         }
     }
 
-    /// Stub a poll whose retrieve returns `hashes`, running `resetWhileRetrieving` in its own write transaction while the
-    /// retrieve is in flight - after the poll has read its cursor, before it has the response
-    func stubCursorPoll(
-        namespace: Network.StorageServer.Namespace = .configGroupInfo,
-        hashes: [String],
-        resetWhileRetrieving: ((ObservingDatabase) throws -> Void)?
-    ) async throws {
+    // MARK: - Kicks
+
+    /// The status codes the group's keys, info and members namespaces return, in that order
+    var configCodes: [Int] = [200, 200, 200]
+
+    /// The time the kick was stored, which defaults to after the stubbed `joinedAt` of 2,000s and long before now
+    var kickTimestampMs: Int64 = 3_000_000
+
+    /// A group poll of `groupId`'s config namespaces and its revoked namespace
+    lazy var kickPoller: GroupPoller = GroupPoller(
+        pollerName: "TestGroupPoller",
+        destination: .swarm(groupId.hexString),
+        swarmDrainStrategy: .limitedReuse(count: 6),
+        namespaces: [.configGroupKeys, .configGroupInfo, .configGroupMembers, .revokedRetrievableGroupMessages],
+        failureCount: 0,
+        numConsecutiveEmptyPolls: 0,
+        shouldStoreMessages: false,
+        logStartAndStopCalls: false,
+        customAuthMethod: Authentication.groupAdmin(
+            groupSessionId: groupId,
+            ed25519SecretKey: Array(Data(hex: TestConstants.edSecretKey))
+        ),
+        key: nil,
+        using: dependencies
+    )
+
+    /// Stub a poll in which the revoked namespace returns a kick of the current user, stored after they joined the group,
+    /// while the current user holds no group keys. Each config namespace returns the matching entry of `configCodes`
+    func stubKickPoll() async throws {
+        try await stubPollPrerequisites()
+
+        var secretKey: [UInt8] = Array(Data(hex: TestConstants.edSecretKey))
+        var groupEdPK: [UInt8] = groupId.publicKey
+        var infoConf: UnsafeMutablePointer<config_object>!
+        var membersConf: UnsafeMutablePointer<config_object>!
+        var keysConf: UnsafeMutablePointer<config_group_keys>!
+        _ = groups_info_init(&infoConf, &groupEdPK, nil, nil, 0, nil)
+        _ = groups_members_init(&membersConf, &groupEdPK, nil, nil, 0, nil)
+        _ = groups_keys_init(&keysConf, &secretKey, &groupEdPK, nil, infoConf, membersConf, nil, 0, nil)
+        try await mockLibSessionCache
+            .when { $0.config(for: .groupKeys, sessionId: .any) }
+            .thenReturn(.groupKeys(keysConf, info: infoConf, members: membersConf))
+        try await mockLibSessionCache
+            .when { $0.groupInfo(for: .any) }
+            .thenReturn([
+                LibSession.GroupInfo(
+                    groupSessionId: groupId.hexString,
+                    groupIdentityPrivateKey: nil,
+                    name: "TestGroup",
+                    authData: Data([1, 2, 3]),
+                    priority: 0,
+                    joinedAt: 2000,
+                    invited: false,
+                    wasKickedFromGroup: false,
+                    wasGroupDestroyed: false
+                )
+            ])
+        try await mockCrypto
+            .when { [groupId] in
+                try $0.tryGenerate(
+                    .plaintextWithMultiEncrypt(
+                        ciphertext: .any,
+                        senderSessionId: groupId,
+                        ed25519PrivateKey: .any,
+                        domain: .any
+                    )
+                )
+            }
+            .thenReturn(try LibSessionMessage.groupKicked(memberId: userSessionId.hexString, groupKeysGen: 1).1)
+
+        try await mockNetwork
+            .when {
+                try await $0.send(
+                    endpoint: MockEndpoint.any,
+                    destination: .any,
+                    body: .any,
+                    category: .any,
+                    requestTimeout: .any,
+                    overallTimeout: .any
+                )
+            }
+            .thenReturn { [weak self] _ -> (ResponseInfoType, Data?) in
+                let configResults: [String] = (self?.configCodes ?? []).map { code in
+                    guard code == 200 else {
+                        return "{\"code\":\(code),\"headers\":{},\"body\":\"retrieve signature verification failed\"}"
+                    }
+
+                    return "{\"code\":200,\"headers\":{},\"body\":{\"messages\":[],\"more\":false,\"hf\":[2,11],\"t\":0}}"
+                }
+                let kickResult: String = [
+                    "{\"code\":200,\"headers\":{},\"body\":{\"messages\":[",
+                    "{\"data\":\"\(Data([1, 2, 3]).base64EncodedString())\",\"expiration\":9999999999999,",
+                    "\"hash\":\"K1\",\"timestamp\":\(self?.kickTimestampMs ?? 0)}",
+                    "],\"more\":false,\"hf\":[2,11],\"t\":0}}"
+                ].joined()
+
+                return MockNetwork.response(
+                    data: "{\"results\":[\((configResults + [kickResult]).joined(separator: ","))]}".data(using: .utf8)!
+                )
+            }
+    }
+
+    private func stubPollPrerequisites() async throws {
         try await mockNetwork.defaultInitialSetup(using: dependencies)
         try await mockNetwork
             .when { try await $0.getSwarm(for: .any, ignoreStrikeCount: .any) }
@@ -4056,6 +4504,16 @@ private class SwarmPollerTestFixture: FixtureBase {
         try await mockCrypto
             .when { try $0.tryGenerate(.signature(message: .any, ed25519SecretKey: .any)) }
             .thenReturn(Authentication.Signature.standard(signature: Array("TestSignature".data(using: .utf8)!)))
+    }
+
+    /// Stub a poll whose retrieve returns `hashes`, running `resetWhileRetrieving` in its own write transaction while the
+    /// retrieve is in flight - after the poll has read its cursor, before it has the response
+    func stubCursorPoll(
+        namespace: Network.StorageServer.Namespace = .configGroupInfo,
+        hashes: [String],
+        resetWhileRetrieving: ((ObservingDatabase) throws -> Void)?
+    ) async throws {
+        try await stubPollPrerequisites()
 
         let items: String = hashes
             .map { hash in
@@ -4085,7 +4543,11 @@ private class SwarmPollerTestFixture: FixtureBase {
                     overallTimeout: .any
                 )
             }
-            .thenReturn { [weak self, mockStorage, dependencies] _ in
+            .thenReturn { [weak self, mockStorage, dependencies] args in
+                if let body: Data = args[2] as? Data {
+                    self?._sentBatchBodies.performUpdate { $0 + [body] }
+                }
+
                 if let reset = resetWhileRetrieving {
                     /// Synchronously and in its own transaction: the poll holds none while its retrieve is out
                     try? mockStorage.syncState.testDbWriter?.write { db in
@@ -4096,6 +4558,132 @@ private class SwarmPollerTestFixture: FixtureBase {
 
                 return response
             }
+    }
+
+    // MARK: - Undecodable messages
+
+    /// The `last_hash` each retrieve sent, in order; empty for a retrieve sent with no cursor
+    var sentRetrieveCursors: [String] {
+        sentBatchBodies.flatMap { body -> [String] in
+            guard
+                let json: [String: Any] = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                let requests: [[String: Any]] = json["requests"] as? [[String: Any]]
+            else { return [] }
+
+            return requests
+                .filter { ($0["method"] as? String) == Network.StorageServer.Endpoint.getMessages.path }
+                .compactMap { ($0["params"] as? [String: Any])?["last_hash"] as? String }
+        }
+    }
+
+    private var _decodeCount: Int = 0
+
+    /// Decode the group messages namespace's messages by position, in the order the node returned them, repeating for each poll
+    ///
+    /// By position because the decode generator carries nothing that identifies the message. Where `decodable` is `false`
+    /// the content is not a protobuf, so the message fails to parse the way an undecodable payload does
+    func stubDecodes(_ decodable: [Bool]) async throws {
+        let content = SNProtoContent.builder()
+        let dataMessage = SNProtoDataMessage.builder()
+        dataMessage.setBody("Test")
+        content.setDataMessage(try dataMessage.build())
+        let validContent: Data = try content.build().serializedData()
+
+        try await mockCrypto
+            .when {
+                try $0.tryGenerate(
+                    .decodedMessage(
+                        encodedMessage: Data.any,
+                        origin: .swarm(
+                            publicKey: .any,
+                            namespace: .groupMessages,
+                            serverHash: .any,
+                            serverTimestampMs: .any,
+                            serverExpirationTimestamp: .any
+                        )
+                    )
+                )
+            }
+            .thenReturn { [weak self] _ in
+                let index: Int = (self?.lock.withLock { () -> Int in
+                    defer { self?._decodeCount += 1 }
+                    return (self?._decodeCount ?? 0)
+                } ?? 0)
+
+                return DecodedMessage(
+                    content: (decodable[index % decodable.count] ? validContent : Data([0xFF, 0xFF, 0xFF])),
+                    sender: SessionId(.standard, hex: TestConstants.blind15PublicKey),
+                    decodedPro: nil,
+                    decodedEnvelope: nil,
+                    sentTimestampMs: 1234567890
+                )
+            }
+    }
+
+    // MARK: - Config jobs
+
+    var mockJobRunner: MockJobRunner { mock(for: .jobRunner) }
+    @ThreadSafeObject private var capturedJobs: [Job] = []
+
+    /// The jobs the poller handed to the job runner, in order
+    var addedJobs: [Job] { capturedJobs }
+
+    /// The hashes carried by the first `ConfigMessageReceiveJob` the poller added, in order
+    var addedConfigJobHashes: [String] {
+        guard
+            let details: Data = addedJobs.first(where: { $0.variant == .configMessageReceive })?.details,
+            let decoded: ConfigMessageReceiveJob.Details = try? JSONDecoder(using: dependencies)
+                .decode(ConfigMessageReceiveJob.Details.self, from: details)
+        else { return [] }
+
+        return decoded.messages.map { $0.serverHash }
+    }
+
+    /// Record every job added rather than running it
+    func stubJobRunnerAdds() async throws {
+        try await mockJobRunner
+            .when { $0.add(.any, job: .any, initialDependencies: .any) }
+            .thenReturn { [weak self] args -> Job? in
+                if let job: Job = args[1] as? Job {
+                    self?._capturedJobs.performUpdate { $0 + [job] }
+                }
+
+                return nil
+            }
+    }
+
+    /// Process a response from `snode` for `groupId`'s `namespace`, storing the messages and handling them the way a normal poll does
+    func processSnodeResponse(
+        namespace: Network.StorageServer.Namespace,
+        hashes: [String]
+    ) async throws -> PollResult<SwarmPoller.PollResponse> {
+        let messages: [Network.StorageServer.Message] = hashes.map { hash in
+            Network.StorageServer.Message(
+                snode: snode,
+                publicKey: groupId.hexString,
+                namespace: namespace,
+                rawMessage: Network.StorageServer.GetMessagesResponse.RawMessage(
+                    base64EncodedDataString: Data([1, 2, 3]).base64EncodedString(),
+                    expirationMs: 9999999999999,
+                    hash: hash,
+                    timestampMs: 1234567890
+                )
+            )!
+        }
+
+        return try await mockStorage.write { [snode, groupId, dependencies] db in
+            try SwarmPoller.processPollResponse(
+                db,
+                cat: .poller,
+                source: .snode(snode),
+                swarmPublicKey: groupId.hexString,
+                shouldStoreMessages: true,
+                ignoreDedupeFiles: false,
+                forceSynchronousProcessing: false,
+                sortedMessages: [(namespace: namespace, messages: messages, lastHash: nil)],
+                using: dependencies
+            ).2
+        }
     }
 
     /// Run `reset` inside the poll's own write transaction, from the decode of the first message in the messages namespace -
@@ -4183,6 +4771,21 @@ private class SwarmPollerTestFixture: FixtureBase {
             .when { try $0.handleConfigMessages(.any, swarmPublicKey: .any, messages: .any) }
             .thenThrow(TestError.mock)
     }
+}
+
+// MARK: - Convenience
+
+private extension ProcessedMessage {
+    var groupAccess: LibSessionMessage.GroupAccess? {
+        switch self {
+            case .standard(_, _, let messageInfo, _): return (messageInfo.message as? LibSessionMessage)?.groupAccess
+            default: return nil
+        }
+    }
+}
+
+private func configResponse(_ code: Int, hasBody: Bool = true) -> Network.StorageServer.PollResponse.Value? {
+    return (info: Network.ResponseInfo(code: code), data: (hasBody ? (messages: [], lastHash: nil) : nil))
 }
 
 // MARK: - SignedAuthenticationMethod

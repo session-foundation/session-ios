@@ -732,13 +732,19 @@ public extension ConversationDataHelper {
                 
                 /// In the `conversationList` we only care about the first attachment and the total number of attachments (for the
                 /// snippet) so no need to fetch others
+                ///
+                /// **Note:** The first attachment isn't necessarily at `albumIndex` 0 because individual album items can be deleted
                 let targetAttachmentIds: Set<String> = Set(attachmentMap.values
-                    .flatMap { $0 }
-                    .filter { interactionAttachment in
+                    .flatMap { interactionAttachments -> [InteractionAttachment] in
                         switch currentCache.context.source {
-                            case .conversationList, .searchResults: return (interactionAttachment.albumIndex == 0)
-                            case .messageList: return true
-                            case .conversationSettings: return false
+                            case .conversationList, .searchResults:
+                                return interactionAttachments
+                                    .min(by: { $0.albumIndex < $1.albumIndex })
+                                    .map { [$0] }
+                                    .defaulting(to: [])
+
+                            case .messageList: return Array(interactionAttachments)
+                            case .conversationSettings: return []
                         }
                     }
                     .map { $0.attachmentId })

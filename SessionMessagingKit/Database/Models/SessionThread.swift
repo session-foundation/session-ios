@@ -324,6 +324,8 @@ public extension SessionThread {
                     )
                 }
                 
+                let shouldBeVisible: Bool = LibSession.shouldBeVisible(priority: targetPriority)
+
                 result = try SessionThread(
                     id: id,
                     variant: variant,
@@ -331,11 +333,11 @@ public extension SessionThread {
                         values.creationDateTimestamp.valueOrNull ??
                         (dependencies.networkOffsetTimestampMs() / 1000)
                     ),
-                    shouldBeVisible: LibSession.shouldBeVisible(priority: targetPriority),
+                    shouldBeVisible: shouldBeVisible,
                     mutedUntilTimestamp: nil,
                     onlyNotifyForMentions: false,
                     pinnedPriority: targetPriority,
-                    isDraft: (values.isDraft.valueOrNull == true)
+                    isDraft: (values.isDraft.valueOrNull == true && !shouldBeVisible)
                 ).upserted(db)
                 alreadyExisted = false
         }
@@ -477,7 +479,17 @@ public extension SessionThread {
             )
         }
         
-        if case .setTo(let value) = values.isDraft, value != isDraft {
+        /// A visible conversation is a real one so must never remain a draft, a draft is excluded from `libSession` syncing and is
+        /// deleted when the user leaves it, so a conversation which becomes visible some other way (eg. a config change from a linked
+        /// device) would otherwise lose its messages
+        let targetIsDraft: Bool? = {
+            switch values.isDraft {
+                case .setTo(let value): return (value && !finalShouldBeVisible)
+                default: return (finalShouldBeVisible && isDraft == true ? false : nil)
+            }
+        }()
+
+        if let value: Bool = targetIsDraft, value != isDraft {
             requiredChanges.append(SessionThread.Columns.isDraft.set(to: value))
             finalIsDraft = value
             db.addConversationEvent(
@@ -617,6 +629,7 @@ public extension SessionThread {
         case hideContactConversationAndDeleteContentDirectly
         case deleteContactConversationAndMarkHidden
         case deleteContactConversationAndContact
+        case deleteContactConversationIfDraft
         case leaveGroupAsync
         case deleteGroupAndContentForEveryoneAsync
         case deleteGroupAndContent
@@ -756,6 +769,32 @@ public extension SessionThread {
                 // Update any other threads to be hidden
                 try LibSession.hide(db, contactIds: Array(remainingThreadIds), using: dependencies)
                 
+            case .deleteContactConversationIfDraft:
+                /// The caller's view of the thread can be stale (a message or config change may have arrived since), so only threads
+                /// which are still hidden, empty drafts are deleted - anything else is a real conversation. The contact and `libSession`
+                /// are left alone as they may hold data from before the draft was opened (eg. a nickname, approval or block)
+                let threadIdsWithInteractions: Set<String> = try Interaction
+                    .select(.threadId)
+                    .filter(remainingThreadIds.contains(Interaction.Columns.threadId))
+                    .asRequest(of: String.self)
+                    .fetchSet(db)
+                let draftThreadIds: Set<String> = try SessionThread
+                    .select(.id)
+                    .filter(ids: remainingThreadIds.subtracting(threadIdsWithInteractions))
+                    .filter(SessionThread.Columns.variant == SessionThread.Variant.contact)
+                    .filter(SessionThread.Columns.isDraft == true)
+                    .filter(SessionThread.Columns.shouldBeVisible == false)
+                    .asRequest(of: String.self)
+                    .fetchSet(db)
+
+                try SessionThread
+                    .filter(ids: draftThreadIds)
+                    .deleteAll(db)
+
+                draftThreadIds.forEach { id in
+                    db.addConversationEvent(id: id, variant: .contact, type: .deleted)
+                }
+
             case .deleteContactConversationAndContact:
                 // Remove the contact from the config (also need to clear the nickname since that's
                 // custom data for this contact)
