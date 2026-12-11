@@ -51,19 +51,20 @@ class InteractionSeedBannerSpec: AsyncSpec {
         }
 
         func store(_ count: Int, in threadId: String, variant: Interaction.Variant = .standardOutgoing) async throws {
-            try await mockStorage.write { db in
+            try await mockStorage.write { (db: ObservingDatabase) -> Void in
                 let existingCount: Int = try Interaction.fetchCount(db)
 
-                try (0..<count).forEach { index in
-                    _ = try Interaction(
+                for index in 0..<count {
+                    let timestampMs: Int64 = Int64(1000 + existingCount + index)
+                    let interaction: Interaction = Interaction(
                         serverHash: nil,
                         messageUuid: nil,
                         threadId: threadId,
                         authorId: contactId,
                         variant: variant,
                         body: "Test",
-                        timestampMs: Int64(1000 + existingCount + index),
-                        receivedAtTimestampMs: Int64(1000 + existingCount + index),
+                        timestampMs: timestampMs,
+                        receivedAtTimestampMs: timestampMs,
                         wasRead: true,
                         hasMention: false,
                         expiresInSeconds: nil,
@@ -76,9 +77,10 @@ class InteractionSeedBannerSpec: AsyncSpec {
                         state: .sent,
                         recipientReadTimestampMs: nil,
                         mostRecentFailureText: nil,
-                        proMessageFeatures: .none,
-                        proProfileFeatures: .none
-                    ).inserted(db)
+                        proMessageFeatures: SessionPro.MessageFeatures.none,
+                        proProfileFeatures: SessionPro.ProfileFeatures.none
+                    )
+                    _ = try interaction.inserted(db)
                 }
             }
         }
