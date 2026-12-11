@@ -888,7 +888,7 @@ public extension ImageDataManager {
             self.otherFrames = []
         }
         
-        fileprivate init(
+        internal init(
             firstFrame: UIImage,
             durations: [TimeInterval],
             shouldAutoPurgeIfEstimatedCostExceedsLimit cacheLimit: Int,
@@ -950,10 +950,21 @@ public extension ImageDataManager {
         }
 
         fileprivate func markComplete() {
+            /// A cancelled loader stops partway, so it mustn't mark the frames as complete (`loadCancelled` has already reset the
+            /// state so the next request starts a new loader)
+            guard !Task.isCancelled else { return }
+            
             lock.lock()
             defer { lock.unlock() }
             
             _isComplete = true
+            _isLoading = false
+        }
+        
+        fileprivate func loadCancelled() {
+            lock.lock()
+            defer { lock.unlock() }
+            
             _isLoading = false
         }
         
@@ -964,25 +975,22 @@ public extension ImageDataManager {
         }
         
         private func loadIfNeeded() {
-            let needsLoad: Bool = {
+            guard let generateLoadClosure = generateLoadClosure else { return }
+            
+            /// This gets called for every frame shown, so callers (eg. two views showing the same image) can race; the check and the
+            /// claim need to happen under the same lock, otherwise both can start a loader and the cancelled one ends the other's stream
+            let shouldLoad: Bool = {
                 lock.lock()
                 defer { lock.unlock() }
                 
-                return (
-                    !_isLoading && (
-                        _framesPurged ||
-                        !_isComplete
-                    )
-                )
+                guard !_isLoading && (_framesPurged || !_isComplete) else { return false }
+                
+                _isLoading = true
+                _framesPurged = false
+                return true
             }()
             
-            guard needsLoad, let generateLoadClosure = generateLoadClosure else { return }
-            
-            /// Update the loading and purged states
-            lock.lock()
-            _isLoading = true
-            _framesPurged = false
-            lock.unlock()
+            guard shouldLoad else { return }
             
             Task.detached { [weak self] in
                 guard let self else { return }
@@ -1238,7 +1246,8 @@ public actor AsyncLoadStream {
     }
     
     public func send(_ event: ImageDataManager.AsyncLoadEvent) {
-        guard !isFinished else { return }
+        /// Ignore a cancelled loader (it may still be unwinding after a new loader has started)
+        guard !isFinished && !Task.isCancelled else { return }
         
         lastEvent = event
         continuations.values.forEach { $0.yield(event) }
@@ -1251,6 +1260,10 @@ public actor AsyncLoadStream {
     }
     
     public func cancel() {
+        /// The loader calls this once it sees it was cancelled, by which point a new loader may have started, so it mustn't end
+        /// the new loader's stream
+        guard !Task.isCancelled else { return }
+        
         loadingTask?.cancel()
         loadingTask = nil
         continuations.values.forEach { $0.finish() }
@@ -1269,8 +1282,13 @@ public actor AsyncLoadStream {
         
         /// When last observer removed, trigger purge check
         if continuations.isEmpty {
-            loadingTask?.cancel()
-            loadingTask = nil
+            /// If the load hadn't finished then the frame buffer needs to know it stopped, otherwise it still thinks it's loading
+            /// and never starts a new loader, leaving the image stuck on the frames it had
+            if let loadingTask {
+                loadingTask.cancel()
+                self.loadingTask = nil
+                frameBuffer?.loadCancelled()
+            }
             
             Task.detached { [weak frameBuffer] in
                 frameBuffer?.purgeIfNeeded()
