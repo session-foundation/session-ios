@@ -357,6 +357,8 @@ internal extension LibSessionCacheType {
             user_groups_erase_group(conf, &cGroupId)
         }
 
+        var swarmsLosingAuth: [Network.PushNotification.SwarmInfo] = []
+        
         try groups.forEach { group in
             switch (existingGroups[group.groupSessionId], existingGroupSessionIds.contains(group.groupSessionId)) {
                 case (.none, _), (_, false):
@@ -374,6 +376,20 @@ internal extension LibSessionCacheType {
                     )
                     
                 case (.some(let existingGroup), _):
+                    /// Once this clears the group's stored auth (we were kicked, or it was destroyed, on another device) nothing can
+                    /// sign an unsubscribe for it later, so it has to happen while that auth and the keys config are still available
+                    if
+                        group.authData == nil,
+                        group.groupIdentityPrivateKey == nil,
+                        let authMethod: AuthenticationMethod = try? Authentication.with(
+                            groupSessionId: SessionId(.group, hex: group.groupSessionId),
+                            groupIdentityPrivateKey: existingGroup.groupIdentityPrivateKey,
+                            authData: existingGroup.authData
+                        )
+                    {
+                        swarmsLosingAuth.append((SessionId(.group, hex: group.groupSessionId), authMethod))
+                    }
+                    
                     /// Otherwise update the existing group
                     ///
                     /// **Note:** We only include the `name` value here if the user was kicked from the group (as we update the value
@@ -446,6 +462,8 @@ internal extension LibSessionCacheType {
                 db.addEvent(group, forKey: .groupInfo(groupId: group.groupSessionId))
             }
         }
+        
+        ClosedGroup.unsubscribeFromPushNotifications(swarms: swarmsLosingAuth, using: dependencies)
         
         // Remove any groups which are no longer in the config
         let groupSessionIdsToRemove: Set<String> = existingGroupSessionIds
@@ -1108,6 +1126,29 @@ public extension LibSession.Cache {
                 wasGroupDestroyed: ugroups_group_is_destroyed(&group)
             )
         }
+    }
+}
+
+public extension LibSessionCacheType {
+    /// Whether a push notification for `groupSessionId` is for a group the user no longer has (removed, including by another
+    /// device, or kicked from or destroyed), in which case nothing could be shown for it but a generic notification
+    ///
+    /// The subscription for such a group can outlive it, so this exists to drop those pushes, but dropping a push for a group the
+    /// user does have would lose a real notification, so this errs towards `false`:
+    /// - a `userGroups` config which wasn't loaded from a replica is an empty default, in which every group looks removed
+    /// - with any of the group's config state loaded the notification could still be processed
+    func isNotificationForRemovedGroup(
+        groupSessionId: SessionId,
+        userGroupsLoadedFromReplica: Bool,
+        loadedGroupConfigs: [ConfigDump.Variant: Bool]
+    ) -> Bool {
+        guard
+            groupSessionId.prefix == .group,
+            userGroupsLoadedFromReplica,
+            !loadedGroupConfigs.values.contains(true)
+        else { return false }
+        
+        return !hasCredentials(groupSessionId: groupSessionId)
     }
 }
 
