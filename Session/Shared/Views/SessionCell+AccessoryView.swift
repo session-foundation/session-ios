@@ -372,8 +372,8 @@ extension SessionCell {
             
             let backgroundThemeColor: ThemeValue = (accessory.themeStyle == .light ? .backgroundSecondary : .textPrimary)
             let qrCodeThemeColor: ThemeValue = (accessory.themeStyle == .light ? .textPrimary : .backgroundPrimary)
-            let qrCodeImage: UIImage = QRCode
-                .generate(for: accessory.string, hasBackground: accessory.hasBackground, iconName: accessory.logo)
+            let qrCodeImage: UIImage? = QRCode
+                .generate(for: accessory.string, hasBackground: accessory.hasBackground, iconName: accessory.logo)?
                 .withRenderingMode(.alwaysTemplate)
             
             qrCodeImageView.image = qrCodeImage
