@@ -168,10 +168,7 @@ class AppearanceViewModel: SessionTableViewModel, NavigatableStateHolder, Observ
                             ),
                             onTap: { [dependencies = viewModel.dependencies] in
                                 ThemeManager.updateThemeState(theme: theme)
-                                // Update trigger only if it's not set to true
-                                if !dependencies[defaults: .standard, key: .hasChangedTheme] {
-                                    dependencies[defaults: .standard, key: .hasChangedTheme] = true
-                                }
+                                HomeViewModel.recordAppReviewTrigger(.hasChangedTheme, using: dependencies)
                             }
                         )
                     }

@@ -627,6 +627,17 @@ public class HomeViewModel: NavigatableStateHolder {
         Task { await showSessionProCTAIfNeeded() }
     }
 
+    /// Records that the user did one of the actions that can trigger the app review prompt
+    ///
+    /// This is written every time the action happens, not only the first time, because an action only counts once the user has
+    /// sent enough messages; an earlier occurrence must not use the trigger up. Once the prompt has been requested nothing more
+    /// needs recording
+    static func recordAppReviewTrigger(_ key: UserDefaults.BoolKey, using dependencies: Dependencies) {
+        guard !dependencies[defaults: .standard, key: .didShowAppReviewPrompt] else { return }
+        
+        dependencies[defaults: .standard, key: key] = true
+    }
+    
     /// Returns whether `changes` include one of the actions that can trigger the app review prompt
     static func containsAppReviewTrigger(_ changes: EventChangeset) -> Bool {
         var result: Bool = false

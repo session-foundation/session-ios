@@ -77,9 +77,7 @@ final class PathVC: BaseVC {
         setUpViewHierarchy()
         startObservingNetwork()
         
-        if !dependencies[defaults: .standard, key: .hasVisitedPathScreen] {
-            dependencies[defaults: .standard, key: .hasVisitedPathScreen] = true
-        }
+        HomeViewModel.recordAppReviewTrigger(.hasVisitedPathScreen, using: dependencies)
     }
 
     private func setUpNavBar() {
