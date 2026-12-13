@@ -190,11 +190,9 @@ public extension UserDefaults.BoolKey {
     /// Indicates whether the user pressed the donate button
     static let hasPressedDonateButton: UserDefaults.BoolKey = "hasPressedDonateButton"
     
-    /// Indicates wheter app has already presented the user the app review prompt dialog
+    /// Indicates whether the app has already requested the system app review prompt. Versions that showed their own review
+    /// prompt instead set this when they showed it, so those users are not asked again
     static let didShowAppReviewPrompt: UserDefaults.BoolKey = "didShowAppReviewPrompt"
-    
-    /// Idicates whether app review prompt was ignored or no iteraction was done to dismiss it (closed app)
-    static let didActionAppReviewPrompt: UserDefaults.BoolKey = "didActionAppReviewPrompt"
     
     /// Indicates wheter the user should be reminded to grant camera permission for calls
     static let shouldRemindGrantingCameraPermissionForCalls: UserDefaults.BoolKey = "shouldRemindGrantingCameraPermissionForCalls"
@@ -220,9 +218,6 @@ public extension UserDefaults.DateKey {
     /// The date/time when we received a call pre-offer (used to suppress call notifications which are too old)
     static let lastCallPreOffer: UserDefaults.DateKey = "lastCallPreOffer"
     
-    /// The date/time when app review prompt will appear again
-    static let rateAppRetryDate: UserDefaults.DateKey = "rateAppRetryDate"
-    
     /// The date/time until which the main app should be considered active, read it via `Dependencies.mainAppLease` rather
     /// than directly so the clock guard is applied
     static let mainAppActiveUntil: UserDefaults.DateKey = "mainAppActiveUntil"
@@ -245,9 +240,6 @@ public extension UserDefaults.IntKey {
     
     /// The id of the message that was just shared to
     static let lastSharedMessageId: UserDefaults.IntKey = "lastSharedMessageId"
-    
-    /// The number of attempts made to retry showing of app rating prompt
-    static let rateAppRetryAttemptCount: UserDefaults.IntKey = "rateAppRetryAttemptCount"
 }
 
 public extension UserDefaults.StringKey {

@@ -46,7 +46,6 @@ public class HomeViewModel: NavigatableStateHolder {
     
     public let dependencies: Dependencies
     private let userSessionId: SessionId
-    private var didPresentAppReviewPrompt: Bool = false
 
     /// This value is the current state of the view
     @MainActor @Published private(set) var state: State
@@ -60,10 +59,6 @@ public class HomeViewModel: NavigatableStateHolder {
 
         self.state = State.initialState(
             using: dependencies,
-            appReviewPromptState: AppReviewPromptModel
-                .loadInitialAppReviewPromptState(using: dependencies),
-            appWasInstalledPriorToAppReviewRelease: AppReviewPromptModel
-                .checkIfAppWasInstalledPriorToAppReviewRelease(using: dependencies),
             showVersionSupportBanner: Self.isOSVersionDeprecated(using: dependencies) && dependencies[feature: .versionDeprecationWarning]
         )
         
@@ -79,11 +74,6 @@ public class HomeViewModel: NavigatableStateHolder {
         observationTask?.cancel()
         proCTARetryTask?.cancel()
         NotificationCenter.default.removeObserver(self)
-    }
-    
-    public struct HomeViewModelEvent: Hashable {
-        let pendingAppReviewPromptState: AppReviewPromptState?
-        let appReviewPromptState: AppReviewPromptState?
     }
     
     // MARK: - State
@@ -111,9 +101,7 @@ public class HomeViewModel: NavigatableStateHolder {
         let dataCache: ConversationDataCache
         let itemCache: [ConversationInfoViewModel.ID: ConversationInfoViewModel]
         
-        let appReviewPromptState: AppReviewPromptState?
-        let pendingAppReviewPromptState: AppReviewPromptState?
-        let appWasInstalledPriorToAppReviewRelease: Bool
+        let hasPendingAppReviewRequest: Bool
         let showVersionSupportBanner: Bool
         let showDonationsCTAModal: Bool
         let unsupportedMessageBannerTriggeredAtMs: Int64?
@@ -182,8 +170,6 @@ public class HomeViewModel: NavigatableStateHolder {
         
         static func initialState(
             using dependencies: Dependencies,
-            appReviewPromptState: AppReviewPromptState?,
-            appWasInstalledPriorToAppReviewRelease: Bool,
             showVersionSupportBanner: Bool
         ) -> State {
             let userSessionId: SessionId = dependencies[cache: .general].sessionId
@@ -222,9 +208,7 @@ public class HomeViewModel: NavigatableStateHolder {
                     )
                 ),
                 itemCache: [:],
-                appReviewPromptState: nil,
-                pendingAppReviewPromptState: appReviewPromptState,
-                appWasInstalledPriorToAppReviewRelease: appWasInstalledPriorToAppReviewRelease,
+                hasPendingAppReviewRequest: false,
                 showVersionSupportBanner: showVersionSupportBanner,
                 showDonationsCTAModal: false,
                 unsupportedMessageBannerTriggeredAtMs: nil,
@@ -256,9 +240,7 @@ public class HomeViewModel: NavigatableStateHolder {
         var dataCache: ConversationDataCache = previousState.dataCache
         var itemCache: [ConversationInfoViewModel.ID: ConversationInfoViewModel] = previousState.itemCache
         
-        var appReviewPromptState: AppReviewPromptState? = previousState.appReviewPromptState
-        var pendingAppReviewPromptState: AppReviewPromptState? = previousState.pendingAppReviewPromptState
-        let appWasInstalledPriorToAppReviewRelease: Bool = previousState.appWasInstalledPriorToAppReviewRelease
+        var hasPendingAppReviewRequest: Bool = previousState.hasPendingAppReviewRequest
         var showVersionSupportBanner: Bool = previousState.showVersionSupportBanner
         var showDonationsCTAModal: Bool = previousState.showDonationsCTAModal
         var unsupportedMessageBannerTriggeredAtMs: Int64? = previousState.unsupportedMessageBannerTriggeredAtMs
@@ -373,17 +355,23 @@ public class HomeViewModel: NavigatableStateHolder {
             loadPageEvent: loadPageEvent
         )
         
+        let hasRequestedAppReview: Bool = dependencies[defaults: .standard, key: .didShowAppReviewPrompt]
+        let containsAppReviewTrigger: Bool = (
+            !hasRequestedAppReview &&
+            HomeViewModel.containsAppReviewTrigger(changes)
+        )
+        
         /// The recovery password banner waits until the user has sent a few messages, so it reaches people who have
         /// something on this device worth protecting rather than every account the moment it is created. The app review
         /// prompt waits for the same threshold, so it is checked even after the recovery password has been viewed. The count
         /// only runs until the threshold is first reached; after that the persisted flag answers on its own.
         let requiresSeedBannerThresholdCheck: Bool = (
             !hasReachedSeedBannerThreshold &&
-            (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation))
+            (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation) || containsAppReviewTrigger)
         )
         
         /// Peform any database changes
-        if fetchRequirements.needsAnyFetch {
+        if fetchRequirements.needsAnyFetch || requiresSeedBannerThresholdCheck {
             do {
                 guard dependencies[singleton: .storage].syncState.state != .suspended else {
                     throw StorageError.databaseSuspended
@@ -457,7 +445,8 @@ public class HomeViewModel: NavigatableStateHolder {
                 Log.critical(.homeViewModel, "Failed to fetch state for events [\(eventList)], due to error: \(error)")
             }
         }
-        else if !changes.databaseOnlyEvents.isEmpty {
+        
+        if !fetchRequirements.needsAnyFetch && !changes.databaseOnlyEvents.isEmpty {
             let eventList: String = changes.databaseOnlyEvents.map { "\($0)" }.joined(separator: ", ")
             Log.warn(.homeViewModel, "Fetch requirements indicated no fetch was required even though there were database only events, they will be ignored [\(eventList)].")
         }
@@ -523,29 +512,18 @@ public class HomeViewModel: NavigatableStateHolder {
             showVersionSupportBanner = (isOSVersionDeprecated(using: dependencies) && dependencies[feature: .versionDeprecationWarning])
         }
         
-        /// Next trigger should be ignored if `didShowAppReviewPrompt` is true
-        if dependencies[defaults: .standard, key: .didShowAppReviewPrompt] == true {
-            pendingAppReviewPromptState = nil
-        } else {
-            changes.forEachEvent(.userDefault, as: Bool.self) { event, updatedValue in
-                switch (event.key, updatedValue, appWasInstalledPriorToAppReviewRelease) {
-                    case (.userDefault(.hasVisitedPathScreen), true, false):
-                        pendingAppReviewPromptState = .enjoyingSession
-                        
-                    case (.userDefault(.hasPressedDonateButton), true, _):
-                        pendingAppReviewPromptState = .enjoyingSession
-                        
-                    case (.userDefault(.hasChangedTheme), true, false):
-                        pendingAppReviewPromptState = .enjoyingSession
-                        
-                    default: break
-                }
-            }
+        /// The request is held until Home appears (see `viewDidAppear`), and the `updateScreen` event marks it as made
+        if changes.contains(.updateScreen(HomeViewModel.self)) {
+            hasPendingAppReviewRequest = false
         }
-        
-        if let updatedValue: HomeViewModelEvent = changes.latestGeneric(.updateScreen, as: HomeViewModelEvent.self) {
-            pendingAppReviewPromptState = updatedValue.pendingAppReviewPromptState
-            appReviewPromptState = updatedValue.appReviewPromptState
+        else if
+            HomeViewModel.shouldRequestAppReview(
+                changes,
+                hasReachedSentMessageThreshold: hasReachedSeedBannerThreshold,
+                hasRequestedAppReview: hasRequestedAppReview
+            )
+        {
+            hasPendingAppReviewRequest = true
         }
         
         /// If this update has an event indicating we should show the donations modal then do so, the next change will result in the flag
@@ -591,9 +569,7 @@ public class HomeViewModel: NavigatableStateHolder {
             loadedPageInfo: loadResult.info,
             dataCache: dataCache,
             itemCache: itemCache,
-            appReviewPromptState: appReviewPromptState,
-            pendingAppReviewPromptState: pendingAppReviewPromptState,
-            appWasInstalledPriorToAppReviewRelease: appWasInstalledPriorToAppReviewRelease,
+            hasPendingAppReviewRequest: hasPendingAppReviewRequest,
             showVersionSupportBanner: showVersionSupportBanner,
             showDonationsCTAModal: showDonationsCTAModal,
             unsupportedMessageBannerTriggeredAtMs: unsupportedMessageBannerTriggeredAtMs,
@@ -630,19 +606,17 @@ public class HomeViewModel: NavigatableStateHolder {
         ].flatMap { $0 }
     }
     
-    // MARK: - Handle App review
+    // MARK: - App Review
     
     @MainActor func viewDidAppear() {
         dependencies[singleton: .donationsManager].conversationListDidAppear()
         
-        if state.pendingAppReviewPromptState != nil {
-            // Handle App review
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self, dependencies] in
-                guard let updatedState: AppReviewPromptState = self?.state.pendingAppReviewPromptState else { return }
+        if state.hasPendingAppReviewRequest {
+            /// The short delay lets Home finish appearing before the system prompt is shown over it
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
+                guard self?.state.hasPendingAppReviewRequest == true else { return }
                 
-                dependencies[defaults: .standard, key: .didActionAppReviewPrompt] = false
-                
-                self?.handlePromptChangeState(updatedState)
+                self?.requestAppReview()
             }
         }
         
@@ -653,10 +627,53 @@ public class HomeViewModel: NavigatableStateHolder {
         Task { await showSessionProCTAIfNeeded() }
     }
 
-    func scheduleAppReviewRetry() {
-        /// Wait 2 weeks before trying again
-        dependencies[defaults: .standard, key: .rateAppRetryDate] = dependencies.dateNow
-            .addingTimeInterval(2 * 7 * 24 * 60 * 60)
+    /// Returns whether `changes` include one of the actions that can trigger the app review prompt
+    static func containsAppReviewTrigger(_ changes: EventChangeset) -> Bool {
+        var result: Bool = false
+        
+        changes.forEachEvent(.userDefault, as: Bool.self) { event, updatedValue in
+            switch (event.key, updatedValue) {
+                case (.userDefault(.hasVisitedPathScreen), true): result = true
+                case (.userDefault(.hasPressedDonateButton), true): result = true
+                case (.userDefault(.hasChangedTheme), true): result = true
+                default: break
+            }
+        }
+        
+        return result
+    }
+    
+    /// Returns whether `changes` should lead to a request for the system app review prompt. The prompt is requested at most once
+    /// per install, and only once the user has sent enough messages to be using the app rather than trying it out
+    static func shouldRequestAppReview(
+        _ changes: EventChangeset,
+        hasReachedSentMessageThreshold: Bool,
+        hasRequestedAppReview: Bool
+    ) -> Bool {
+        return (
+            !hasRequestedAppReview &&
+            hasReachedSentMessageThreshold &&
+            containsAppReviewTrigger(changes)
+        )
+    }
+    
+    /// Requests the system app review prompt
+    ///
+    /// The system does not say whether it showed the prompt, and it applies its own limits, so the request is recorded as made
+    /// as soon as it is sent
+    @MainActor private func requestAppReview() {
+        guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
+            return
+        }
+        
+        dependencies[defaults: .standard, key: .didShowAppReviewPrompt] = true
+        dependencies.notifyAsync(key: .updateScreen(HomeViewModel.self))
+        
+        if #available(iOS 16.0, *) {
+            AppStore.requestReview(in: scene)
+        } else {
+            SKStoreReviewController.requestReview(in: scene)
+        }
     }
     
     /// Re-run the CTA check when a `get_pro_status` first confirms the state
@@ -753,135 +770,6 @@ public class HomeViewModel: NavigatableStateHolder {
         )
     }
     
-    func handlePromptChangeState(_ state: AppReviewPromptState?) {
-        // Set`didActionAppReviewPrompt` to true when closed from `x` button of prompt
-        // or in show rate limit prompt so it does not show again on relaunch
-        if state == nil || state == .rateLimit { dependencies[defaults: .standard, key: .didActionAppReviewPrompt] = true }
-        
-        // Set `didShowAppReviewPrompt` when a new state is presented
-        if state != nil { dependencies[defaults: .standard, key: .didShowAppReviewPrompt] = true }
-        
-        dependencies.notifyAsync(
-            key: .updateScreen(HomeViewModel.self),
-            value: HomeViewModelEvent(
-                pendingAppReviewPromptState: nil,
-                appReviewPromptState: state
-            )
-        )
-    }
-
-    @MainActor
-    func submitAppStoreReview() {
-        dependencies[defaults: .standard, key: .rateAppRetryDate] = nil
-        dependencies[defaults: .standard, key: .rateAppRetryAttemptCount] = 0
-        
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(self.windowBecameVisibleAfterTriggeringAppStoreReview(notification:)),
-            name: UIWindow.didBecomeVisibleNotification, object: nil
-        )
-        
-        if !dependencies[feature: .simulateAppReviewLimit] {
-            requestAppReview()
-        }
-
-        // Added 2 sec delay to give time for requet review to proc
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2)) { [weak self] in
-            guard let this = self else { return }
-            
-            NotificationCenter.default.removeObserver(this, name: UIWindow.didBecomeVisibleNotification, object: nil)
-            
-            guard this.didPresentAppReviewPrompt else {
-                // Show rate limit prompt
-                this.handlePromptChangeState(.rateLimit)
-                return
-            }
-            
-            // Reset flag just in case it will be triggered again
-            this.didPresentAppReviewPrompt = false
-        }
-    }
-    
-    @MainActor
-    private func requestAppReview() {
-        guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
-            return
-        }
-        
-        if #available(iOS 16.0, *) {
-            AppStore.requestReview(in: scene)
-        } else {
-            SKStoreReviewController.requestReview(in: scene)
-        }
-    }
-    
-    @objc
-    private func windowBecameVisibleAfterTriggeringAppStoreReview(notification: Notification) {
-        didPresentAppReviewPrompt = true
-    }
-    
-    @MainActor
-    func submitFeedbackSurvery() {
-        guard let url: URL = URL(string: Constants.urls.feedback) else { return }
-        
-        // stringlint:disable
-        let surveyUrl: URL = url.appending(queryItems: [
-            .init(name: "platform", value: Constants.PaymentProvider.appStore.device),
-            .init(name: "version", value: dependencies[cache: .appVersion].appVersion)
-        ])
-        
-        let modal: ConfirmationModal = ConfirmationModal(
-            info: .openUrl(
-                surveyUrl,
-                hasCloseButton: true,
-                onConfirm: { modal in
-                    UIApplication.shared.open(surveyUrl, options: [:], completionHandler: nil)
-                    modal.dismiss(animated: true)
-                },
-                onCancel: { modal in
-                    UIPasteboard.general.string = surveyUrl.absoluteString
-                    
-                    modal.dismiss(animated: true) { [weak self] in
-                        self?.showToast(text: "copied".localized())
-                    }
-                }
-            )
-        )
-        
-        self.transitionToScreen(modal, transitionType: .present)
-    }
-    
-    @MainActor func handlePrimaryTappedForState(_ state: AppReviewPromptState) {
-        dependencies[defaults: .standard, key: .didActionAppReviewPrompt] = true
-        
-        switch state {
-            case .enjoyingSession: handlePromptChangeState(.feedback)
-            case .feedback:
-                // Close prompt before showing survery
-                handlePromptChangeState(nil)
-                submitFeedbackSurvery()
-            case .rateSession:
-                // Close prompt before showing app review
-                handlePromptChangeState(nil)
-                submitAppStoreReview()
-            default: break
-        }
-    }
-    
-    @MainActor func handleSecondayTappedForState(_ state: AppReviewPromptState) {
-        dependencies[defaults: .standard, key: .didActionAppReviewPrompt] = true
-        
-        switch state {
-            case .feedback, .rateSession: handlePromptChangeState(nil)
-            case .enjoyingSession:
-                handlePromptChangeState(.rateSession)
-                scheduleAppReviewRetry()
-                dependencies[singleton: .donationsManager].positiveReviewChosen()
-                
-            default: break
-        }
-    }
-    
     // Camera permission
     func willShowCameraPermissionReminder() {
         guard
@@ -898,17 +786,6 @@ public class HomeViewModel: NavigatableStateHolder {
     
     @MainActor
     @objc func didReturnFromBackground() {
-        // Observe changes to app state retry and flags when app goes to bg to fg
-        if AppReviewPromptModel.checkAndRefreshAppReviewState(using: dependencies) {
-            // state.appReviewPromptState check so it does not replace existing prompt if there is any
-            let updatedState = state.appReviewPromptState ?? .rateSession
-            
-            // Handles scenario where app is in background -> foreground when the retry date is hit
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
-                self?.handlePromptChangeState(updatedState)
-            }
-        }
-        
         // Camera reminder
         willShowCameraPermissionReminder()
     }
