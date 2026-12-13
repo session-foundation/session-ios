@@ -1186,11 +1186,11 @@ public extension Interaction {
 // MARK: - Recovery Password Banner
 
 public extension Interaction {
-    /// The number of messages the user must have sent before the recovery password banner is shown
+    /// The number of messages the user must have sent before the recovery password banner or the app review prompt is shown
     static let seedBannerSentMessageThreshold: Int = 5
     
-    /// Records a message the user has just sent toward the recovery password banner. Community messages are excluded because
-    /// the community's server keeps them, so they are not what is lost along with this device
+    /// Records a message the user has just sent toward the recovery password banner and the app review prompt. Community messages
+    /// are excluded because the community's server keeps them, so they are not what is lost along with this device
     ///
     /// **Note:** Call this for messages the user writes and sends, not for resends, reactions or control messages
     static func recordSentMessageForSeedBanner(
@@ -1200,9 +1200,10 @@ public extension Interaction {
     ) {
         guard threadVariant != .community else { return }
         
-        /// Nothing more needs counting once the banner has been earned or the recovery password has been viewed
+        /// Counting continues after the recovery password has been viewed because the app review prompt also waits for the
+        /// threshold. Once the threshold has been reached the persisted flag answers on its own, so nothing more needs counting
         let isNoLongerNeeded: Bool = dependencies.mutate(cache: .libSession) { cache in
-            cache.get(.hasViewedSeed) || cache.get(.hasReachedSeedBannerThreshold)
+            cache.get(.hasReachedSeedBannerThreshold)
         }
         guard !isNoLongerNeeded else { return }
         
@@ -1212,9 +1213,10 @@ public extension Interaction {
         db[.seedBannerSentMessageCount] = (currentCount + 1)
     }
     
-    /// Whether the user has sent enough messages for the recovery password banner, either by the messages recorded as they were
-    /// sent or by the messages currently stored in one-to-one conversations, groups and Note to Self (which covers messages sent
-    /// before the count was recorded). The two are never added together, so a message is never counted twice
+    /// Whether the user has sent enough messages for the recovery password banner and the app review prompt, either by the
+    /// messages recorded as they were sent or by the messages currently stored in one-to-one conversations, groups and Note to
+    /// Self (which covers messages sent before the count was recorded). The two are never added together, so a message is never
+    /// counted twice
     static func hasReachedSeedBannerThreshold(_ db: ObservingDatabase) throws -> Bool {
         guard (db[.seedBannerSentMessageCount] ?? 0) < seedBannerSentMessageThreshold else { return true }
         

@@ -374,10 +374,10 @@ public class HomeViewModel: NavigatableStateHolder {
         )
         
         /// The recovery password banner waits until the user has sent a few messages, so it reaches people who have
-        /// something on this device worth protecting rather than every account the moment it is created. The count only
-        /// runs until the threshold is first reached; after that the persisted flag answers on its own.
+        /// something on this device worth protecting rather than every account the moment it is created. The app review
+        /// prompt waits for the same threshold, so it is checked even after the recovery password has been viewed. The count
+        /// only runs until the threshold is first reached; after that the persisted flag answers on its own.
         let requiresSeedBannerThresholdCheck: Bool = (
-            !hasViewedSeed &&
             !hasReachedSeedBannerThreshold &&
             (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation))
         )
