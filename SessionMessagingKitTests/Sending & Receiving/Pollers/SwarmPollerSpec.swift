@@ -945,6 +945,48 @@ class SwarmPollerSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a SwarmPoller covering its processing write with a background task
+        describe("a SwarmPoller covering its processing write with a background task") {
+            // MARK: -- when the poll returned messages
+            context("when the poll returned messages") {
+                // MARK: ---- begins a background task and ends it once the poll finishes
+                it("begins a background task and ends it once the poll finishes") {
+                    try await fixture.stubPoll(namespacesAnswer: .oneConfigFailedAnotherReturnedAConfig)
+                    try await fixture.mockAppContext
+                        .when { $0.beginBackgroundTask(expirationHandler: {}) }
+                        .thenReturn(UIBackgroundTaskIdentifier(rawValue: 1234))
+                    try await fixture.mockAppContext
+                        .when { $0.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: 1234)) }
+                        .thenReturn(())
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await fixture.mockAppContext
+                        .verify { $0.beginBackgroundTask(expirationHandler: {}) }
+                        .wasCalled(exactly: 1)
+                    await fixture.mockAppContext
+                        .verify { $0.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: 1234)) }
+                        .wasCalled(exactly: 1)
+                }
+            }
+
+            // MARK: -- when the poll returned no messages
+            context("when the poll returned no messages") {
+                // MARK: ---- does not begin a background task
+                it("does not begin a background task") {
+                    try await fixture.stubPoll(namespacesAnswer: .allSucceededEmpty)
+
+                    _ = try await require { try await fixture.poller.poll(forceSynchronousProcessing: false) }
+                        .toNot(throwError())
+
+                    await fixture.mockAppContext
+                        .verify { $0.beginBackgroundTask(expirationHandler: {}) }
+                        .wasNotCalled()
+                }
+            }
+        }
+
         // MARK: - a group poll whose detection finds every keys hash expired
         ///
         /// The backfill and the rekey trigger live in `poll()`, after the detection made at the start of the same poll.
@@ -4736,6 +4778,14 @@ private class SwarmPollerTestFixture: FixtureBase {
         try await mockGeneralCache
             .when { $0.ed25519SecretKey }
             .thenReturn(Array(Data(hex: TestConstants.edSecretKey)))
+
+        /// A poll which returns messages processes them inside a background task, and logs when that happens in the background.
+        /// Tests which need the main app or the background stub these again
+        try await mockAppContext.when { $0.isMainApp }.thenReturn(false)
+        try await mockAppContext.when { $0.reportedApplicationState }.thenReturn(UIApplication.State.active)
+        try await mockAppContext
+            .when { $0.beginBackgroundTask(expirationHandler: {}) }
+            .thenReturn(UIBackgroundTaskIdentifier.invalid)
 
         /// Force message parsing to fail (as it would when the group keys haven't synced into the main app yet)
         try await mockCrypto
