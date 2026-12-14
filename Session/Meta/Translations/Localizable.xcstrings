@@ -462573,6 +462573,12 @@
     "secureAccountPasswordFilesOnlyDescription" : {
       "extractionState" : "manual",
       "localizations" : {
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vaše zprávy na tomto počítači jsou uzamčeny klíčem vašeho systému, který zastaví někoho s kopií vašich souborů, ale nezabrání přístupu ostatním aplikacím na tomto počítači. Heslo přidá zámek jehož klíč znáte jen vy."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
