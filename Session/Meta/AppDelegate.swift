@@ -309,8 +309,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             await dependencies[singleton: .storage].resumeDatabaseAccess()
             await dependencies[singleton: .network].resumeNetworkAccess(autoReconnect: false)
 
+            /// If we are still running in the background then suspend the network & database before giving the time back, as
+            /// they were resumed above and nothing else will suspend them before iOS suspends the app
+            let suspendIfStillInBackground: () async -> Void = {
+                let hasOngoingCall: Bool = (
+                    dependencies[singleton: .callManager].currentCall != nil &&
+                    dependencies[singleton: .callManager].currentCall?.hasEnded == false
+                )
+
+                guard dependencies[singleton: .appContext].isInBackground && !hasOngoingCall else { return }
+
+                await dependencies[singleton: .network].suspendNetworkAccess()
+                await dependencies[singleton: .storage].suspendDatabaseAccess()
+                Log.flush()
+            }
+
             guard await AppDelegate.awaitBackgroundPollPrerequisites(using: dependencies) else {
                 Log.warn(.backgroundPoller, "Aborting background fetch as the database and libSession state didn't become available in time.")
+                await suspendIfStillInBackground()
                 task.setTaskCompleted(success: false)
                 return
             }
@@ -325,18 +341,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             /// Update the app badge in case the unread count changed
             await AppDelegate.updateUnreadBadgeCount(using: dependencies)
             
-            /// If we are still running in the background then suspend the network & database
-            let hasOngoingCall: Bool = (
-                dependencies[singleton: .callManager].currentCall != nil &&
-                dependencies[singleton: .callManager].currentCall?.hasEnded == false
-            )
-            
-            if dependencies[singleton: .appContext].isInBackground && !hasOngoingCall {
-                await dependencies[singleton: .network].suspendNetworkAccess()
-                await dependencies[singleton: .storage].suspendDatabaseAccess()
-                Log.flush()
-            }
-            
+            await suspendIfStillInBackground()
             task.setTaskCompleted(success: hadValidMessages)
         }
         
