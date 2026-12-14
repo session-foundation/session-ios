@@ -140,22 +140,6 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
         return result
     }()
     
-    private lazy var appReviewPrompt: AppReviewPromptDialog = {
-        let result = AppReviewPromptDialog()
-        
-        // Layers
-        result.layer.borderWidth = 1
-        result.layer.cornerRadius = 12
-        result.themeBorderColor = .borderSeparator
-        result.themeBackgroundColor = .alert_background
-        result.themeShadowColor = .black
-        result.onPrimaryTapped = { [viewModel = self.viewModel] state in viewModel.handlePrimaryTappedForState(state) }
-        result.onSecondaryTapped = { [viewModel = self.viewModel] in viewModel.handleSecondayTappedForState($0) }
-        result.onCloseTapped = { [viewModel = self.viewModel] in viewModel.handlePromptChangeState(nil) }
-        
-        return result
-    }()
-    
     private lazy var newConversationButton: UIView = {
         let result: UIView = UIView()
         result.set(.width, to: HomeVC.newConversationButtonSize)
@@ -389,12 +373,6 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
         newConversationButton.center(.horizontal, in: view)
         newConversationButton.pin(.bottom, to: .bottom, of: view.safeAreaLayoutGuide, withInset: -Values.smallSpacing)
         
-        // Preview prompt
-        view.addSubview(appReviewPrompt)
-        appReviewPrompt.pin(.left, to: .left, of: view, withInset: 12)
-        appReviewPrompt.pin(.right, to: .right, of: view, withInset: -12)
-        appReviewPrompt.pin(.bottom, to: .top, of: newConversationButton, withInset: -10)
-        
         // Start polling if needed (i.e. if the user just created or restored their Session ID)
         if
             viewModel.dependencies[cache: .general].userExists,
@@ -501,10 +479,6 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
         // don't want to trigger the callbacks until a successful load)
         guard state.viewState != .loading else { return }
         
-        // App reivew, check if `state.appReviewPromptState` has value
-        // `state.appReviewPromptState` will only have value if triggered via viewDidAppear or review prompt events
-        appReviewPrompt.setReviewPrompt(state.appReviewPromptState)
-        
         tableView.contentInset = UIEdgeInsets(
             top: 0,
             left: 0,
@@ -512,8 +486,7 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
                 Values.largeSpacing +
                 HomeVC.newConversationButtonSize +
                 Values.smallSpacing +
-                (viewModel.dependencies[singleton: .appContext].mainWindow?.safeAreaInsets.bottom ?? 0) +
-                (state.appReviewPromptState != nil ? (appReviewPrompt.frame.size.height + 24) : 0)
+                (viewModel.dependencies[singleton: .appContext].mainWindow?.safeAreaInsets.bottom ?? 0)
             ),
             right: 0
         )

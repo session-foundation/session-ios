@@ -74,27 +74,6 @@ class DonationsManagerSpec: AsyncSpec {
                     await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                     await verifyNoDonationStateWritten()
                 }
-                
-                // MARK: ---- does not record a positive review
-                it("does not record a positive review") {
-                    await manager.positiveReviewChosen()
-                    await manager.conversationListDidAppear()
-                    
-                    await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
-                    await verifyNoDonationStateWritten()
-                }
-                
-                // MARK: ---- leaves a pending force-show flag in place
-                it("leaves a pending force-show flag in place") {
-                    try await mockUserDefaults
-                        .when { $0.bool(forKey: UserDefaults.BoolKey.donationsCTAModalShouldForceShow.rawValue) }
-                        .thenReturn(true)
-                    
-                    await manager.conversationListDidAppear()
-                    
-                    await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
-                    await verifyNoDonationStateWritten()
-                }
             }
             
             // MARK: -- when the automatic CTA is enabled
@@ -120,37 +99,6 @@ class DonationsManagerSpec: AsyncSpec {
                     await manager.conversationListDidAppear()
                     
                     await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
-                }
-                
-                // MARK: ---- records a positive review
-                it("records a positive review") {
-                    await manager.positiveReviewChosen()
-                    
-                    await mockUserDefaults
-                        .verify {
-                            $0.set(true, forKey: UserDefaults.BoolKey.donationsCTAModalShouldForceShow.rawValue)
-                        }
-                        .wasCalled(exactly: 1)
-                }
-                
-                // MARK: ---- consumes a pending force-show flag when showing the modal
-                it("consumes a pending force-show flag when showing the modal") {
-                    dependencies.set(
-                        feature: .customFirstInstallDateTime,
-                        to: now.addingTimeInterval(-(24 * 60 * 60)).timeIntervalSince1970
-                    )
-                    try await mockUserDefaults
-                        .when { $0.bool(forKey: UserDefaults.BoolKey.donationsCTAModalShouldForceShow.rawValue) }
-                        .thenReturn(true)
-                    
-                    await manager.conversationListDidAppear()
-                    
-                    await expect { await modalEvents.count }.toEventually(equal(1), timeout: .seconds(3))
-                    await mockUserDefaults
-                        .verify {
-                            $0.set(false, forKey: UserDefaults.BoolKey.donationsCTAModalShouldForceShow.rawValue)
-                        }
-                        .wasCalled(exactly: 1)
                 }
             }
         }

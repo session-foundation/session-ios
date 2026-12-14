@@ -181,20 +181,21 @@ public extension UserDefaults.BoolKey {
     /// Indicates whether the local notification for token bonus is scheduled
     static let isSessionNetworkPageNotificationScheduled: UserDefaults.BoolKey = "isSessionNetworkPageNotificationScheduled"
     
-    /// Indicates whether the user visited the Path screen
+    /// Indicates whether the user visited the Path screen. Until the app review prompt has been requested this is written on every
+    /// visit, since each visit is an app review trigger
     static let hasVisitedPathScreen: UserDefaults.BoolKey = "hasVisitedPathScreen"
     
-    /// Indicates whether the user changed the app theme
+    /// Indicates whether the user changed the app theme. Until the app review prompt has been requested this is written on every
+    /// change, since each change is an app review trigger
     static let hasChangedTheme: UserDefaults.BoolKey = "hasChangedTheme"
     
-    /// Indicates whether the user pressed the donate button
+    /// Indicates whether the user pressed the donate button. Until the app review prompt has been requested this is written on
+    /// every press, since each press is an app review trigger
     static let hasPressedDonateButton: UserDefaults.BoolKey = "hasPressedDonateButton"
     
-    /// Indicates wheter app has already presented the user the app review prompt dialog
+    /// Indicates whether the app has already requested the system app review prompt. Versions that showed their own review
+    /// prompt instead set this when they showed it, so those users are not asked again
     static let didShowAppReviewPrompt: UserDefaults.BoolKey = "didShowAppReviewPrompt"
-    
-    /// Idicates whether app review prompt was ignored or no iteraction was done to dismiss it (closed app)
-    static let didActionAppReviewPrompt: UserDefaults.BoolKey = "didActionAppReviewPrompt"
     
     /// Indicates wheter the user should be reminded to grant camera permission for calls
     static let shouldRemindGrantingCameraPermissionForCalls: UserDefaults.BoolKey = "shouldRemindGrantingCameraPermissionForCalls"
@@ -220,9 +221,6 @@ public extension UserDefaults.DateKey {
     /// The date/time when we received a call pre-offer (used to suppress call notifications which are too old)
     static let lastCallPreOffer: UserDefaults.DateKey = "lastCallPreOffer"
     
-    /// The date/time when app review prompt will appear again
-    static let rateAppRetryDate: UserDefaults.DateKey = "rateAppRetryDate"
-    
     /// The date/time until which the main app should be considered active, read it via `Dependencies.mainAppLease` rather
     /// than directly so the clock guard is applied
     static let mainAppActiveUntil: UserDefaults.DateKey = "mainAppActiveUntil"
@@ -245,9 +243,6 @@ public extension UserDefaults.IntKey {
     
     /// The id of the message that was just shared to
     static let lastSharedMessageId: UserDefaults.IntKey = "lastSharedMessageId"
-    
-    /// The number of attempts made to retry showing of app rating prompt
-    static let rateAppRetryAttemptCount: UserDefaults.IntKey = "rateAppRetryAttemptCount"
 }
 
 public extension UserDefaults.StringKey {
