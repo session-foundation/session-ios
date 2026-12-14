@@ -1226,11 +1226,7 @@ class SettingsViewModel: SessionListScreenContent.ViewModelType, NavigationItemS
         }
         
         self.transitionToScreen(modal, transitionType: .present)
-        
-        // Mark app review flag that donate button was tapped
-        if !dependencies[defaults: .standard, key: .hasPressedDonateButton] {
-            dependencies[defaults: .standard, key: .hasPressedDonateButton] = true
-        }
+        HomeViewModel.recordAppReviewTrigger(.hasPressedDonateButton, using: dependencies)
     }
     
     private func openTokenUrl() {

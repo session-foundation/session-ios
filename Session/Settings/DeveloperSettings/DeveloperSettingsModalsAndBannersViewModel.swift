@@ -80,7 +80,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         case donationsUrlCopyCount
         
         case resetAppReviewPrompt
-        case simulateAppReviewLimit
         
         case versionDeprecationWarning
         case versionDeprecationMinimum
@@ -99,7 +98,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
                 case .donationsUrlOpenCount: return "donationsUrlOpenCount"
                 case .donationsUrlCopyCount: return "donationsUrlCopyCount"
                 case .resetAppReviewPrompt: return "resetAppReviewPrompt"
-                case .simulateAppReviewLimit: return "simulateAppReviewLimit"
                 case .versionDeprecationWarning: return "versionDeprecationWarning"
                 case .versionDeprecationMinimum: return "versionDeprecationMinimum"
             }
@@ -120,7 +118,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
                 case .donationsUrlOpenCount: result.append(.donationsUrlOpenCount); fallthrough
                 case .donationsUrlCopyCount: result.append(.donationsUrlCopyCount); fallthrough
                 case .resetAppReviewPrompt: result.append(.resetAppReviewPrompt); fallthrough
-                case .simulateAppReviewLimit: result.append(.simulateAppReviewLimit); fallthrough
                 case .versionDeprecationWarning: result.append(.versionDeprecationWarning); fallthrough
                 case .versionDeprecationMinimum:
                     result.append(.versionDeprecationMinimum)
@@ -140,8 +137,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         let donationsUrlOpenCount: Int
         let donationsUrlCopyCount: Int
         
-        let simulateAppReviewLimit: Bool
-        
         let versionDeprecationWarning: Bool
         let versionDeprecationMinimum: Int
         
@@ -160,7 +155,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
             .feature(.customFirstInstallDateTime),
             .userDefault(.donationsUrlOpenCount),
             .userDefault(.donationsUrlCopyCount),
-            .feature(.simulateAppReviewLimit),
             .feature(.versionDeprecationWarning),
             .feature(.versionDeprecationMinimum)
         ]
@@ -173,7 +167,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
                 customFirstInstallDateTime: dependencies[feature: .customFirstInstallDateTime],
                 donationsUrlOpenCount: dependencies[defaults: .standard, key: .donationsUrlOpenCount],
                 donationsUrlCopyCount: dependencies[defaults: .standard, key: .donationsUrlCopyCount],
-                simulateAppReviewLimit: dependencies[feature: .simulateAppReviewLimit],
                 versionDeprecationWarning: dependencies[feature: .versionDeprecationWarning],
                 versionDeprecationMinimum: dependencies[feature: .versionDeprecationMinimum]
             )
@@ -195,7 +188,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
             customFirstInstallDateTime: dependencies[feature: .customFirstInstallDateTime],
             donationsUrlOpenCount: dependencies[defaults: .standard, key: .donationsUrlOpenCount],
             donationsUrlCopyCount: dependencies[defaults: .standard, key: .donationsUrlCopyCount],
-            simulateAppReviewLimit: dependencies[feature: .simulateAppReviewLimit],
             versionDeprecationWarning: dependencies[feature: .versionDeprecationWarning],
             versionDeprecationMinimum: dependencies[feature: .versionDeprecationMinimum]
         )
@@ -405,27 +397,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
                     onTap: { [weak viewModel] in
                         viewModel?.resetAppReviewPrompt()
                     }
-                ),
-                SessionListScreenContent.ListItemInfo(
-                    id: .simulateAppReviewLimit,
-                    variant: .cell(
-                        info: ListItemCell.Info(
-                            title: SessionListScreenContent.TextInfo("Simulate App Review Limit", font: .Body.largeBold),
-                            description: .htmlTagged("""
-                            Controls whether the in-app rating prompt is displayed. This can will simulate a rate limit, preventing the prompt from appearing.
-                            """),
-                            trailingAccessory: .toggle(
-                                state.simulateAppReviewLimit,
-                                oldValue: previousState.simulateAppReviewLimit
-                            )
-                        )
-                    ),
-                    onTap: { [dependencies = viewModel.dependencies] in
-                        dependencies.set(
-                            feature: .simulateAppReviewLimit,
-                            to: !state.simulateAppReviewLimit
-                        )
-                    }
                 )
             ]
         )
@@ -509,11 +480,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
                     
                     dependencies.reset(feature: .customFirstInstallDateTime)
                     
-                case .simulateAppReviewLimit:
-                    guard dependencies.hasSet(feature: .simulateAppReviewLimit) else { return }
-                    
-                    dependencies.reset(feature: .simulateAppReviewLimit)
-                    
                 case .versionDeprecationWarning:
                     guard dependencies.hasSet(feature: .versionDeprecationWarning) else { return }
                     
@@ -532,8 +498,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         dependencies[defaults: .standard, key: .hasVisitedPathScreen] = false
         dependencies[defaults: .standard, key: .hasPressedDonateButton] = false
         dependencies[defaults: .standard, key: .hasChangedTheme] = false
-        dependencies[defaults: .standard, key: .rateAppRetryDate] = nil
-        dependencies[defaults: .standard, key: .rateAppRetryAttemptCount] = 0
         
         showToast(
             text: "Cleared",

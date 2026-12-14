@@ -125,13 +125,13 @@ class InteractionSeedBannerSpec: AsyncSpec {
                     await expect { try await recordedCount() }.to(beNil())
                 }
 
-                // MARK: ---- does not count once the recovery password has been viewed
-                it("does not count once the recovery password has been viewed") {
+                // MARK: ---- keeps counting after the recovery password has been viewed
+                it("keeps counting after the recovery password has been viewed") {
                     try await mockLibSessionCache.when { $0.get(.hasViewedSeed) }.thenReturn(true)
 
                     try await record(1, in: .contact)
 
-                    await expect { try await recordedCount() }.to(beNil())
+                    await expect { try await recordedCount() }.to(equal(1))
                 }
             }
 
