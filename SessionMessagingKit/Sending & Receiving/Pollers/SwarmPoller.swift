@@ -508,6 +508,19 @@ extension SwarmPollerType {
         /// running out of time), as it would only open a write transaction for the cancellation to roll back
         try Task.checkCancellation()
 
+        /// The write holds the database's lock for the whole batch, so cover it with a background task: without one iOS can suspend
+        /// the app mid-write without running any expiration handler, which kills it with `0xdead10cc`. With one, the expiration
+        /// handler suspends the database first, so the write rolls back and the batch is fetched again on the next poll
+        let backgroundTask = SessionBackgroundTask.begin(
+            label: "Process \(pollerName) response", // stringlint:ignore
+            using: dependencies
+        )
+        defer { backgroundTask.end() }
+
+        if dependencies[singleton: .appContext].isInBackground {
+            Log.info(.poller, "\(pollerName) processing \(rawMessageCount) message(s) in the background (database: \(dependencies[singleton: .storage].syncState.state), call ongoing: \(dependencies[defaults: .appGroup, key: .isCallOngoing])).")
+        }
+
         /// Process the response
         let processedResponse: (configMessageJobs: [Job], standardMessageJobs: [Job], pollResult: PollResult<SwarmPoller.PollResponse>) = try await dependencies[singleton: .storage].write { [destination, shouldStoreMessages, dependencies] db in
             try SwarmPoller.processPollResponse(
