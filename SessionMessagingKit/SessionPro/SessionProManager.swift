@@ -145,6 +145,11 @@ public actor SessionProManager: SessionProManagerType {
     private var lastProofRequestAt: TimeInterval = -.greatestFiniteMagnitude
     private var darkAttempt: Int = 0
 
+    /// The `rate_limited` backoff: consecutive refusals since the last successful proof, and the instant before which no
+    /// proof request is sent. Kept in memory only, so a restart begins again at the first wait.
+    private var rateLimitedRefusals: Int = 0
+    private var rateLimitedRetryAt: TimeInterval = 0
+
     /// The request for a proof to replace our own proof while its revocation tag is listed, and the tag it is replacing.
     /// The tag stays set once the request has finished, so each listed tag gets at most one run of retries per process.
     private var ownProofReplacementTask: Task<Void, Never>?
@@ -1073,6 +1078,13 @@ public actor SessionProManager: SessionProManagerType {
             return
         }
 
+        /// Due, but the backend refused the last request with `rate_limited`, so wait out its backoff rather than the usual
+        /// spacing.
+        if now < rateLimitedRetryAt {
+            armProofRenewalWake(afterSeconds: (rateLimitedRetryAt - now))
+            return
+        }
+
         /// Due. Covered (a currently-valid proof in hand — preemptive) spaces at a flat 60s; dark (no /
         /// expired proof — renewal-after-offline or prepaid acquisition) uses a linear backoff, bounding an
         /// abandoned purchase to ~15-min spacing. Covered resets the dark backoff (§2).
@@ -1177,6 +1189,8 @@ public actor SessionProManager: SessionProManagerType {
             case .response(let response, let rotatingKeyPair):
                 switch response.outcome {
                     case .success:
+                        rateLimitedRefusals = 0
+                        rateLimitedRetryAt = 0
                         await applyProofSuccess(response, rotatingKeyPair: rotatingKeyPair)
 
                     /// Lapsed / no subscription → clear the proof `s`, but only if we don't currently hold a
@@ -1218,6 +1232,14 @@ public actor SessionProManager: SessionProManagerType {
                         }
 
                         await applyProofRevoked()
+
+                    /// Nothing is written, so the current proof is kept, and every proof request waits out the next step of
+                    /// the backoff.
+                    case .rateLimited:
+                        rateLimitedRefusals += 1
+                        let delaySeconds: Int = SessionPro.ProofAcquisition.retryDelaySeconds(afterFailures: rateLimitedRefusals)
+                        rateLimitedRetryAt = (TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000) + TimeInterval(delaySeconds))
+                        Log.warn(.sessionPro, "Proof request rate limited; retrying in \(delaySeconds)s.")
 
                     /// Transient / unrecognised → nothing (opaque-value discipline: fail closed non-destructively).
                     case .transient:
@@ -2542,6 +2564,7 @@ public actor SessionProManager: SessionProManagerType {
             let now: TimeInterval = TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000)
             let earliestAttemptAt: TimeInterval = max(
                 nextAttemptAt,
+                rateLimitedRetryAt,
                 (lastProofRequestAt + SessionPro.ProofAcquisition.coveredIntervalSeconds)
             )
 
@@ -2558,7 +2581,7 @@ public actor SessionProManager: SessionProManagerType {
             let isRetryable: Bool = {
                 switch outcome {
                     case .transient: return true
-                    case .response(let response, _): return (response.outcome == .transient)
+                    case .response(let response, _): return (response.outcome == .transient || response.outcome == .rateLimited)
                 }
             }()
 

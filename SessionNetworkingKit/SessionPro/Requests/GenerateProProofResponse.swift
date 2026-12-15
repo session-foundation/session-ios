@@ -46,7 +46,7 @@ public extension Network.SessionPro {
         public var accountRenewalInfo: AccountRenewalInfo? {
             switch outcome {
                 case .success, .subscriptionExpired: break
-                case .notSubscribed, .revoked, .transient: return nil
+                case .notSubscribed, .revoked, .rateLimited, .transient: return nil
             }
 
             return AccountRenewalInfo(
@@ -69,6 +69,9 @@ public extension Network.SessionPro {
             case subscriptionExpired
             case notSubscribed
             case revoked
+            /// The backend has issued this account too many proofs for now. The entitlement is intact, so the current proof
+            /// is kept and the request is made again later.
+            case rateLimited
             case transient
         }
 
@@ -80,6 +83,7 @@ public extension Network.SessionPro {
                 case "subscription_expired": return .subscriptionExpired
                 case "not_subscribed": return .notSubscribed
                 case "revoked": return .revoked
+                case "rate_limited": return .rateLimited
                 default: return .transient
             }
         }
