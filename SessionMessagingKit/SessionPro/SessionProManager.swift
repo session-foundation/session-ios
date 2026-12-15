@@ -1589,20 +1589,20 @@ public actor SessionProManager: SessionProManagerType {
             }.updated
         }
         
-        /// Get the product list from the AppStore first (need this to populate the UI)
-        if currentState.products.isEmpty || currentState.plans.isEmpty {
-            let result: (products: [Product], plans: [SessionPro.Plan]) = try await SessionPro.Plan
-                .retrieveProductsAndPlans()
-            currentState = await mutateProState { [dependencies] state in
-                state.with(
-                    products: .set(to: result.products),
-                    plans: .set(to: result.plans),
-                    using: dependencies
-                )
-            }.updated
-        }
-        
         do {
+            /// Get the product list from the AppStore first (need this to populate the UI)
+            if currentState.products.isEmpty || currentState.plans.isEmpty {
+                let result: (products: [Product], plans: [SessionPro.Plan]) = try await SessionPro.Plan
+                    .retrieveProductsAndPlans()
+                currentState = await mutateProState { [dependencies] state in
+                    state.with(
+                        products: .set(to: result.products),
+                        plans: .set(to: result.plans),
+                        using: dependencies
+                    )
+                }.updated
+            }
+            
             try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
                 Log.info(.sessionPro, "Waiting for network to connect.")
             })

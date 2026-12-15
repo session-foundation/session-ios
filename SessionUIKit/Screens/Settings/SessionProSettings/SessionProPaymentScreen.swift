@@ -222,7 +222,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                                     try await viewModel?.requestRefund(scene: host.controller?.view.window?.windowScene)
                                 }
                                 catch {
-                                    // TODO: [PRO] Request refund failure behaviour
+                                    presentActionFailedModal(title: "requestRefund".localized())
                                 }
                             }
                         }
@@ -280,7 +280,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                                     host.controller?.navigationController?.popViewController(animated: true)
                                 }
                                 catch {
-                                    // TODO: [PRO] Failed to cancel plan
+                                    presentActionFailedModal(title: "proCancellation".localized())
                                 }
                             }
                         }
@@ -484,6 +484,19 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                 onCancel: { _ in
                     self.openUrl(SNUIKit.urlStringProvider().proSupport)
                 }
+            )
+        )
+        
+        self.host.controller?.present(modal, animated: true)
+    }
+    
+    @MainActor private func presentActionFailedModal(title: String) {
+        let modal: ConfirmationModal = ConfirmationModal(
+            info: ConfirmationModal.Info(
+                title: title,
+                body: .text("errorGeneric".localized(), scrollMode: .never),
+                cancelTitle: "okay".localized(),
+                cancelStyle: .alert_text
             )
         )
         

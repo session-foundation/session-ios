@@ -54,7 +54,12 @@ extension SessionProPaymentScreenContent {
                 throw SessionProError.windowSceneRequired
             }
             
-            try await dependencies[singleton: .sessionProManager].requestRefund(scene: scene)
+            /// Dismissing Apple's refund sheet is the user's choice rather than a failure, so the screen is left as it was
+            /// and no error is shown.
+            do {
+                try await dependencies[singleton: .sessionProManager].requestRefund(scene: scene)
+            }
+            catch SessionProError.refundCancelled { return }
             
             let updatedProState: SessionPro.State = dependencies[singleton: .sessionProManager].currentUserCurrentProState
             let nowMs: UInt64 = await dependencies.networkOffsetTimestampMs()
