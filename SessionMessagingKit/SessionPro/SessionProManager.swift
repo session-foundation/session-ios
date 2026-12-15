@@ -447,6 +447,11 @@ public actor SessionProManager: SessionProManagerType {
     }
     
     nonisolated public func attachProInfoIfNeeded(message: Message) -> Message {
+        /// Read receipts and typing indicators carry no Pro data, which also keeps the rotating-key signature off them.
+        /// No Pro feature applies to either, so Pro data on them would only tell the recipient about the sender's Pro
+        /// state on every read and every keystroke.
+        guard !(message is ReadReceipt), !(message is TypingIndicator) else { return message }
+
         let featuresForMessage: SessionPro.FeaturesForMessage = messageFeatures(
             for: ((message as? VisibleMessage)?.text ?? "")
         )

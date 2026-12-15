@@ -234,6 +234,51 @@ class SessionProGateSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when attaching Pro data to an outgoing message
+            context("when attaching Pro data to an outgoing message") {
+                beforeEach {
+                    try await mockLibSessionCache
+                        .when { $0.proConfig }
+                        .thenReturn(
+                            SessionPro.ProConfig(
+                                rotatingPrivateKey: Array(Data(hex: TestConstants.edSecretKey)),
+                                proProof: Network.SessionPro.ProProof(expiryUnixTimestampSeconds: 2_000_000_000)
+                            )
+                        )
+                    try await mockLibSessionCache
+                        .when { $0.profile(contactId: .any, threadId: .any, threadVariant: .any, visibleMessage: .any) }
+                        .thenReturn(ourProfile)
+
+                    await createManagerAndWaitForInitialisation(sessionProEnabled: true)
+                }
+
+                // MARK: ---- attaches it to a visible message
+                it("attaches it to a visible message") {
+                    let message: Message = manager.attachProInfoIfNeeded(message: VisibleMessage(text: "Test"))
+
+                    expect(message.proProof).toNot(beNil())
+                    expect(message.proProfileFeatures).to(equal(.proBadge))
+                }
+
+                // MARK: ---- attaches nothing to a read receipt
+                it("attaches nothing to a read receipt") {
+                    let message: Message = manager.attachProInfoIfNeeded(message: ReadReceipt(timestamps: [1]))
+
+                    expect(message.proProof).to(beNil())
+                    expect(message.proMessageFeatures).to(beNil())
+                    expect(message.proProfileFeatures).to(beNil())
+                }
+
+                // MARK: ---- attaches nothing to a typing indicator
+                it("attaches nothing to a typing indicator") {
+                    let message: Message = manager.attachProInfoIfNeeded(message: TypingIndicator(kind: .started))
+
+                    expect(message.proProof).to(beNil())
+                    expect(message.proMessageFeatures).to(beNil())
+                    expect(message.proProfileFeatures).to(beNil())
+                }
+            }
+
             // MARK: -- in the notification extension
             context("in the notification extension") {
                 beforeEach {
