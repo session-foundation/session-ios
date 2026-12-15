@@ -447,17 +447,27 @@ public actor SessionProManager: SessionProManagerType {
     }
     
     nonisolated public func attachProInfoIfNeeded(message: Message) -> Message {
-        /// Read receipts and typing indicators carry no Pro data, which also keeps the rotating-key signature off them.
-        /// No Pro feature applies to either, so Pro data on them would only tell the recipient about the sender's Pro
-        /// state on every read and every keystroke.
-        guard !(message is ReadReceipt), !(message is TypingIndicator) else { return message }
-
+        /// Pro data goes only on a message that uses a Pro message feature (a longer message) or that carries our profile, which
+        /// is what the profile features describe. Any other message would only tell the recipient about the sender's Pro state,
+        /// and its rotating-key signature would do the same, because `encodedMessage` signs with the rotating key whenever
+        /// features are set.
+        ///
+        /// The profile must already be attached when this runs, which the send paths do before encoding. A sync copy scheduled
+        /// after a send is the message that send encoded, so it keeps the profile attached then. A message to Note to Self
+        /// carries no profile.
         let featuresForMessage: SessionPro.FeaturesForMessage = messageFeatures(
             for: ((message as? VisibleMessage)?.text ?? "")
         )
-        let profileFeatures: SessionPro.ProfileFeatures = syncState.state.profileFeatures
-        
-        /// We only want to attach the `proFeatures` and `proProof` if a pro feature is _actually_ used
+        let carriesProfile: Bool = ((message as? MessageWithProfile)?.profile != nil)
+        let profileFeatures: SessionPro.ProfileFeatures = (carriesProfile ? syncState.state.profileFeatures : .none)
+
+        /// A message can reach this with Pro data from an earlier encode, for example a sync copy. Clearing it first means the
+        /// result depends only on the message and the current proof, so a proof that has since lapsed is not sent again.
+        let updatedMessage: Message = message
+        updatedMessage.proMessageFeatures = nil
+        updatedMessage.proProfileFeatures = nil
+        updatedMessage.proProof = nil
+
         guard
             featuresForMessage.status == .success, (
                 profileFeatures != .none ||
@@ -472,10 +482,9 @@ public actor SessionProManager: SessionProManagerType {
             if featuresForMessage.status != .success {
                 Log.error(.sessionPro, "Failed to get features for outgoing message due to error: \(featuresForMessage.error ?? "Unknown error")")
             }
-            return message
+            return updatedMessage
         }
         
-        let updatedMessage: Message = message
         updatedMessage.proMessageFeatures = featuresForMessage.features
         updatedMessage.proProfileFeatures = profileFeatures
         updatedMessage.proProof = proof

@@ -252,12 +252,73 @@ class SessionProGateSpec: AsyncSpec {
                     await createManagerAndWaitForInitialisation(sessionProEnabled: true)
                 }
 
-                // MARK: ---- attaches it to a visible message
-                it("attaches it to a visible message") {
-                    let message: Message = manager.attachProInfoIfNeeded(message: VisibleMessage(text: "Test"))
+                // MARK: ---- attaches it to a visible message carrying our profile
+                it("attaches it to a visible message carrying our profile") {
+                    let message: Message = manager.attachProInfoIfNeeded(
+                        message: VisibleMessage(text: "Test", profile: VisibleMessage.VMProfile(profile: ourProfile))
+                    )
 
                     expect(message.proProof).toNot(beNil())
                     expect(message.proProfileFeatures).to(equal(.proBadge))
+                }
+
+                // MARK: ---- attaches it to a message request response carrying our profile
+                it("attaches it to a message request response carrying our profile") {
+                    let message: Message = manager.attachProInfoIfNeeded(
+                        message: MessageRequestResponse(
+                            isApproved: true,
+                            profile: VisibleMessage.VMProfile(profile: ourProfile)
+                        )
+                    )
+
+                    expect(message.proProof).toNot(beNil())
+                    expect(message.proProfileFeatures).to(equal(.proBadge))
+                }
+
+                // MARK: ---- attaches only the message features to a longer message without a profile
+                it("attaches only the message features to a longer message without a profile") {
+                    let message: Message = manager.attachProInfoIfNeeded(
+                        message: VisibleMessage(text: String(repeating: "a", count: (SessionPro.CharacterLimit + 1)))
+                    )
+
+                    expect(message.proProof).toNot(beNil())
+                    expect(message.proMessageFeatures).to(equal(.largerCharacterLimit))
+                    expect(message.proProfileFeatures).to(equal(SessionPro.ProfileFeatures.none))
+                }
+
+                // MARK: ---- attaches nothing to a short visible message without a profile
+                it("attaches nothing to a short visible message without a profile") {
+                    let message: Message = manager.attachProInfoIfNeeded(message: VisibleMessage(text: "Test"))
+
+                    expect(message.proProof).to(beNil())
+                    expect(message.proMessageFeatures).to(beNil())
+                    expect(message.proProfileFeatures).to(beNil())
+                }
+
+                // MARK: ---- attaches nothing to a control message without a profile
+                it("attaches nothing to a control message without a profile") {
+                    let message: Message = manager.attachProInfoIfNeeded(
+                        message: DataExtractionNotification(kind: .screenshot)
+                    )
+
+                    expect(message.proProof).to(beNil())
+                    expect(message.proMessageFeatures).to(beNil())
+                    expect(message.proProfileFeatures).to(beNil())
+                }
+
+                // MARK: ---- removes Pro data an earlier encode left on a message that no longer qualifies
+                it("removes Pro data an earlier encode left on a message that no longer qualifies") {
+                    let message: Message = manager.attachProInfoIfNeeded(
+                        message: VisibleMessage(
+                            text: "Test",
+                            proProof: Network.SessionPro.ProProof(expiryUnixTimestampSeconds: 2_000_000_000),
+                            proMessageFeatures: .none,
+                            proProfileFeatures: .proBadge
+                        )
+                    )
+
+                    expect(message.proProof).to(beNil())
+                    expect(message.proProfileFeatures).to(beNil())
                 }
 
                 // MARK: ---- attaches nothing to a read receipt
