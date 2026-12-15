@@ -211,7 +211,10 @@ struct RequestRefundNonOriginatorContent: View {
                         )
                 }
                 
-                if originatingPlatform.hasStore && (isWithinQuickRefundWindow || isNonOriginatingAccount == true) {
+                /// The store's own routes are offered only while its window is open: once it closes, a Google refund is the
+                /// developer's to make, so Session Support is the only route. Apple's other-account copy asks for that account,
+                /// so it keeps them. A store-less grant never reports a window, so it never gets them.
+                if isWithinQuickRefundWindow || (isNonOriginatingAccount == true && originatingPlatform == .iOS) {
                     Text("refundRequestOptions".localized())
                         .font(.Body.baseRegular)
                         .foregroundColor(themeColor: .textSecondary)

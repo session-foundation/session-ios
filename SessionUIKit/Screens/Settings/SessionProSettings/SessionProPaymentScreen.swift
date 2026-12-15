@@ -251,13 +251,13 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                             /// The window is what decides who can act: while it is open the store takes the
                             /// request, and once it closes only Session can, which is what the copy promises.
                             /// Gated on the originating platform as well as the window: the quick-refund
-                            /// link is Google Play's and redirects into the Play store, so it is only a
+                            /// link is Google Play's and redirects to Google's web refund form, so it is only a
                             /// usable route for a plan bought there. An App Store plan reports its window
                             /// open for the whole subscription, so gating on the window alone would send
                             /// an Apple subscriber to the wrong store's refund flow.
                             /// The store route's url is libsession's, via the per-provider table it owns.
                             /// Note the slot: for Google Play its `refund_support_url` IS the Session
-                            /// short link that redirects into the Play store, so the value wanted for the
+                            /// short link that redirects to Google's web refund form, so the value wanted for the
                             /// window-OPEN route sits under libsession's "support" name. The closed route
                             /// uses `proSupport`, which is libsession's `url_pro_support`.
                             ///
