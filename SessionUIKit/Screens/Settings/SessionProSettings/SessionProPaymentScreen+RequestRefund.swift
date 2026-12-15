@@ -161,6 +161,11 @@ struct RequestRefundNonOriginatorContent: View {
     let openPlatformStoreWebsiteAction: () -> Void
     var description: ThemedAttributedString {
         switch (originatingPlatform, isNonOriginatingAccount, isWithinQuickRefundWindow) {
+            /// A store-less grant can only be refunded by Session Support, so its copy names no provider.
+            case (.nonStore, _, _):
+                return "proRefundRequestSessionSupport"
+                    .localizedFormatted(Fonts.Body.baseRegular)
+
             case (.iOS, true, _):
                 return "refundNonOriginatorApple"
                     .put(key: "platform_account", value: originatingPlatform.platformAccount)
@@ -206,7 +211,7 @@ struct RequestRefundNonOriginatorContent: View {
                         )
                 }
                 
-                if isWithinQuickRefundWindow || isNonOriginatingAccount == true {
+                if originatingPlatform.hasStore && (isWithinQuickRefundWindow || isNonOriginatingAccount == true) {
                     Text("refundRequestOptions".localized())
                         .font(.Body.baseRegular)
                         .foregroundColor(themeColor: .textSecondary)

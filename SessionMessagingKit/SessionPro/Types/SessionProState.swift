@@ -73,9 +73,11 @@ public extension SessionPro {
         /// from a client-side date and a fixed duration. `nowSeconds` must be network time — the expiry is a backend
         /// timestamp, so comparing it against the device clock lets skew flip the branch.
         ///
-        /// No payment item, or an unset expiry, means no window: refunds then go through Session Support.
+        /// No payment item, or an unset expiry, means no window: refunds then go through Session Support. So does a
+        /// store-less grant, which has no store to take a refund whatever its window says.
         public func isWithinQuickRefundWindow(atTimestampSeconds nowSeconds: UInt64) -> Bool {
             guard
+                originatingPlatform.hasStore,
                 let expirySeconds: UInt64 = latestPaymentItem?.platformRefundExpiryTimestampSeconds,
                 expirySeconds > 0
             else { return false }
@@ -91,6 +93,8 @@ public extension SessionPro {
             atTimestampSeconds nowSeconds: UInt64,
             using dependencies: Dependencies
         ) -> Bool {
+            guard originatingPlatform.hasStore else { return false }
+
             switch dependencies[feature: .mockCurrentUserSessionProQuickRefundWindow] {
                 case .simulate(let mockedValue): return (mockedValue == .open)
                 case .useActual: return isWithinQuickRefundWindow(atTimestampSeconds: nowSeconds)

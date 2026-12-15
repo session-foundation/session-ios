@@ -1131,7 +1131,14 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                 ///
                 /// Latched rather than `loadingState == .success`, so a later failed refresh doesn't retract a control the user
                 /// could already see.
-                if state.proState.hasConfirmedStatusFetch, state.proState.autoRenewing {
+                ///
+                /// A store-less grant has nothing to cancel through. It never renews on its own, but beside a renewing store plan
+                /// it can still be the latest payment, and its cancel screen would then name it and open nothing.
+                if
+                    state.proState.hasConfirmedStatusFetch,
+                    state.proState.autoRenewing,
+                    state.proState.originatingPlatform.hasStore
+                {
                     renewingItems.append(
                         SessionListScreenContent.ListItemInfo(
                             id: .cancelPlan,

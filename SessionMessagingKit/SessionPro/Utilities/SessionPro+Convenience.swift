@@ -17,7 +17,13 @@ public extension SessionProPaymentScreenContent.SessionProPlanPaymentFlow {
             // (offer purchase, grant no Pro) — an unknown value must NEVER unlock Pro.
             case (.never, _, _), (.unknown, _, _):
                 self = .purchase(billingAccess: state.buildVariant.billingAccess)
-                
+
+            /// A store-less grant has no subscription to update and no store page to send anyone to, so its Update row offers
+            /// a store plan as it would to someone without Pro. Buying one loses nothing: the backend treats a grant as a
+            /// credit, so its unused time resumes when the purchased plan ends.
+            case (.active, _, .notRefunding) where !state.originatingPlatform.hasStore:
+                self = .purchase(billingAccess: state.buildVariant.billingAccess)
+
             case (.active, .some(let plan), .notRefunding):
                 self = .update(
                     currentPlan: SessionProPaymentScreenContent.SessionProPlanInfo(plan: plan),

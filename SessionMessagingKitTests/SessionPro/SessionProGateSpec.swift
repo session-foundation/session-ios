@@ -700,6 +700,39 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a store-less grant
+        describe("a store-less grant") {
+            beforeEach {
+                dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] = .simulate(.nonStore(slug: "stf"))
+            }
+
+            // MARK: -- offers a store plan from the Update row
+            it("offers a store plan from the Update row") {
+                let state: SessionPro.State = SessionPro.State.invalid.with(status: .set(to: .active), using: dependencies)
+                let flow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow = SessionProPaymentScreenContent
+                    .SessionProPlanPaymentFlow(state: state, nowSeconds: 1_234_567_890, using: dependencies)
+
+                expect(flow).to(equal(.purchase(billingAccess: state.buildVariant.billingAccess)))
+            }
+
+            // MARK: -- has no store refund window, even when one is mocked open
+            it("has no store refund window, even when one is mocked open") {
+                dependencies[feature: .mockCurrentUserSessionProQuickRefundWindow] = .simulate(.open)
+                let state: SessionPro.State = SessionPro.State.invalid.with(status: .set(to: .active), using: dependencies)
+
+                expect(state.isWithinQuickRefundWindow(atTimestampSeconds: 1_234_567_890, using: dependencies)).to(beFalse())
+            }
+
+            // MARK: -- leaves a store's mocked window open
+            it("leaves a store's mocked window open") {
+                dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] = .simulate(.android)
+                dependencies[feature: .mockCurrentUserSessionProQuickRefundWindow] = .simulate(.open)
+                let state: SessionPro.State = SessionPro.State.invalid.with(status: .set(to: .active), using: dependencies)
+
+                expect(state.isWithinQuickRefundWindow(atTimestampSeconds: 1_234_567_890, using: dependencies)).to(beTrue())
+            }
+        }
+
         // MARK: - a synced refund request
         describe("a synced refund request") {
             func refundingStatus(latestPaymentFrom platform: SessionProUI.ClientPlatform) -> SessionPro.RefundingStatus {
