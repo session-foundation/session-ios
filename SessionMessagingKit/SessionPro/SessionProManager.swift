@@ -807,7 +807,7 @@ public actor SessionProManager: SessionProManagerType {
         guard !dependencies[feature: .fakeAppleSubscriptionForDev] else {
             /// Dev shortcut: skip StoreKit and just mark the purchase in-flight, then let the reconcile loop
             /// pull the entitlement through (redemption is implicit — there's no add-payment call).
-            try await markPurchaseInFlight()
+            try await markPurchaseInFlight(startsNewSubscription: true)
             await reconcileProofRenewal()
             startPostPurchaseStatusPoll()
             return
@@ -870,7 +870,7 @@ public actor SessionProManager: SessionProManagerType {
         /// write, whose libsession dump is persisted to the local DB synchronously (the durable point). If
         /// we crashed before that, StoreKit would re-hand us the transaction and we'd retry. Then the
         /// reconcile loop (dark path) requests a proof via `generate_pro_proof`, binding the payment.
-        try await markPurchaseInFlight()
+        try await markPurchaseInFlight(startsNewSubscription: true)
         await transaction.finish()
         await reconcileProofRenewal()
         startPostPurchaseStatusPoll()
@@ -944,12 +944,19 @@ public actor SessionProManager: SessionProManagerType {
     /// Records the "purchase in flight" marker in the synced user config so every device polls the
     /// entitlement through. A no-op in libsession if the account is already Pro, and cleared automatically
     /// once the entitlement lands.
-    private func markPurchaseInFlight() async throws {
+    /// - Parameter startsNewSubscription: Whether this is a purchase made here, which starts a new subscription, so the
+    ///   refund-requested flag is cleared as libsession asks. A transaction StoreKit redelivers can be a renewal of the plan
+    ///   whose refund is pending, so that path leaves the flag alone.
+    private func markPurchaseInFlight(startsNewSubscription: Bool = false) async throws {
         let nowSeconds: UInt64 = (await dependencies.networkOffsetTimestampMs() / 1000)
         try await dependencies[singleton: .storage].write { [dependencies] db in
             try dependencies.mutate(cache: .libSession) { cache in
                 try cache.performAndPushChange(db, for: .userProfile) { _ in
                     cache.updateProPrepaid(nowSeconds)
+
+                    if startsNewSubscription {
+                        cache.updateRefundRequested(0)
+                    }
                 }
             }
         }

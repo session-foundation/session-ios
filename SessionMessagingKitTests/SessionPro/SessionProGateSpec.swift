@@ -700,6 +700,36 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a synced refund request
+        describe("a synced refund request") {
+            func refundingStatus(latestPaymentFrom platform: SessionProUI.ClientPlatform) -> SessionPro.RefundingStatus {
+                dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] = .simulate(platform)
+
+                return SessionPro.State.invalid
+                    .with(
+                        status: .set(to: .active),
+                        refundRequestedTimestampSeconds: .set(to: 1_234_567_000),
+                        using: dependencies
+                    )
+                    .refundingStatus
+            }
+
+            // MARK: -- is pending while the latest payment is Apple's
+            it("is pending while the latest payment is Apple's") {
+                expect(refundingStatus(latestPaymentFrom: .iOS)).to(equal(.refunding))
+            }
+
+            // MARK: -- is ignored once another store's payment is the latest
+            it("is ignored once another store's payment is the latest") {
+                expect(refundingStatus(latestPaymentFrom: .android)).to(equal(.notRefunding))
+            }
+
+            // MARK: -- is ignored for a store-less grant
+            it("is ignored for a store-less grant") {
+                expect(refundingStatus(latestPaymentFrom: .nonStore(slug: "stf"))).to(equal(.notRefunding))
+            }
+        }
+
         // MARK: - a StoreKit transaction
         describe("a StoreKit transaction") {
             let ownToken: UUID = UUID()

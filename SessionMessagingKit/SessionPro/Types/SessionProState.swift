@@ -237,9 +237,15 @@ internal extension SessionPro.State {
                 case .useActual:
                     /// Refund-pending is config-synced state now (not a per-payment backend field); the
                     /// manager reads `user_profile_get_refund_requested` into `refundRequestedTimestampSeconds`.
+                    ///
+                    /// Only Apple's refund sheet sets the flag, and it is one per account rather than per payment, so
+                    /// it is honoured only while the latest payment is Apple's. Once another provider's payment is
+                    /// the latest, the pending refund is not for the plan on screen. No payment item yet counts as
+                    /// Apple's, as it does for the platform everywhere else.
                     return SessionPro.RefundingStatus(
                         finalStatus == .active &&
-                        finalRefundRequestedTimestampSeconds > 0
+                        finalRefundRequestedTimestampSeconds > 0 &&
+                        finalOriginatingPlatform == .iOS
                     )
             }
         }()
