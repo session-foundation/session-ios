@@ -165,14 +165,18 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                         }
                     )
                     
-                case .update(let currentPlan, let expiredOn, originatingPlatform: .android, let isAutoRenewing, _, _):
+                /// Anything not bought through the App Store, including a store-less grant, can only be changed where it
+                /// came from, so it gets the "signed up elsewhere" screen as on Android and Desktop. Letting a grant
+                /// fall through would offer an App Store subscription on top of it, or copy for someone without Pro.
+                case .update(let currentPlan, let expiredOn, let originatingPlatform, let isAutoRenewing, _, _)
+                    where originatingPlatform != .iOS:
                     UpdatePlanNonOriginatingPlatformContent(
                         currentPlan: currentPlan,
                         currentPlanExpiredOn: expiredOn,
                         isAutoRenewing: isAutoRenewing,
-                        originatingPlatform: .android,
+                        originatingPlatform: originatingPlatform,
                         openPlatformStoreWebsiteAction: {
-                            openUrl(SNUIKit.proClientPlatformStringProvider(for: .android).updateSubscriptionUrl)
+                            openUrl(SNUIKit.proClientPlatformStringProvider(for: originatingPlatform).updateSubscriptionUrl)
                         }
                     )
                     
