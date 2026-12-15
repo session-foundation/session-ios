@@ -75,6 +75,11 @@ class SessionProGateSpec: AsyncSpec {
             manager = SessionProManager(using: dependencies)
         }
 
+        /// Sends to another contact unless told otherwise, since Note to Self is the one destination treated differently
+        func attach(message: Message, destination: Message.Destination = .contact(publicKey: otherProfile.id)) -> Message {
+            return manager.attachProInfoIfNeeded(message: message, destination: destination)
+        }
+
         // MARK: - the Session Pro gate
         describe("the Session Pro gate") {
             // MARK: -- when Session Pro is disabled
@@ -319,7 +324,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- attaches it to a visible message carrying our profile
                 it("attaches it to a visible message carrying our profile") {
-                    let message: Message = manager.attachProInfoIfNeeded(
+                    let message: Message = attach(
                         message: VisibleMessage(text: "Test", profile: VisibleMessage.VMProfile(profile: ourProfile))
                     )
 
@@ -329,7 +334,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- attaches it to a message request response carrying our profile
                 it("attaches it to a message request response carrying our profile") {
-                    let message: Message = manager.attachProInfoIfNeeded(
+                    let message: Message = attach(
                         message: MessageRequestResponse(
                             isApproved: true,
                             profile: VisibleMessage.VMProfile(profile: ourProfile)
@@ -342,7 +347,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- writes it into a group update carrying our profile
                 it("writes it into a group update carrying our profile") {
-                    let message: Message = manager.attachProInfoIfNeeded(
+                    let message: Message = attach(
                         message: GroupUpdateInviteResponseMessage(
                             isApproved: true,
                             profile: VisibleMessage.VMProfile(profile: ourProfile)
@@ -379,7 +384,7 @@ class SessionProGateSpec: AsyncSpec {
 
                     // MARK: ------ attaches nothing to a visible message carrying our profile
                     it("attaches nothing to a visible message carrying our profile") {
-                        let message: Message = manager.attachProInfoIfNeeded(
+                        let message: Message = attach(
                             message: VisibleMessage(text: "Test", profile: VisibleMessage.VMProfile(profile: badgeOffProfile))
                         )
 
@@ -390,7 +395,7 @@ class SessionProGateSpec: AsyncSpec {
 
                     // MARK: ------ attaches nothing to a group update carrying our profile
                     it("attaches nothing to a group update carrying our profile") {
-                        let message: Message = manager.attachProInfoIfNeeded(
+                        let message: Message = attach(
                             message: GroupUpdateInviteResponseMessage(
                                 isApproved: true,
                                 profile: VisibleMessage.VMProfile(profile: badgeOffProfile)
@@ -403,7 +408,7 @@ class SessionProGateSpec: AsyncSpec {
 
                     // MARK: ------ attaches the proof to a longer message, without profile features
                     it("attaches the proof to a longer message, without profile features") {
-                        let message: Message = manager.attachProInfoIfNeeded(
+                        let message: Message = attach(
                             message: VisibleMessage(
                                 text: String(repeating: "a", count: (SessionPro.CharacterLimit + 1)),
                                 profile: VisibleMessage.VMProfile(profile: badgeOffProfile)
@@ -418,7 +423,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- attaches only the message features to a longer message without a profile
                 it("attaches only the message features to a longer message without a profile") {
-                    let message: Message = manager.attachProInfoIfNeeded(
+                    let message: Message = attach(
                         message: VisibleMessage(text: String(repeating: "a", count: (SessionPro.CharacterLimit + 1)))
                     )
 
@@ -429,16 +434,39 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- attaches nothing to a short visible message without a profile
                 it("attaches nothing to a short visible message without a profile") {
-                    let message: Message = manager.attachProInfoIfNeeded(message: VisibleMessage(text: "Test"))
+                    let message: Message = attach(message: VisibleMessage(text: "Test"))
 
                     expect(message.proProof).to(beNil())
                     expect(message.proMessageFeatures).to(beNil())
                     expect(message.proProfileFeatures).to(beNil())
                 }
 
+                // MARK: ---- attaches the profile features to a message to Note to Self
+                it("attaches the profile features to a message to Note to Self") {
+                    let message: Message = attach(
+                        message: VisibleMessage(text: "Test"),
+                        destination: .contact(publicKey: ourProfile.id)
+                    )
+
+                    expect(message.proProof).toNot(beNil())
+                    expect(message.proMessageFeatures).to(equal(SessionPro.MessageFeatures.none))
+                    expect(message.proProfileFeatures).to(equal(.proBadge))
+                }
+
+                // MARK: ---- attaches nothing to a control message to Note to Self
+                it("attaches nothing to a control message to Note to Self") {
+                    let message: Message = attach(
+                        message: DataExtractionNotification(kind: .screenshot),
+                        destination: .contact(publicKey: ourProfile.id)
+                    )
+
+                    expect(message.proProof).to(beNil())
+                    expect(message.proProfileFeatures).to(beNil())
+                }
+
                 // MARK: ---- attaches nothing to a control message without a profile
                 it("attaches nothing to a control message without a profile") {
-                    let message: Message = manager.attachProInfoIfNeeded(
+                    let message: Message = attach(
                         message: DataExtractionNotification(kind: .screenshot)
                     )
 
@@ -449,7 +477,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- removes Pro data an earlier encode left on a message that no longer qualifies
                 it("removes Pro data an earlier encode left on a message that no longer qualifies") {
-                    let message: Message = manager.attachProInfoIfNeeded(
+                    let message: Message = attach(
                         message: VisibleMessage(
                             text: "Test",
                             proProof: Network.SessionPro.ProProof(expiryUnixTimestampSeconds: 2_000_000_000),
@@ -464,7 +492,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- attaches nothing to a read receipt
                 it("attaches nothing to a read receipt") {
-                    let message: Message = manager.attachProInfoIfNeeded(message: ReadReceipt(timestamps: [1]))
+                    let message: Message = attach(message: ReadReceipt(timestamps: [1]))
 
                     expect(message.proProof).to(beNil())
                     expect(message.proMessageFeatures).to(beNil())
@@ -473,7 +501,7 @@ class SessionProGateSpec: AsyncSpec {
 
                 // MARK: ---- attaches nothing to a typing indicator
                 it("attaches nothing to a typing indicator") {
-                    let message: Message = manager.attachProInfoIfNeeded(message: TypingIndicator(kind: .started))
+                    let message: Message = attach(message: TypingIndicator(kind: .started))
 
                     expect(message.proProof).to(beNil())
                     expect(message.proMessageFeatures).to(beNil())

@@ -469,19 +469,30 @@ public actor SessionProManager: SessionProManagerType {
         return updatedFeatures
     }
     
-    nonisolated public func attachProInfoIfNeeded(message: Message) -> Message {
+    nonisolated public func attachProInfoIfNeeded(message: Message, destination: Message.Destination) -> Message {
         /// Pro data goes only on a message that uses a Pro message feature (a longer message) or that carries our profile, which
         /// is what the profile features describe. Any other message would only tell the recipient about the sender's Pro state,
         /// and its rotating-key signature would do the same, because `encodedMessage` signs with the rotating key whenever
         /// features are set.
         ///
         /// The profile must already be attached when this runs, which the send paths do before encoding. A sync copy scheduled
-        /// after a send is the message that send encoded, so it keeps the profile attached then. A message to Note to Self
-        /// carries no profile.
+        /// after a send is the message that send encoded, so it keeps the profile attached then.
+        ///
+        /// A message to Note to Self is sent without the profile, because our own devices read it from config, but it is still
+        /// shown with our badge, so a message type that would carry the profile anywhere else counts as carrying it there.
         let featuresForMessage: SessionPro.FeaturesForMessage = messageFeatures(
             for: ((message as? VisibleMessage)?.text ?? "")
         )
-        let carriesProfile: Bool = ((message as? MessageWithProfile)?.profile != nil)
+        let isNoteToSelf: Bool = {
+            guard case .contact(let publicKey) = destination else { return false }
+
+            return (publicKey == syncState.dependencies[cache: .general].sessionId.hexString)
+        }()
+        let carriesProfile: Bool = {
+            guard let messageWithProfile: MessageWithProfile = (message as? MessageWithProfile) else { return false }
+
+            return (messageWithProfile.profile != nil || isNoteToSelf)
+        }()
         let profileFeatures: SessionPro.ProfileFeatures = (carriesProfile ? syncState.state.profileFeatures : .none)
 
         /// A message can reach this with Pro data from an earlier encode, for example a sync copy. Clearing it first means the
@@ -2669,7 +2680,7 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     nonisolated func profileFeatures(for profile: Profile?) -> SessionPro.ProfileFeatures
     nonisolated func messageProFeatureList(_ features: SessionPro.MessageFeatures) -> SessionPro.MessageFeatures
     nonisolated func profileProFeatureList(_ features: SessionPro.ProfileFeatures) -> SessionPro.ProfileFeatures
-    nonisolated func attachProInfoIfNeeded(message: Message) -> Message
+    nonisolated func attachProInfoIfNeeded(message: Message, destination: Message.Destination) -> Message
     func sessionProExpiringCTAInfo() async -> (variant: ProCTAModal.Variant, paymentFlow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow, planInfo: [SessionProPaymentScreenContent.SessionProPlanInfo])?
     
     // MARK: - State Management
