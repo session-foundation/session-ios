@@ -334,6 +334,7 @@
 		B8FF8DAF25C0D00F004D1F22 /* SessionUtilitiesKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C3C2A679255388CC00C340D1 /* SessionUtilitiesKit.framework */; };
 		B9EB5ABD1884C002007CBB57 /* MessageUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B9EB5ABC1884C002007CBB57 /* MessageUI.framework */; };
 		BFDDC4F9F3F9F3D7582858B0 /* GetProStatusResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25F58B94BEC98FEA256CE42F /* GetProStatusResponse.swift */; };
+		A1B2C3D4E5F60718293A4B5C /* GetPaymentDetailsResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F1E2D3C4B5A69788796A5B4 /* GetPaymentDetailsResponse.swift */; };
 		C300A5D32554B05A00555489 /* TypingIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C300A5D22554B05A00555489 /* TypingIndicator.swift */; };
 		C300A5F22554B09800555489 /* MessageSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = C300A5F12554B09800555489 /* MessageSender.swift */; };
 		C300A60D2554B31900555489 /* Logging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C2A5CE2553860700C340D1 /* Logging.swift */; };
@@ -1816,6 +1817,7 @@
 
 /* Begin PBXFileReference section */
 		25F58B94BEC98FEA256CE42F /* GetProStatusResponse.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GetProStatusResponse.swift; sourceTree = "<group>"; };
+		0F1E2D3C4B5A69788796A5B4 /* GetPaymentDetailsResponse.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GetPaymentDetailsResponse.swift; sourceTree = "<group>"; };
 		3430FE171F7751D4000EC51B /* GiphyAPI.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = GiphyAPI.swift; sourceTree = "<group>"; };
 		34661FB720C1C0D60056EDD6 /* message_sent.aiff */ = {isa = PBXFileReference; lastKnownFileType = audio.aiff; name = message_sent.aiff; path = Session/Meta/AudioFiles/message_sent.aiff; sourceTree = SOURCE_ROOT; };
 		346B66301F4E29B200E5122F /* CropScaleImageViewController.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CropScaleImageViewController.swift; sourceTree = "<group>"; };
@@ -4819,6 +4821,7 @@
 				FD0F85742EA83D49004E0B98 /* GenerateProProofResponse.swift */,
 				FD360EC22ECD239D0050CAF4 /* GetProRevocationsResponse.swift */,
 				25F58B94BEC98FEA256CE42F /* GetProStatusResponse.swift */,
+				0F1E2D3C4B5A69788796A5B4 /* GetPaymentDetailsResponse.swift */,
 			);
 			path = Requests;
 			sourceTree = "<group>";
@@ -7789,6 +7792,7 @@
 				FD2272C42C34E9AA004D8A6C /* BencodeResponse.swift in Sources */,
 				F9FF425211FF600993BD7461 /* ProRequest.swift in Sources */,
 				BFDDC4F9F3F9F3D7582858B0 /* GetProStatusResponse.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* GetPaymentDetailsResponse.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

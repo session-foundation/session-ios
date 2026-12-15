@@ -819,6 +819,103 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - Cancel
+        describe("Cancel") {
+            func offersCancel(
+                status: Network.SessionPro.BackendUserProStatus = .active,
+                autoRenewingInConfig: Bool = true,
+                refundRequested: Bool = false,
+                latestPaymentFrom platform: SessionProUI.ClientPlatform = .iOS
+            ) -> Bool {
+                dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] = .simulate(platform)
+
+                return SessionPro.State.invalid
+                    .with(
+                        status: .set(to: status),
+                        autoRenewingInConfig: .set(to: autoRenewingInConfig),
+                        refundRequestedTimestampSeconds: .set(to: (refundRequested ? 1_234_567_000 : 0)),
+                        using: dependencies
+                    )
+                    .offersCancel
+            }
+
+            /// Synthetic payments, newest first as the backend lists them
+            func payment(
+                provider: String,
+                autoRenewing: Bool,
+                purchasedTimestampMs: UInt64,
+                paymentId: String
+            ) throws -> Network.SessionPro.PaymentItem {
+                return try JSONDecoder().decode(
+                    Network.SessionPro.PaymentItem.self,
+                    from: Data(#"""
+                    {"status":{"redeemed":{}},"plan":{"count":1,"unit":{"month":{}}},
+                    "paymentProvider":{"\#(provider)":{}},"autoRenewing":\#(autoRenewing),
+                    "purchasedTimestampMs":\#(purchasedTimestampMs),"expiryTimestampSeconds":2000000000,
+                    "gracePeriodDurationSeconds":0,"platformRefundExpiryTimestampSeconds":0,"revokedTimestampMs":0,
+                    "paymentId":"\#(paymentId)"}
+                    """#.utf8)
+                )
+            }
+
+            // MARK: -- is offered while the account renews
+            it("is offered while the account renews") {
+                expect(offersCancel()).to(beTrue())
+            }
+
+            // MARK: -- is offered for a grant on top of a renewing store plan
+            it("is offered for a grant on top of a renewing store plan") {
+                expect(offersCancel(latestPaymentFrom: .nonStore(slug: "stf"))).to(beTrue())
+            }
+
+            // MARK: -- is not offered once the account stops renewing
+            it("is not offered once the account stops renewing") {
+                expect(offersCancel(autoRenewingInConfig: false)).to(beFalse())
+                expect(offersCancel(autoRenewingInConfig: false, latestPaymentFrom: .nonStore(slug: "stf"))).to(beFalse())
+            }
+
+            // MARK: -- is not offered while a refund is pending
+            it("is not offered while a refund is pending") {
+                expect(offersCancel(refundRequested: true)).to(beFalse())
+            }
+
+            // MARK: -- is not offered without active access
+            it("is not offered without active access") {
+                expect(offersCancel(status: .expired)).to(beFalse())
+            }
+
+            // MARK: -- picks the newest renewing store payment past a grant
+            it("picks the newest renewing store payment past a grant") {
+                let items: [Network.SessionPro.PaymentItem] = [
+                    try payment(provider: "stf", autoRenewing: false, purchasedTimestampMs: 4000, paymentId: "grant"),
+                    try payment(provider: "playStore", autoRenewing: true, purchasedTimestampMs: 3000, paymentId: "google"),
+                    try payment(provider: "appStore", autoRenewing: true, purchasedTimestampMs: 2000, paymentId: "apple")
+                ]
+
+                expect(SessionPro.renewingStorePayment(in: items)?.paymentId).to(equal("google"))
+            }
+
+            // MARK: -- skips a store payment that no longer renews
+            it("skips a store payment that no longer renews") {
+                let items: [Network.SessionPro.PaymentItem] = [
+                    try payment(provider: "appStore", autoRenewing: false, purchasedTimestampMs: 3000, paymentId: "lapsed"),
+                    try payment(provider: "appStore", autoRenewing: true, purchasedTimestampMs: 2000, paymentId: "apple")
+                ]
+
+                expect(SessionPro.renewingStorePayment(in: items)?.paymentId).to(equal("apple"))
+            }
+
+            // MARK: -- finds nothing when only grants or lapsed plans are listed
+            it("finds nothing when only grants or lapsed plans are listed") {
+                let items: [Network.SessionPro.PaymentItem] = [
+                    try payment(provider: "stf", autoRenewing: true, purchasedTimestampMs: 3000, paymentId: "grant"),
+                    try payment(provider: "playStore", autoRenewing: false, purchasedTimestampMs: 2000, paymentId: "google")
+                ]
+
+                expect(SessionPro.renewingStorePayment(in: items)).to(beNil())
+            }
+        }
+
         // MARK: - a StoreKit transaction
         describe("a StoreKit transaction") {
             let ownToken: UUID = UUID()

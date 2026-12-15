@@ -79,6 +79,12 @@ public extension SessionPro {
         ///
         /// No payment item, or an unset expiry, means no window: refunds then go through Session Support. So does a
         /// store-less grant, which has no store to take a refund whatever its window says.
+        /// Whether Manage Pro offers Cancel. Config `A` says the account renews, which a grant alone never does, so this
+        /// needs no store check: a grant on top of a renewing store plan still offers it, and the tap finds that plan.
+        public var offersCancel: Bool {
+            status == .active && refundingStatus == .notRefunding && autoRenewingInConfig
+        }
+
         public func isWithinQuickRefundWindow(atTimestampSeconds nowSeconds: UInt64) -> Bool {
             guard
                 originatingPlatform.hasStore,

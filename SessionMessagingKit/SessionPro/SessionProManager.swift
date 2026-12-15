@@ -121,6 +121,20 @@ public enum SessionPro {
 
         return (revocationDate == nil ? .ownPurchase : .ownRevokedPurchase)
     }
+
+    /// Returns the newest payment in `items` whose store subscription renews, which is where the account's renewal is
+    /// cancelled when the latest payment is a grant. A grant extends the account without renewing, so it is never the one.
+    static func renewingStorePayment(
+        in items: [Network.SessionPro.PaymentItem]
+    ) -> Network.SessionPro.PaymentItem? {
+        /// `max(by:)` keeps the first of equal timestamps, and the backend lists newest first
+        return items
+            .filter { item in
+                item.autoRenewing &&
+                (item.paymentProvider == .appStore || item.paymentProvider == .playStore)
+            }
+            .max(by: { $0.purchasedTimestampMs < $1.purchasedTimestampMs })
+    }
 }
 
 // MARK: - SessionProManager
@@ -1915,6 +1929,89 @@ public actor SessionProManager: SessionProManagerType {
         try? await refreshProState(immediate: true)
     }
     
+    /// Finds the store subscription that renews the account when the latest payment names no store: it is a grant on top
+    /// of a store plan, or no status response has named it yet. StoreKit on this device answers first, since it needs no
+    /// network; otherwise the newest page of the payment history names it.
+    ///
+    /// - Returns: The store whose cancel screen fits, and whether this device's Apple ID did not buy it, or `nil` when
+    ///   neither source can say.
+    public func renewingStoreSubscription() async -> (originatingPlatform: SessionProUI.ClientPlatform, isNonOriginatingAccount: Bool)? {
+        let state: SessionPro.State = syncState.state
+
+        if await storeKitHasRenewingSubscription(in: state.entitledTransactions) {
+            return (.iOS, false)
+        }
+
+        do {
+            let response: Network.SessionPro.GetPaymentDetailsResponse = try await Network.SessionPro
+                .getPaymentDetails(
+                    masterKeyPair: try dependencies[singleton: .crypto].tryGenerate(.sessionProMasterKeyPair()),
+                    limit: 20,
+                    using: dependencies
+                )
+                .send(using: dependencies)
+
+            guard response.header.isSuccess else {
+                let diagnostic: String = (response.header.error ?? response.header.errorCode ?? "unknown error")
+                Log.error(.sessionPro, "Failed to retrieve payment details due to error(s): \(diagnostic)")
+                return nil
+            }
+            guard let item: Network.SessionPro.PaymentItem = SessionPro.renewingStorePayment(in: response.items) else {
+                return nil
+            }
+
+            let entitledTransactionIds: Set<String> = Set(state.entitledTransactions.map { "\($0.id)" })
+            let isNonOriginatingAccount: Bool = (
+                item.paymentProvider == .appStore &&
+                !entitledTransactionIds.contains(item.appleTransactionId ?? "")
+            )
+
+            return (SessionProUI.ClientPlatform(item.paymentProvider), isNonOriginatingAccount)
+        }
+        catch {
+            Log.error(.sessionPro, "Failed to retrieve payment details: \(error)")
+            return nil
+        }
+    }
+
+    /// An entitlement alone is not enough: a cancelled subscription stays entitled until it expires, while a renewing store
+    /// plan of the same account elsewhere is the one to cancel.
+    private func storeKitHasRenewingSubscription(in entitledTransactions: [Transaction]) async -> Bool {
+        guard
+            let ownAccountToken: UUID = try? dependencies[singleton: .crypto]
+                .tryGenerate(.sessionProAppleAccountToken())
+        else { return false }
+
+        for transaction in entitledTransactions {
+            let ownership: SessionPro.TransactionOwnership = SessionPro.transactionOwnership(
+                appAccountToken: transaction.appAccountToken,
+                productId: transaction.productID,
+                revocationDate: transaction.revocationDate,
+                ownAccountToken: ownAccountToken
+            )
+
+            guard
+                ownership == .ownPurchase,
+                let groupId: String = transaction.subscriptionGroupID,
+                let statuses: [Product.SubscriptionInfo.Status] = try? await Product.SubscriptionInfo.status(for: groupId)
+            else { continue }
+
+            let isRenewing: Bool = statuses.contains { status in
+                guard
+                    case .verified(let statusTransaction) = status.transaction,
+                    statusTransaction.appAccountToken == ownAccountToken,
+                    case .verified(let renewalInfo) = status.renewalInfo
+                else { return false }
+
+                return renewalInfo.willAutoRenew
+            }
+
+            if isRenewing { return true }
+        }
+
+        return false
+    }
+
     @MainActor public func requestRefund(scene: UIWindowScene) async throws {
         let currentState: SessionPro.State = await stateStream.getCurrent()
 
@@ -2742,6 +2839,7 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     func refreshProState(immediate: Bool, forceLoadingState: Bool) async throws
     @MainActor func requestRefund(scene: UIWindowScene) async throws
     @MainActor func cancelPro(scene: UIWindowScene) async throws
+    func renewingStoreSubscription() async -> (originatingPlatform: SessionProUI.ClientPlatform, isNonOriginatingAccount: Bool)?
 }
 
 public extension SessionProManagerType {

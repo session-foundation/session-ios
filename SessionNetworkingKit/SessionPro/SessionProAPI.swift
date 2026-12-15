@@ -82,6 +82,39 @@ public extension Network.SessionPro {
         .map { _, data in GetProStatusResponse(parsing: data) }
     }
 
+    /// Fetches the newest page of the account's payment history, newest first.
+    static func getPaymentDetails(
+        masterKeyPair: KeyPair,
+        limit: UInt32,
+        using dependencies: Dependencies
+    ) throws -> Network.PreparedRequest<GetPaymentDetailsResponse> {
+        let masterPrivateKey: [UInt8] = masterKeyPair.secretKey
+        let timestampSeconds: Int64 = Int64(dependencies.networkOffsetTimestampMs() / 1000)
+        let proRequest: ProRequest = try ProRequest {
+            session_pro_backend_get_payment_details_request_build(
+                masterPrivateKey,
+                masterPrivateKey.count,
+                timestampSeconds,
+                limit,
+                nil
+            )
+        }
+
+        return try Network.PreparedRequest(
+            request: try Request<Data, Endpoint>(
+                method: .post,
+                endpoint: proRequest.endpoint,
+                headers: [.contentType: proRequest.contentType],
+                body: proRequest.body,
+                overallTimeout: Network.defaultTimeout,
+                using: dependencies
+            ),
+            responseType: Data.self,
+            using: dependencies
+        )
+        .map { _, data in GetPaymentDetailsResponse(parsing: data) }
+    }
+
     static func getProRevocations(
         ticket: Int64,
         using dependencies: Dependencies

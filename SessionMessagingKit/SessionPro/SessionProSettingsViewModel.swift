@@ -29,7 +29,11 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
     /// This value is the current state of the view
     @MainActor @Published private(set) var internalState: State
     private var observationTask: Task<Void, Never>?
-    
+
+    /// The lookup for the renewing store plan behind a Cancel tap. It can wait on the network, so a second tap while it runs
+    /// opens no second screen.
+    @MainActor private var cancelTargetTask: Task<Void, Never>?
+
     // MARK: - Initialization
     
     @MainActor public init(
@@ -1128,13 +1132,7 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                 
                 /// Shown from config `A` alone, so the row is the same online, offline, loading or after a failed fetch, and a
                 /// renewing subscriber always has a way to cancel. Where the tap leads is decided when it is tapped.
-                ///
-                /// A store-less grant has nothing to cancel through. It never renews on its own, but beside a renewing store plan
-                /// it can still be the latest payment, and its cancel screen would then name it and open nothing.
-                if
-                    state.proState.autoRenewingInConfig,
-                    state.proState.originatingPlatform.hasStore
-                {
+                if state.proState.offersCancel {
                     renewingItems.append(
                         SessionListScreenContent.ListItemInfo(
                             id: .cancelPlan,
@@ -1438,8 +1436,16 @@ extension SessionProSettingsViewModel {
         /// A mocked originating platform stands in for the response's provider
         if case .simulate = dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] { return false }
 
+        guard state.proState.loadingState != .success else { return false }
+
+        showStatusModal(state: state, from: item)
+        return true
+    }
+
+    /// The modal the Update row shows while the status is pending: loading while a fetch runs, otherwise the error with its
+    /// Retry and Support buttons.
+    @MainActor private func showStatusModal(state: State, from item: ListItem) {
         switch state.proState.loadingState {
-            case .success: return false
             case .loading:
                 showLoadingModal(
                     from: item,
@@ -1447,7 +1453,7 @@ extension SessionProSettingsViewModel {
                     description: "proAccessLoadingDescription".localized()
                 )
 
-            case .error:
+            case .success, .error:
                 showErrorModal(
                     from: item,
                     title: "proAccessError".localized(),
@@ -1455,20 +1461,64 @@ extension SessionProSettingsViewModel {
                         .localizedFormatted(baseFont: .systemFont(ofSize: Values.smallFontSize))
                 )
         }
-
-        return true
     }
 
     @MainActor func cancelPlan(state: State) {
-        guard !showStatusModalIfStoreUnknown(state: state, from: .cancelPlan) else { return }
+        /// A store payment names where its subscription is cancelled. Otherwise the latest payment is a grant on top of a
+        /// renewing store plan, or no status response has named it yet, so the renewing plan is looked for before falling
+        /// back to the status modal. A mocked platform stands in for the response's provider.
+        let isMockedPlatform: Bool = {
+            if case .simulate = dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] { return true }
 
+            return false
+        }()
+
+        guard
+            isMockedPlatform ||
+            (state.proState.latestPaymentItem != nil && state.proState.originatingPlatform.hasStore)
+        else {
+            guard cancelTargetTask == nil else { return }
+
+            cancelTargetTask = Task { [weak self, dependencies] in
+                let target = await dependencies[singleton: .sessionProManager].renewingStoreSubscription()
+
+                await MainActor.run {
+                    self?.cancelTargetTask = nil
+
+                    guard let target else {
+                        self?.showStatusModal(state: state, from: .cancelPlan)
+                        return
+                    }
+
+                    self?.showCancelScreen(
+                        state: state,
+                        originatingPlatform: target.originatingPlatform,
+                        isNonOriginatingAccount: target.isNonOriginatingAccount
+                    )
+                }
+            }
+            return
+        }
+
+        showCancelScreen(
+            state: state,
+            originatingPlatform: state.proState.originatingPlatform,
+            isNonOriginatingAccount: (state.proState.originatingAccount == .nonOriginatingAccount)
+        )
+    }
+
+    @MainActor private func showCancelScreen(
+        state: State,
+        originatingPlatform: SessionProUI.ClientPlatform,
+        isNonOriginatingAccount: Bool
+    ) {
         let viewController: SessionHostingViewController = SessionHostingViewController(
             rootView: SessionProPaymentScreen(
                 viewModel: SessionProPaymentScreenContent.ViewModel(
                     dataModel: SessionProPaymentScreenContent.DataModel(
                         flow: .cancel(
-                            originatingPlatform: state.proState.originatingPlatform,
-                            isNonOriginatingAccount: (state.proState.originatingAccount == .nonOriginatingAccount)
+                            originatingPlatform: originatingPlatform,
+                            isNonOriginatingAccount: isNonOriginatingAccount
                         ),
                         plans: state.proState.plans.map { SessionProPaymentScreenContent.SessionProPlanInfo(plan: $0) }
                     ),
