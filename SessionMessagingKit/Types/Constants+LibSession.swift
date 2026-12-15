@@ -35,18 +35,16 @@ public extension Constants {
         /// A provider with no store behind it: the Foundation's out-of-band grant, and any slug this build
         /// does not recognise.
         ///
-        /// **Note:** Every display field is empty on purpose. An out-of-band grant has no device, no store
-        /// and no store account, so there is no correct value to put in "On your ___ device" - and the
-        /// wrong-but-plausible value is the bug this exists to remove. libsession documents `stf` as having
-        /// no applicable URLs, so the URL fields come back NULL and map to empty here too, which is what
-        /// stops the screen offering a store link there is no store for. The user-facing wording is a copy
-        /// decision that has not been made yet; when it is, this gains `pro_provider_<slug>_*` translations
-        /// like the two above.
+        /// **Note:** Each display field resolves the way Android resolves it: the `pro_provider_stf_*`
+        /// translation where one exists, else the raw slug. Only `platform` has a translation, so the
+        /// other fields read "stf". libsession documents `stf` as having no applicable URLs, so the URL
+        /// fields come back NULL and map to empty. A slug this build does not recognise also lands here
+        /// and so reads as `stf`, because `ClientPlatform` does not carry the slug through to the UI.
         public static let nonStore: Info = Info(
-            device: "",
-            store: "",
-            platform: "",
-            platformAccount: "",
+            device: providerString("stf", "device", fallback: "stf"),                           // stringlint:ignore
+            store: providerString("stf", "store", fallback: "stf"),                             // stringlint:ignore
+            platform: providerString("stf", "platform", fallback: "stf"),                       // stringlint:ignore
+            platformAccount: providerString("stf", "account", fallback: "stf"),                 // stringlint:ignore
             urls: session_pro_backend_get_provider_urls("stf")                                   // stringlint:ignore
         )
 

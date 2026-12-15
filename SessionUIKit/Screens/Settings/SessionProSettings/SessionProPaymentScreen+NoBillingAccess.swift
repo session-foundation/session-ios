@@ -48,11 +48,11 @@ struct NoBillingAccessContent: View {
                 ),
                 ApproachCell.Info(
                     title: "onPlatformWebsite"
-                        .put(key: "platform", value: (originatingPlatform == .iOS ? originatingPlatform.platform : originatingPlatform.store))
+                        .put(key: "platform", value: originatingPlatform.platformDisplayName)
                         .localized(),
                     description: "proAccessRenewPlatformWebsite"
                         .put(key: "platform_account", value: originatingPlatform.platformAccount)
-                        .put(key: "platform", value: (originatingPlatform == .iOS ? originatingPlatform.platform : originatingPlatform.store))
+                        .put(key: "platform", value: originatingPlatform.platformDisplayName)
                         .localizedFormatted(Fonts.Body.baseRegular),
                     variant: .website
                 )
@@ -141,7 +141,7 @@ struct NoBillingAccessContent: View {
                 } label: {
                     Text(
                         "openPlatformStoreWebsite"
-                            .put(key: "platform_store", value: (originatingPlatform == .iOS ? originatingPlatform.platform : originatingPlatform.store))
+                            .put(key: "platform_store", value: originatingPlatform.platformDisplayName)
                             .localized()
                     )
                     .font(.Body.largeRegular)

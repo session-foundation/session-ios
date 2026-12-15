@@ -537,7 +537,7 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
     }
 
     /// **Note:** `.nonStore` cannot use `description` like the others — that resolves to the provider's
-    /// display name, which is deliberately empty here, and an unlabelled row would make the mock unusable.
+    /// device name, which for a store-less provider is the bare slug and would not say what the mock does.
     /// This is a developer-facing label for the debug menu, not user-facing copy.
     public var title: String {
         switch self {

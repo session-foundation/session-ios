@@ -314,6 +314,17 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a store-less payment provider
+        describe("a store-less payment provider") {
+            // MARK: -- names its platform from its translation and every other field by its slug
+            it("names its platform from its translation and every other field by its slug") {
+                expect(Constants.PaymentProvider.nonStore.platform).to(equal("Session Technology Foundation"))
+                expect(Constants.PaymentProvider.nonStore.device).to(equal("stf"))
+                expect(Constants.PaymentProvider.nonStore.store).to(equal("stf"))
+                expect(Constants.PaymentProvider.nonStore.platformAccount).to(equal("stf"))
+            }
+        }
+
         // MARK: - a StoreKit transaction
         describe("a StoreKit transaction") {
             let ownToken: UUID = UUID()

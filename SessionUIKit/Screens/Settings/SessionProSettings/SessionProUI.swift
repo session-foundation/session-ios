@@ -176,15 +176,19 @@ public extension SessionProUI {
         /// provider slug this build does not recognise.
         ///
         /// **Note:** Named for the property the UI actually branches on rather than for a provider, because
-        /// every screen asking this is asking "is there a store to send them to". There is no device, store
-        /// or store account behind it, so `device`/`store`/`platform`/`platformAccount` are deliberately
-        /// empty rather than borrowed from the running device - attributing an out-of-band grant to Apple
-        /// sends people to a company with no record of the purchase.
+        /// every screen asking this is asking "is there a store to send them to". Its display fields are the
+        /// provider's own rather than borrowed from the running device - attributing an out-of-band grant to
+        /// Apple sends people to a company with no record of the purchase.
         case nonStore
         
         public var device: String { SNUIKit.proClientPlatformStringProvider(for: self).device }
         public var store: String { SNUIKit.proClientPlatformStringProvider(for: self).store }
         public var platform: String { SNUIKit.proClientPlatformStringProvider(for: self).platform }
         public var platformAccount: String { SNUIKit.proClientPlatformStringProvider(for: self).platformAccount }
+
+        /// The name for "on the {platform} website" style copy. Google is named by its store and every other
+        /// provider by its platform, which is the rule Android uses, so the same plan reads the same way on
+        /// both clients.
+        public var platformDisplayName: String { (self == .android ? store : platform) }
     }
 }
