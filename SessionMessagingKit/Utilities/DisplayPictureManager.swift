@@ -80,6 +80,13 @@ public actor DisplayPictureManager {
     private var downloadsToSchedule: Set<DisplayPictureManager.TargetWithTimestamp> = []
     private var scheduleDownloadsTask: Task<Void, Never>?
     
+    /// This stores the urls of pictures that profile updates have replaced while the new picture waits to be downloaded,
+    /// keyed by profile id.
+    ///
+    /// The urls are only held in memory. After a restart the profile shows the placeholder until its download completes, and
+    /// `GarbageCollectionJob` removes the old file because nothing in the database references it.
+    nonisolated private let replacedProfilePictureUrls: ReplacedProfilePictureUrls = ReplacedProfilePictureUrls()
+    
     // MARK: - Initalization
     
     init(using dependencies: Dependencies) {
@@ -200,6 +207,78 @@ public actor DisplayPictureManager {
     
     private func clearScheduledDownloadTask() {
         scheduleDownloadsTask = nil
+    }
+    
+    // MARK: - Replaced Profile Pictures
+    
+    /// Returns the path of the picture to show for a profile. This is its current picture once that is on disk, otherwise the
+    /// picture it replaced while the new one waits to be downloaded. Downloads can stay queued for a long time, so showing the
+    /// placeholder in the meantime would hide a picture we still have.
+    nonisolated public func displayPath(profileId: String, url: String?) -> String? {
+        let fileManager: FileManagerType = dependencies[singleton: .fileManager]
+        
+        if let path: String = try? path(for: url), fileManager.fileExists(atPath: path) {
+            return path
+        }
+        
+        guard
+            let replacedPath: String = try? path(for: replacedProfilePictureUrls.url(for: profileId)),
+            fileManager.fileExists(atPath: replacedPath)
+        else { return nil }
+        
+        return replacedPath
+    }
+    
+    /// This is called when a profile update changes the picture from `oldUrl` to `newUrl`. If the new picture still has to be
+    /// downloaded then the old one is kept to show until it arrives, otherwise the old one is removed straight away.
+    nonisolated public func profilePictureChanged(profileId: String, from oldUrl: String?, to newUrl: String) {
+        let fileManager: FileManagerType = dependencies[singleton: .fileManager]
+        let fileExists: (String?) -> Bool = { url in
+            ((try? self.path(for: url)).map { fileManager.fileExists(atPath: $0) } ?? false)
+        }
+        
+        guard !fileExists(newUrl) else {
+            removeReplacedProfilePicture(profileId: profileId, currentUrl: newUrl)
+            
+            if let oldUrl, oldUrl != newUrl {
+                removePictureFile(url: oldUrl)
+            }
+            return
+        }
+        
+        /// If the old picture was itself still downloading then the picture already kept is still the newest one we can show.
+        guard let oldUrl, fileExists(oldUrl) else { return }
+        
+        if let previousUrl: String = replacedProfilePictureUrls.set(oldUrl, for: profileId), previousUrl != oldUrl {
+            removePictureFile(url: previousUrl)
+        }
+    }
+    
+    /// Stops keeping the replaced picture for a profile once its new picture has downloaded or it no longer has one. The file
+    /// is removed unless the profile has gone back to that picture.
+    nonisolated public func removeReplacedProfilePicture(profileId: String, currentUrl: String?) {
+        guard
+            let replacedUrl: String = replacedProfilePictureUrls.set(nil, for: profileId),
+            replacedUrl != currentUrl
+        else { return }
+        
+        removePictureFile(url: replacedUrl)
+    }
+    
+    /// Returns the paths of the replaced pictures which are still being shown, so garbage collection can keep them.
+    nonisolated public func replacedProfilePicturePaths() -> Set<String> {
+        return Set(replacedProfilePictureUrls.allUrls.compactMap { try? path(for: $0) })
+    }
+    
+    nonisolated private func removePictureFile(url: String) {
+        guard let path: String = try? path(for: url) else { return }
+        
+        try? dependencies[singleton: .fileManager].removeItem(atPath: path)
+        Task.detached(priority: .low) { [dependencies] in
+            await dependencies[singleton: .imageDataManager].removeImage(
+                identifier: ImageDataManager.DataSource.url(URL(fileURLWithPath: path)).identifier
+            )
+        }
     }
     
     // MARK: - Uploading
@@ -433,6 +512,31 @@ public actor DisplayPictureManager {
         }
         
         return (downloadUrl, finalFilePath, encryptionKey)
+    }
+}
+
+// MARK: - ReplacedProfilePictureUrls
+
+/// This store is read synchronously while the UI renders, so it is guarded by a lock rather than by the
+/// `DisplayPictureManager` actor.
+private final class ReplacedProfilePictureUrls: @unchecked Sendable {
+    private let lock: NSLock = NSLock()
+    private var urls: [String: String] = [:]
+    
+    var allUrls: [String] { lock.withLock { Array(urls.values) } }
+    
+    func url(for profileId: String) -> String? {
+        return lock.withLock { urls[profileId] }
+    }
+    
+    /// Stores `url` for the profile and returns the url which was previously stored for it.
+    @discardableResult func set(_ url: String?, for profileId: String) -> String? {
+        return lock.withLock {
+            let previousUrl: String? = urls[profileId]
+            urls[profileId] = url
+            
+            return previousUrl
+        }
     }
 }
 

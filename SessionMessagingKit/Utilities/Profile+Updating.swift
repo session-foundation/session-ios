@@ -278,11 +278,16 @@ public extension Profile {
                         db.addProfileEvent(id: publicKey, change: .displayPictureUrl(nil))
                     }
                     
+                    dependencies[singleton: .displayPictureManager].removeReplacedProfilePicture(
+                        profileId: publicKey,
+                        currentUrl: nil
+                    )
+                    
                 case (.contactUpdateTo(let url, let key), false),
                     (.currentUserUpdateTo(let url, let key, _), true):
                     /// The url and key are stored as soon as the update is accepted, even when the file hasn't been downloaded
-                    /// yet (the download is scheduled below and the UI shows a placeholder until it completes). The contacts
-                    /// config pushes them together with `profileLastUpdated`. If they were only stored once the download
+                    /// yet. The download is scheduled below, and the UI keeps showing the old picture until it completes. The
+                    /// contacts config pushes them together with `profileLastUpdated`. If they were only stored once the download
                     /// finished, linked devices would receive this update's timestamp paired with the old picture, and a
                     /// device which only accepts strictly newer profiles would then refuse the message that carries the new
                     /// picture.
@@ -292,19 +297,11 @@ public extension Profile {
                     guard key.count == DisplayPictureManager.encryptionKeySize else { break }
                     
                     if url != profile.displayPictureUrl {
-                        /// Remove the old display picture (since we are replacing it)
-                        if
-                            let existingProfileUrl: String = updatedProfile.displayPictureUrl,
-                            let existingFilePath: String = try? dependencies[singleton: .displayPictureManager]
-                                .path(for: existingProfileUrl)
-                        {
-                            Task.detached(priority: .low) {
-                                await dependencies[singleton: .imageDataManager].removeImage(
-                                    identifier: existingFilePath
-                                )
-                                try? dependencies[singleton: .fileManager].removeItem(atPath: existingFilePath)
-                            }
-                        }
+                        dependencies[singleton: .displayPictureManager].profilePictureChanged(
+                            profileId: publicKey,
+                            from: updatedProfile.displayPictureUrl,
+                            to: url
+                        )
 
                         updatedProfile = updatedProfile.with(displayPictureUrl: .set(to: url))
                         profileChanges.append(Profile.Columns.displayPictureUrl.set(to: url))

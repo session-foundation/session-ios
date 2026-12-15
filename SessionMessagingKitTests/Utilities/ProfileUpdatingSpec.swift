@@ -11,6 +11,7 @@ import Nimble
 
 @testable import SessionNetworkingKit
 @testable import SessionMessagingKit
+@testable import SessionUIKit
 
 /// Covers what a contact's profile update writes into the contacts config when it carries a display picture that has not
 /// been downloaded yet.
@@ -18,6 +19,9 @@ import Nimble
 /// Linked devices compare the config's `profile_updated` timestamp with the one in each incoming message, and some of them
 /// refuse a message whose timestamp is not strictly newer. If the config pairs the new timestamp with the old picture, those
 /// devices refuse the message that carries the new picture and never show it.
+///
+/// It also covers which picture this device shows for the contact while the new picture waits in the download queue, and
+/// when the old picture's file is removed.
 class ProfileUpdatingSpec: AsyncSpec {
     override class func spec() {
         // MARK: Configuration
@@ -45,6 +49,7 @@ class ProfileUpdatingSpec: AsyncSpec {
         @TestState var mockFileManager: MockFileManager! = .create(using: dependencies)
         @TestState var mockImageDataManager: MockImageDataManager! = .create(using: dependencies)
         @TestState var mockLibSessionCache: MockLibSessionCache! = .create(using: dependencies)
+        @TestState var mockCommunityManager: MockCommunityManager! = .create(using: dependencies)
         @TestState var contactsConf: UnsafeMutablePointer<config_object>!
 
         /// Returns the contact's entry in the contacts config as linked devices would read it.
@@ -57,6 +62,45 @@ class ProfileUpdatingSpec: AsyncSpec {
             let url: String? = contact.get(\.profile_pic.url, nullIfEmpty: true)
 
             return (url, (url == nil ? nil : contact.get(\.profile_pic.key)), contact.profile_updated)
+        }
+
+        /// Applies a profile update from the contact which only changes the display picture.
+        func receivePictureUpdate(_ update: DisplayPictureManager.Update, timestamp: TimeInterval) async throws {
+            try await mockStorage.write { db in
+                try Profile.updateIfNeeded(
+                    db,
+                    publicKey: contactId,
+                    displayNameUpdate: .contactUpdate("Alice"),
+                    displayPictureUpdate: update,
+                    profileUpdateTimestamp: timestamp,
+                    currentUserSessionIds: ["05\(TestConstants.publicKey)"],
+                    using: dependencies
+                )
+            }
+        }
+
+        /// Returns the image the conversation list shows for the contact.
+        func shownPicture() async throws -> ImageDataManager.DataSource? {
+            let profile: Profile? = try await mockStorage.read { db in try Profile.fetchOne(db, id: contactId) }
+
+            return ProfilePictureView.Info.generateInfoFrom(
+                size: .list,
+                publicKey: contactId,
+                threadVariant: .contact,
+                displayPictureUrl: nil,
+                profile: profile,
+                using: dependencies
+            ).front?.source
+        }
+
+        func picture(at url: String) throws -> ImageDataManager.DataSource {
+            return .url(URL(fileURLWithPath: try dependencies[singleton: .displayPictureManager].path(for: url)))
+        }
+
+        func isPlaceholder(_ source: ImageDataManager.DataSource?) -> Bool {
+            guard case .placeholderIcon = source else { return false }
+
+            return true
         }
 
         beforeEach {
@@ -285,6 +329,149 @@ class ProfileUpdatingSpec: AsyncSpec {
                     expect(entry.timestamp).to(equal(Int64(newTimestamp)))
                     expect(entry.url).to(equal(newUrl))
                     expect(entry.key).to(equal(newKey))
+                }
+            }
+        }
+
+        // MARK: - the picture shown for a contact
+        describe("the picture shown for a contact") {
+            @TestState var oldPath: String!
+            @TestState var newPath: String!
+            @TestState var oldPictureIdentifier: String!
+
+            beforeEach {
+                oldPath = try dependencies[singleton: .displayPictureManager].path(for: oldUrl)
+                newPath = try dependencies[singleton: .displayPictureManager].path(for: newUrl)
+                oldPictureIdentifier = try picture(at: oldUrl).identifier
+            }
+
+            // MARK: -- while a new picture waits to download
+            context("while a new picture waits to download") {
+                beforeEach {
+                    try await receivePictureUpdate(.contactUpdateTo(url: newUrl, key: newKey), timestamp: newTimestamp)
+                }
+
+                // MARK: ---- is the old picture
+                it("is the old picture") {
+                    await expect { try await shownPicture() }.to(equal(try picture(at: oldUrl)))
+                }
+
+                // MARK: ---- keeps the old picture on disk
+                it("keeps the old picture on disk") {
+                    await mockFileManager
+                        .verify { try $0.removeItem(atPath: oldPath) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+
+                // MARK: ---- is the placeholder once the old picture is no longer held in memory
+                it("is the placeholder once the old picture is no longer held in memory") {
+                    /// The app has restarted
+                    dependencies.set(singleton: .displayPictureManager, to: DisplayPictureManager(using: dependencies))
+
+                    let shown: ImageDataManager.DataSource? = try await shownPicture()
+                    expect(isPlaceholder(shown)).to(beTrue())
+                }
+
+                // MARK: ---- is still the old picture when a newer picture arrives before the download
+                it("is still the old picture when a newer picture arrives before the download") {
+                    try await receivePictureUpdate(
+                        .contactUpdateTo(url: "http://filev2.getsession.org/file/newer", key: newKey),
+                        timestamp: (newTimestamp + 1)
+                    )
+
+                    await expect { try await shownPicture() }.to(equal(try picture(at: oldUrl)))
+                    await mockFileManager
+                        .verify { try $0.removeItem(atPath: oldPath) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+
+                // MARK: ---- is the placeholder once the contact removes their picture
+                it("is the placeholder once the contact removes their picture") {
+                    try await receivePictureUpdate(.contactRemove, timestamp: (newTimestamp + 1))
+
+                    let shown: ImageDataManager.DataSource? = try await shownPicture()
+                    expect(isPlaceholder(shown)).to(beTrue())
+                }
+
+                // MARK: ---- keeps the old picture through garbage collection
+                it("keeps the old picture through garbage collection") {
+                    dependencies.set(singleton: .communityManager, to: mockCommunityManager)
+                    try await mockCommunityManager.defaultInitialSetup()
+                    let directory: String = dependencies[singleton: .displayPictureManager].sharedDataDisplayPictureDirPath()
+                    try await mockFileManager
+                        .when { try $0.contentsOfDirectory(atPath: directory) }
+                        .thenReturn([URL(fileURLWithPath: oldPath).lastPathComponent])
+                    let job: Job = try await require {
+                        Job(
+                            variant: .garbageCollection,
+                            details: GarbageCollectionJob.Details(
+                                typesToCollect: [.orphanedDisplayPictures],
+                                manuallyTriggered: true
+                            )
+                        )
+                    }.toNot(beNil())
+
+                    _ = try await GarbageCollectionJob.run(job, using: dependencies)
+
+                    await mockFileManager
+                        .verify { try $0.removeItem(atPath: oldPath) }
+                        .wasNotCalled(timeout: .milliseconds(100))
+                }
+
+                // MARK: ---- when the new picture has downloaded
+                context("when the new picture has downloaded") {
+                    beforeEach {
+                        try await mockFileManager.when { $0.fileExists(atPath: newPath) }.thenReturn(true)
+                        let job: Job = try await require {
+                            Job(
+                                variant: .displayPictureDownload,
+                                details: DisplayPictureDownloadJob.Details(
+                                    target: .profile(id: contactId, url: newUrl, encryptionKey: newKey),
+                                    timestamp: newTimestamp
+                                )
+                            )
+                        }.toNot(beNil())
+
+                        _ = try await DisplayPictureDownloadJob.run(job, using: dependencies)
+                    }
+
+                    // MARK: ------ is the new picture
+                    it("is the new picture") {
+                        await expect { try await shownPicture() }.to(equal(try picture(at: newUrl)))
+                    }
+
+                    // MARK: ------ removes the old picture and its cached image
+                    it("removes the old picture and its cached image") {
+                        await mockFileManager
+                            .verify { try $0.removeItem(atPath: oldPath) }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                        await mockImageDataManager
+                            .verify { await $0.removeImage(identifier: oldPictureIdentifier) }
+                            .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    }
+                }
+            }
+
+            // MARK: -- when a new picture is already on disk
+            context("when a new picture is already on disk") {
+                beforeEach {
+                    try await mockFileManager.when { $0.fileExists(atPath: newPath) }.thenReturn(true)
+                    try await receivePictureUpdate(.contactUpdateTo(url: newUrl, key: newKey), timestamp: newTimestamp)
+                }
+
+                // MARK: ---- is the new picture
+                it("is the new picture") {
+                    await expect { try await shownPicture() }.to(equal(try picture(at: newUrl)))
+                }
+
+                // MARK: ---- removes the old picture and its cached image
+                it("removes the old picture and its cached image") {
+                    await mockFileManager
+                        .verify { try $0.removeItem(atPath: oldPath) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                    await mockImageDataManager
+                        .verify { await $0.removeImage(identifier: oldPictureIdentifier) }
+                        .wasCalled(exactly: 1, timeout: .milliseconds(100))
                 }
             }
         }

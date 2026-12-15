@@ -293,6 +293,14 @@ public enum DisplayPictureDownloadJob: JobExecutor {
                     type: .updated(.displayPictureUrl(url))
                 )
                 
+                /// The picture this one replaced was only kept on disk to show until this download finished.
+                db.afterCommit {
+                    dependencies[singleton: .displayPictureManager].removeReplacedProfilePicture(
+                        profileId: id,
+                        currentUrl: url
+                    )
+                }
+                
             case .group(let id, let url, let encryptionKey):
                 _ = try? ClosedGroup
                     .filter(id: id)
