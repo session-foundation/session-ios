@@ -1871,14 +1871,17 @@ public actor SessionProManager: SessionProManagerType {
     @MainActor public func cancelPro(scene: UIWindowScene) async throws {
         do {
             try await AppStore.showManageSubscriptions(in: scene)
-
-            /// `immediate`: the user has just come back from Apple's manage-subscriptions sheet having possibly
-            /// cancelled, and is looking at the screen waiting for it to reflect that. Same class as a manual refresh.
-            try await refreshProState(immediate: true)
         }
         catch {
             throw SessionProError.failedToShowStoreKitUI("Manage Subscriptions")
         }
+
+        /// `immediate`: the user has just come back from Apple's manage-subscriptions sheet having possibly
+        /// cancelled, and is looking at the screen waiting for it to reflect that. Same class as a manual refresh.
+        ///
+        /// Whatever the user did in the sheet is done by now, and the refresh needs our backend where the sheet needed only
+        /// Apple, so a failed refresh is left to the status's own error state rather than reported as a failed cancel.
+        try? await refreshProState(immediate: true)
     }
     
     @MainActor public func requestRefund(scene: UIWindowScene) async throws {
