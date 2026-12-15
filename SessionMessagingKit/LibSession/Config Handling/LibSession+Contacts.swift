@@ -78,7 +78,10 @@ internal extension LibSessionCacheType {
                     }(),
                     nicknameUpdate: .contactUpdate(data.profile.nickname),
                     proUpdate: {
-                        guard let revocationTagHex: String = profile.proRevocationTagHex else { return .none }
+                        /// The contacts config carries only the contact's Pro feature bits. The proof's revocation tag and
+                        /// expiry come from the contact's own conversation entry, and when that entry has no proof the stored
+                        /// state is kept, because it may hold a valid proof taken from one of the contact's messages.
+                        guard let revocationTagHex: String = data.profile.proRevocationTagHex else { return .none }
                         
                         return .contactUpdate(
                             Profile.ProState(

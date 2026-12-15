@@ -730,6 +730,7 @@
 		FD432434299C6985008A0213 /* PendingReadReceipt.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD432433299C6985008A0213 /* PendingReadReceipt.swift */; };
 		FD47E0B12AA6A05800A55E41 /* Authentication+SessionMessagingKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD47E0B02AA6A05800A55E41 /* Authentication+SessionMessagingKit.swift */; };
 		FD481A902CAD16F100ECC4CF /* LibSessionGroupInfoSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD481A8F2CAD16EA00ECC4CF /* LibSessionGroupInfoSpec.swift */; };
+		7C0A11E62F1D3A4B00C4E9A1 /* LibSessionContactsSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0A11E52F1D3A4B00C4E9A1 /* LibSessionContactsSpec.swift */; };
 		FD481A922CAD17DE00ECC4CF /* LibSessionGroupMembersSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD481A912CAD17D900ECC4CF /* LibSessionGroupMembersSpec.swift */; };
 		FD481A992CB4CAAA00ECC4CF /* MockLibSessionCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD336F5B2CAA28CF00C0B51B /* MockLibSessionCache.swift */; };
 		FD481A9A2CB4CAE500ECC4CF /* Mocked+SMK.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD336F562CAA28CF00C0B51B /* Mocked+SMK.swift */; };
@@ -2532,6 +2533,7 @@
 		FD47E0B02AA6A05800A55E41 /* Authentication+SessionMessagingKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Authentication+SessionMessagingKit.swift"; sourceTree = "<group>"; };
 		FD47E0B42AA6D7AA00A55E41 /* Request+StorageServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Request+StorageServer.swift"; sourceTree = "<group>"; };
 		FD481A8F2CAD16EA00ECC4CF /* LibSessionGroupInfoSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibSessionGroupInfoSpec.swift; sourceTree = "<group>"; };
+		7C0A11E52F1D3A4B00C4E9A1 /* LibSessionContactsSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibSessionContactsSpec.swift; sourceTree = "<group>"; };
 		FD481A912CAD17D900ECC4CF /* LibSessionGroupMembersSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibSessionGroupMembersSpec.swift; sourceTree = "<group>"; };
 		FD481AA22CB889A400ECC4CF /* RetrieveDefaultOpenGroupRoomsJobSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RetrieveDefaultOpenGroupRoomsJobSpec.swift; sourceTree = "<group>"; };
 		FD4B200D283492210034334B /* AfterLayoutCallbackTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AfterLayoutCallbackTableView.swift; sourceTree = "<group>"; };
@@ -5675,6 +5677,7 @@
 				FD0150432CA243BB005B08A1 /* LibSessionSpec.swift */,
 				A64B505C8F0900CB1FE7C5B6 /* LibSessionErasedGroupStubSpec.swift */,
 				FD481A8F2CAD16EA00ECC4CF /* LibSessionGroupInfoSpec.swift */,
+				7C0A11E52F1D3A4B00C4E9A1 /* LibSessionContactsSpec.swift */,
 				FD481A912CAD17D900ECC4CF /* LibSessionGroupMembersSpec.swift */,
 				FD0150442CA243BB005B08A1 /* LibSessionUtilSpec.swift */,
 			);
@@ -8615,6 +8618,7 @@
 				FD981BCD2DC81ABF00564172 /* MockExtensionHelper.swift in Sources */,
 				FD336F612CAA28CF00C0B51B /* MockNotificationsManager.swift in Sources */,
 				FD336F632CAA28CF00C0B51B /* MockCommunityManager.swift in Sources */,
+				7C0A11E62F1D3A4B00C4E9A1 /* LibSessionContactsSpec.swift in Sources */,
 				FD481A922CAD17DE00ECC4CF /* LibSessionGroupMembersSpec.swift in Sources */,
 				FD336F642CAA28CF00C0B51B /* MockCommunityPollerManager.swift in Sources */,
 				FDEF30962F2973340004C5BD /* MockJobRunner.swift in Sources */,
