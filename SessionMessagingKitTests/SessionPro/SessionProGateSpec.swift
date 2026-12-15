@@ -279,6 +279,36 @@ class SessionProGateSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when inferring its status from config
+            context("when inferring its status from config") {
+                /// Past `E` by an hour, so only the grace period decides whether coverage has ended
+                let expirySeconds: UInt64 = (1234567890 - 3600)
+
+                beforeEach {
+                    try await mockLibSessionCache
+                        .when { $0.proAccessExpiryTimestampSeconds }
+                        .thenReturn(expirySeconds)
+                }
+
+                // MARK: ---- reports an active plan inside the grace window
+                it("reports an active plan inside the grace window") {
+                    try await mockLibSessionCache.when { $0.proGracePeriodSeconds }.thenReturn(7200)
+
+                    await createManagerAndWaitForInitialisation(sessionProEnabled: true)
+
+                    expect(manager.currentUserProPlanIsActive).to(beTrue())
+                }
+
+                // MARK: ---- reports an expired plan once the grace window has ended
+                it("reports an expired plan once the grace window has ended") {
+                    try await mockLibSessionCache.when { $0.proGracePeriodSeconds }.thenReturn(1800)
+
+                    await createManagerAndWaitForInitialisation(sessionProEnabled: true)
+
+                    expect(manager.currentUserProPlanIsActive).to(beFalse())
+                }
+            }
+
             // MARK: -- in the notification extension
             context("in the notification extension") {
                 beforeEach {

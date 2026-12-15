@@ -667,15 +667,26 @@ public actor SessionProManager: SessionProManagerType {
         /// restored from seed receives `E` before it acquires a proof, and reading the proof first tells such a user
         /// they have never subscribed.
         ///
-        /// It is also the only ordering which can express a lapsed plan that is still being served: past `E` with a
-        /// live proof displays as expired while access continues until the proof itself does. Reading the proof first
-        /// collapses that to active.
+        /// The backend reports the account as active until coverage ends at `E + G`, so the status inferred here
+        /// compares against that instant and not against `E`. Inside the grace window `[E, E + G)` the account is
+        /// still served, and the settings screen shows its "renewal unsuccessful" warning only while the status is
+        /// active, so comparing against `E` would replace that warning with the expired layout whenever the config is
+        /// re-projected during grace.
+        ///
+        /// Reading `E` first is also the only ordering which can express a lapsed plan that is still being served: past
+        /// `E + G` with a live proof displays as expired while access continues until the proof itself does. Reading the
+        /// proof first collapses that to active.
         let nowMs: UInt64 = await dependencies.networkOffsetTimestampMs()
         let proStatus: Network.SessionPro.BackendUserProStatus = {
             let expirySeconds: UInt64 = proInfo.accessExpiryTimestampSeconds
 
             if expirySeconds > 0 {
-                return ((nowMs / 1000) < expirySeconds ? .active : .expired)
+                let coverageEndSeconds: UInt64 = SessionPro.coverageEndSeconds(
+                    expirySeconds: expirySeconds,
+                    gracePeriodSeconds: proInfo.gracePeriodSeconds
+                )
+
+                return ((nowMs / 1000) < coverageEndSeconds ? .active : .expired)
             }
 
             /// The only rung which reads the proof, and it reads it through `proProofIsActive` - expiry alone. Not
