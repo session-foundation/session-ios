@@ -344,6 +344,81 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a received message
+        describe("a received message") {
+            /// The revocation took effect long before the test's current time, so judging it at the time of processing would revoke
+            /// every message
+            let effectiveTimestampSeconds: UInt64 = 1_000_000_000
+            let proof: Network.SessionPro.ProProof = Network.SessionPro.ProProof(
+                revocationTag: [170],
+                expiryUnixTimestampSeconds: 2_000_000_000
+            )
+            @TestState var networkStatusContinuation: AsyncStream<NetworkStatus>.Continuation?
+
+            func decodedMessage(status: SessionPro.DecodedStatus, sentTimestampMs: UInt64) -> DecodedMessage {
+                return DecodedMessage(
+                    content: Data(),
+                    sender: SessionId(.standard, hex: TestConstants.publicKey),
+                    decodedPro: SessionPro.DecodedProForMessage(
+                        status: status,
+                        proProof: proof,
+                        messageFeatures: .largerCharacterLimit,
+                        profileFeatures: .proBadge
+                    ),
+                    decodedEnvelope: nil,
+                    sentTimestampMs: sentTimestampMs
+                )
+            }
+
+            beforeEach {
+                let revokedItem: RevocationItem = try JSONDecoder().decode(
+                    RevocationItem.self,
+                    from: Data(#"{"revocationTag":[170],"effectiveTimestampSeconds":\#(effectiveTimestampSeconds)}"#.utf8)
+                )
+                try await mockStorage.write { (db: ObservingDatabase) -> Void in
+                    db[.proRevocationList] = [revokedItem]
+                }
+
+                /// The share extension loads the stored list. The network never connects, so the list is not replaced by a poll.
+                try await mockAppContext.when { $0.isShareExtension }.thenReturn(true)
+                let (networkStatus, continuation) = AsyncStream<NetworkStatus>.makeStream()
+                continuation.yield(.connecting)
+                networkStatusContinuation = continuation
+                try await mockNetwork
+                    .when { $0.networkStatus }
+                    .thenReturn(networkStatus)
+
+                createManager(sessionProEnabled: false)
+                dependencies.set(singleton: .sessionProManager, to: manager)
+                await expect(manager.proofIsRevoked(proof, atTimestampMs: .max))
+                    .toEventually(beTrue(), timeout: .seconds(5))
+            }
+
+            afterEach {
+                networkStatusContinuation?.finish()
+            }
+
+            // MARK: -- is entitled when sent before its proof's revocation took effect
+            it("is entitled when sent before its proof's revocation took effect") {
+                let message: DecodedMessage = decodedMessage(
+                    status: .valid,
+                    sentTimestampMs: ((effectiveTimestampSeconds * 1000) - 1)
+                )
+
+                expect(MessageReceiver.messageIsProEntitled(message, using: dependencies)).to(beTrue())
+            }
+
+            // MARK: -- is not entitled when sent once its proof's revocation took effect
+            it("is not entitled when sent once its proof's revocation took effect") {
+                let message: DecodedMessage = decodedMessage(
+                    status: .valid,
+                    sentTimestampMs: (effectiveTimestampSeconds * 1000)
+                )
+
+                expect(MessageReceiver.messageIsProEntitled(message, using: dependencies)).to(beFalse())
+            }
+        }
+
         // MARK: - a store-less payment provider
         describe("a store-less payment provider") {
             // MARK: -- names its platform from its translation and every other field by its slug

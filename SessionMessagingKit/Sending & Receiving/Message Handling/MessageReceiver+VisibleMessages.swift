@@ -739,16 +739,11 @@ extension MessageReceiver {
         }
     }
     
-    private static func processMessageBody(
-        _ text: String?,
-        decodedMessage: DecodedMessage,
-        dependencies: Dependencies
-    ) -> String? {
-        guard let text: String = text else { return nil }
-
-        /// Extract the features used for the message
-        let info: SessionPro.FeaturesForMessage = dependencies[singleton: .sessionProManager].messageFeatures(for: text)
-
+    /// Returns whether the message's sender was entitled to Pro features when it sent the message.
+    internal static func messageIsProEntitled(
+        _ decodedMessage: DecodedMessage,
+        using dependencies: Dependencies
+    ) -> Bool {
         /// Use the status `libSession` already computed while decoding the message rather than re-verifying the proof here
         ///
         /// **Note:** `libSession` verifies the proof against the Session Pro backend's public key (regardless of the thread variant) and
@@ -761,15 +756,35 @@ extension MessageReceiver {
         /// that incoming messages carrying a revoked proof "will not be entitled to Pro features" (`pro_backend.hpp`), which is this
         /// check - the profile-derived features already honour it elsewhere.
         ///
-        /// **Note:** Judged against network time, and against the list as it stands at receipt. That makes the outcome depend on when
-        /// the message is processed, and truncation here is destructive - the shortened body is what is persisted. That is deliberate:
-        /// the sender was not entitled, so a recipient must not be able to recover the full "fake Pro" content later by switching to a
-        /// modified client.
+        /// The revocation is judged at the message's sent time (the server's `posted` time for a community message), the same instant
+        /// `libSession` judges the proof's expiry at. A message sent while the proof was in force keeps its Pro features even when it
+        /// is processed after the revocation takes effect, for example by a device that was offline, a newly linked device or a
+        /// community history fetch, so the outcome does not depend on when the message is processed.
+        ///
+        /// The sender chooses the sent time of a swarm message, so a modified client holding a revoked proof can date a message before
+        /// the effective time. That is the same exposure the expiry check at sent time already has. A community message cannot be
+        /// backdated because its server sets `posted`.
         let proofIsRevoked: Bool = dependencies[singleton: .sessionProManager].proofIsRevoked(
             decodedMessage.decodedPro?.proProof,
-            atTimestampMs: dependencies.networkOffsetTimestampMs()
+            atTimestampMs: decodedMessage.sentTimestampMs
         )
-        let proIsEntitled: Bool = (proStatus == .valid && !proofIsRevoked)
+
+        return (proStatus == .valid && !proofIsRevoked)
+    }
+
+    private static func processMessageBody(
+        _ text: String?,
+        decodedMessage: DecodedMessage,
+        dependencies: Dependencies
+    ) -> String? {
+        guard let text: String = text else { return nil }
+
+        /// Extract the features used for the message
+        let info: SessionPro.FeaturesForMessage = dependencies[singleton: .sessionProManager].messageFeatures(for: text)
+
+        /// The body is cut once, here, and the shortened body is what is persisted. A recipient therefore cannot recover the full
+        /// content of a message whose sender was not entitled by switching to a modified client later.
+        let proIsEntitled: Bool = messageIsProEntitled(decodedMessage, using: dependencies)
 
         /// Check if the message is too long
         guard
