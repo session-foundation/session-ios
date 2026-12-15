@@ -30,9 +30,9 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
     @MainActor @Published private(set) var internalState: State
     private var observationTask: Task<Void, Never>?
 
-    /// The lookup for the renewing store plan behind a Cancel tap. It can wait on the network, so a second tap while it runs
-    /// opens no second screen.
-    @MainActor private var cancelTargetTask: Task<Void, Never>?
+    /// The lookup for the renewing store plan behind a Cancel or renewal-failed tap. It can wait on the network, so a second
+    /// tap while it runs opens nothing more.
+    @MainActor private var renewingStoreLookupTask: Task<Void, Never>?
 
     // MARK: - Initialization
     
@@ -957,23 +957,7 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                                         atTimestampSeconds: (dependencies.networkOffsetTimestampMs() / 1000)
                                     )
                                     if isInAutoRenewingGracePeriod {
-                                        let modal: ConfirmationModal = ConfirmationModal(
-                                            info: ConfirmationModal.Info(
-                                                title: "proRenewalUnsuccessfulTitle"
-                                                    .localized(),
-                                                body: .attributedText(
-                                                    "proUnsuccessfulRenewalDescription"
-                                                        .put(key: "platform_account", value: state.proState.originatingPlatform.platformAccount)
-                                                        .put(key: "platform_store", value: state.proState.originatingPlatform.store)
-                                                        .localizedFormatted(baseFont: Fonts.Body.smallRegular),
-                                                    scrollMode: .never
-                                                ),
-                                                cancelTitle: "theContinue".localized(),
-                                                cancelStyle: .alert_text
-                                            )
-                                        )
-                                        
-                                        viewModel?.transitionToScreen(modal, transitionType: .present)
+                                        viewModel?.showRenewalFailedModal(state: state)
                                         return
                                     }
                                 
@@ -1463,10 +1447,18 @@ extension SessionProSettingsViewModel {
         }
     }
 
-    @MainActor func cancelPlan(state: State) {
-        /// A store payment names where its subscription is cancelled. Otherwise the latest payment is a grant on top of a
-        /// renewing store plan, or no status response has named it yet, so the renewing plan is looked for before falling
-        /// back to the status modal. A mocked platform stands in for the response's provider.
+    /// Passes `completion` the store whose plan renews the account, or `nil` when nothing can say which it is.
+    ///
+    /// A store payment names it. Otherwise the latest payment is a grant on top of a renewing store plan, or no status
+    /// response has named it yet, so the manager looks for the renewing plan. A mocked platform stands in for the
+    /// response's provider. The lookup can wait on the network, so a call while one runs is ignored and a second tap
+    /// opens nothing more.
+    @MainActor private func findRenewingStore(
+        state: State,
+        _ completion: @escaping @MainActor (
+            (originatingPlatform: SessionProUI.ClientPlatform, isNonOriginatingAccount: Bool)?
+        ) -> Void
+    ) {
         let isMockedPlatform: Bool = {
             if case .simulate = dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] { return true }
 
@@ -1474,37 +1466,70 @@ extension SessionProSettingsViewModel {
         }()
 
         guard
-            isMockedPlatform ||
-            (state.proState.latestPaymentItem != nil && state.proState.originatingPlatform.hasStore)
+            !isMockedPlatform,
+            state.proState.latestPaymentItem == nil || !state.proState.originatingPlatform.hasStore
         else {
-            guard cancelTargetTask == nil else { return }
-
-            cancelTargetTask = Task { [weak self, dependencies] in
-                let target = await dependencies[singleton: .sessionProManager].renewingStoreSubscription()
-
-                await MainActor.run {
-                    self?.cancelTargetTask = nil
-
-                    guard let target else {
-                        self?.showStatusModal(state: state, from: .cancelPlan)
-                        return
-                    }
-
-                    self?.showCancelScreen(
-                        state: state,
-                        originatingPlatform: target.originatingPlatform,
-                        isNonOriginatingAccount: target.isNonOriginatingAccount
-                    )
-                }
-            }
+            completion((
+                state.proState.originatingPlatform,
+                (state.proState.originatingAccount == .nonOriginatingAccount)
+            ))
             return
         }
+        guard renewingStoreLookupTask == nil else { return }
 
-        showCancelScreen(
-            state: state,
-            originatingPlatform: state.proState.originatingPlatform,
-            isNonOriginatingAccount: (state.proState.originatingAccount == .nonOriginatingAccount)
-        )
+        renewingStoreLookupTask = Task { [weak self, dependencies] in
+            let target = await dependencies[singleton: .sessionProManager].renewingStoreSubscription()
+
+            await MainActor.run {
+                self?.renewingStoreLookupTask = nil
+                completion(target)
+            }
+        }
+    }
+
+    @MainActor func cancelPlan(state: State) {
+        findRenewingStore(state: state) { [weak self] target in
+            guard let target else {
+                self?.showStatusModal(state: state, from: .cancelPlan)
+                return
+            }
+
+            self?.showCancelScreen(
+                state: state,
+                originatingPlatform: target.originatingPlatform,
+                isNonOriginatingAccount: target.isNonOriginatingAccount
+            )
+        }
+    }
+
+    /// The renewal that failed belongs to the renewing store plan, which a grant on top of it does not name, so the store
+    /// is looked up rather than read from the latest payment. When none is found the line names no store.
+    @MainActor func showRenewalFailedModal(state: State) {
+        findRenewingStore(state: state) { [weak self] target in
+            let body: ConfirmationModal.Info.Body = {
+                guard let platform: SessionProUI.ClientPlatform = target?.originatingPlatform, platform.hasStore else {
+                    return .text("proRenewalUnsuccessful".localized(), scrollMode: .never)
+                }
+
+                return .attributedText(
+                    "proUnsuccessfulRenewalDescription"
+                        .put(key: "platform_account", value: platform.platformAccount)
+                        .put(key: "platform_store", value: platform.store)
+                        .localizedFormatted(baseFont: Fonts.Body.smallRegular),
+                    scrollMode: .never
+                )
+            }()
+            let modal: ConfirmationModal = ConfirmationModal(
+                info: ConfirmationModal.Info(
+                    title: "proRenewalUnsuccessfulTitle".localized(),
+                    body: body,
+                    cancelTitle: "theContinue".localized(),
+                    cancelStyle: .alert_text
+                )
+            )
+
+            self?.transitionToScreen(modal, transitionType: .present)
+        }
     }
 
     @MainActor private func showCancelScreen(
