@@ -13,7 +13,7 @@ public extension Network.SessionPro {
     /// through via `.other`. The canonical known slugs are derived directly from libsession's
     /// `SESSION_PRO_BACKEND_PAYMENT_PROVIDER_CODE_*` C constants (the single source of truth), so a
     /// slug change in libsession flows through here with no literal to keep in sync.
-    enum PaymentProvider: Sendable, Equatable, Hashable {
+    enum PaymentProvider: Sendable, Equatable, Hashable, Codable {
         case playStore
         case appStore
         case stf

@@ -148,6 +148,10 @@ public extension KeyValueStore.IntKey {
 public extension KeyValueStore.DataKey {
     /// This is revocation list of the pro revocations request (it's used to to track the version of pro revocations the current device has)
     static let proRevocationList: KeyValueStore.DataKey = "proRevocationList"
+
+    /// The `latest_payment` of the last successful `get_pro_status`, absent if it had none. Read at launch so the store, the
+    /// plan and its refund window are known before this process has a response; every response replaces it.
+    static let proLatestPaymentItem: KeyValueStore.DataKey = "proLatestPaymentItem"
 }
 
 public enum Preferences {

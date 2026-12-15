@@ -8,7 +8,7 @@ public extension Network.SessionPro {
     /// Per-payment consumption status. libsession now delivers this as an opaque string code (the
     /// `SESSION_PRO_BACKEND_PAYMENT_STATUS` enum was removed); an unrecognised value passes through
     /// via `.other`. This is currently informational only (not used for display/gating).
-    enum PaymentStatus: Sendable, Equatable, Hashable {
+    enum PaymentStatus: Sendable, Equatable, Hashable, Codable {
         case none
         case redeemed
         case expired

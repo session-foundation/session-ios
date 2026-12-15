@@ -304,6 +304,50 @@ class SessionProGateSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- with a latest payment stored by an earlier launch
+            context("with a latest payment stored by an earlier launch") {
+                @TestState var networkStatusContinuation: AsyncStream<NetworkStatus>.Continuation?
+
+                afterEach {
+                    networkStatusContinuation?.finish()
+                }
+
+                // MARK: ---- restores it before any status fetch
+                it("restores it before any status fetch") {
+                    let storedItem: Network.SessionPro.PaymentItem = try JSONDecoder().decode(
+                        Network.SessionPro.PaymentItem.self,
+                        from: Data(#"""
+                        {"status":{"redeemed":{}},"plan":{"count":1,"unit":{"month":{}}},
+                        "paymentProvider":{"playStore":{}},"autoRenewing":true,"purchasedTimestampMs":0,
+                        "expiryTimestampSeconds":2000000000,"gracePeriodDurationSeconds":0,
+                        "platformRefundExpiryTimestampSeconds":1234567990,"revokedTimestampMs":0,"paymentId":"test"}
+                        """#.utf8)
+                    )
+                    try await mockStorage.write { (db: ObservingDatabase) -> Void in
+                        db[.proLatestPaymentItem] = storedItem
+                    }
+                    try await mockAppContext.when { $0.isShareExtension }.thenReturn(true)
+
+                    /// Held at connecting, so no status fetch can land and replace it
+                    let (networkStatus, continuation) = AsyncStream<NetworkStatus>.makeStream()
+                    continuation.yield(.connecting)
+                    networkStatusContinuation = continuation
+                    try await mockNetwork
+                        .when { $0.networkStatus }
+                        .thenReturn(networkStatus)
+
+                    createManager(sessionProEnabled: true)
+
+                    await expect(manager.currentUserCurrentProState.latestPaymentItem)
+                        .toEventually(equal(storedItem), timeout: .seconds(5))
+                    expect(manager.currentUserCurrentProState.originatingPlatform).to(equal(.android))
+                    expect(manager.currentUserCurrentProState.hasConfirmedStatusFetch).to(beFalse())
+                    expect(
+                        manager.currentUserCurrentProState.isWithinQuickRefundWindow(atTimestampSeconds: 1234567890)
+                    ).to(beTrue())
+                }
+            }
+
             // MARK: -- when attaching Pro data to an outgoing message
             context("when attaching Pro data to an outgoing message") {
                 beforeEach {

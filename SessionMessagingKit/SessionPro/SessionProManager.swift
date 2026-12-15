@@ -294,6 +294,7 @@ public actor SessionProManager: SessionProManagerType {
             }
 
             await self?.updateWithLatestFromUserConfig()
+            await self?.loadStoredLatestPaymentItem()
             await self?.startRevocationListTask()
             await self?.startAccessObservation()
             await self?.startStoreKitObservations()
@@ -1508,6 +1509,26 @@ public actor SessionProManager: SessionProManagerType {
         try? await refreshProState(immediate: true)
     }
 
+    /// Restores the latest payment the last status response named, so the store, the plan and its refund window are known
+    /// from launch, offline or with our backend unreachable, rather than only once a fetch lands. The refund window is a fixed
+    /// deadline on that payment, so comparing it with now stays honest. A response that has already landed is newer, so it
+    /// is left alone.
+    private func loadStoredLatestPaymentItem() async {
+        let storedItem: Network.SessionPro.PaymentItem? = try? await dependencies[singleton: .storage].read { db in
+            let item: Network.SessionPro.PaymentItem? = db[.proLatestPaymentItem]
+
+            return item
+        }
+
+        guard let storedItem: Network.SessionPro.PaymentItem = storedItem else { return }
+
+        await mutateProState { [dependencies] state in
+            guard !state.hasConfirmedStatusFetch else { return state }
+
+            return state.with(latestPaymentItem: .set(to: storedItem), using: dependencies)
+        }
+    }
+
     /// Clear the account triple in display state — a cleared outcome is a response too, and it says "you have
     /// nothing". `status`, the proof and `profileFeatures` re-derive from the cleared config.
     private func clearProAccountDisplayState() async {
@@ -1828,6 +1849,8 @@ public actor SessionProManager: SessionProManagerType {
             /// network is available, and without it every cold launch would have to fetch to learn it. Same
             /// churn properties as `E` — libsession stores it presence-only and only dirties on a real change.
             try? await dependencies[singleton: .storage].write { [dependencies] db in
+                db[.proLatestPaymentItem] = response.latestPaymentItem
+
                 try dependencies.mutate(cache: .libSession) { cache in
                     try cache.performAndPushChange(db, for: .userProfile) { _ in
                         cache.updateProAccessExpiryTimestampSeconds(response.expiryTimestampSeconds)

@@ -13,13 +13,13 @@ public extension Network.SessionPro {
     /// from `(count, unit)` via the OS formatter, so a new period (`"6m"`, `"1w"`, `"2y"`) needs no code
     /// change. This value is compared for equality against the store catalog to identify the active plan,
     /// so the catalog's `(count, unit)` per SKU MUST match what the backend reports (see `SessionPro.Plan`).
-    struct Plan: Sendable, Equatable, Hashable {
+    struct Plan: Sendable, Equatable, Hashable, Codable {
         public let count: Int
         public let unit: Unit
 
         /// Billing-period unit, mirroring libsession's `SESSION_PRO_BACKEND_PLAN_UNIT` (a closed set; also
         /// android's `ProPlanUnit`). `.unknown` covers any future unit this client doesn't recognise.
-        public enum Unit: Sendable, Equatable, Hashable {
+        public enum Unit: Sendable, Equatable, Hashable, Codable {
             case second
             case day
             case week

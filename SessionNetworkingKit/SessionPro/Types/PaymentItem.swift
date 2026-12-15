@@ -5,7 +5,8 @@ import SessionUtil
 import SessionUtilitiesKit
 
 public extension Network.SessionPro {
-    struct PaymentItem: Sendable, Equatable, Hashable {
+    /// `Codable` so the latest one can be kept across launches, until the next status response replaces it.
+    struct PaymentItem: Sendable, Equatable, Hashable, Codable {
         public let status: PaymentStatus
         public let plan: Plan
         public let paymentProvider: PaymentProvider?
