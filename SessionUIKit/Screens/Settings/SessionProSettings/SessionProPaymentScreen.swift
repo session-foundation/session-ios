@@ -150,7 +150,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                         originatingPlatform: originatingPlatform,
                         openProRoadmapAction: { openUrl(SNUIKit.urlStringProvider().proRoadmap) },
                         openPlatformStoreWebsiteAction: {
-                            openUrl(SNUIKit.proClientPlatformStringProvider(for: .iOS).updateSubscriptionUrl)
+                            openUrl(SNUIKit.proClientPlatformStringProvider(for: originatingPlatform).updateSubscriptionUrl)
                         }
                     )
                     

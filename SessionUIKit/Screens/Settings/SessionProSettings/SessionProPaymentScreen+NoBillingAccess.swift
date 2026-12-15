@@ -29,6 +29,9 @@ struct NoBillingAccessContent: View {
         SNUIKit.proVisiblePlatformStores().map { "<br/>• \($0)" }.joined()   // stringlint:ignore
     }
 
+    /// A store-less provider has no website to renew on, so its renew screen offers only the other two routes.
+    private var offersPlatformWebsite: Bool { isRenewingPro && originatingPlatform.hasStore }
+
     var approaches: [ApproachCell.Info] {
         isRenewingPro ?
             [
@@ -45,7 +48,8 @@ struct NoBillingAccessContent: View {
                         .put(key: "platform_store", value: SNUIKit.proClientPlatformStringProvider(for: .iOS).store)
                         .localizedFormatted(),
                     variant: .device
-                ),
+                )
+            ] + (!offersPlatformWebsite ? [] : [
                 ApproachCell.Info(
                     title: "onPlatformWebsite"
                         .put(key: "platform", value: originatingPlatform.platformDisplayName)
@@ -56,7 +60,7 @@ struct NoBillingAccessContent: View {
                         .localizedFormatted(Fonts.Body.baseRegular),
                     variant: .website
                 )
-            ] :
+            ]) :
             [
                 ApproachCell.Info(
                     title: "onLinkedDevice".localized(),
@@ -121,7 +125,11 @@ struct NoBillingAccessContent: View {
                     .accessibility(Accessibility(identifier: SessionProUI.AccessibilityIdentifier.screenDescription))
                 }
                 
-                Text(isRenewingPro ? "proOptionsRenewalSubtitle".localized() : "proUpgradeOptionsTwo".localized())
+                Text(
+                    !isRenewingPro ? "proUpgradeOptionsTwo".localized() :
+                    offersPlatformWebsite ? "proOptionsRenewalSubtitle".localized() :
+                    "proOptionsTwoRenewalSubtitle".localized()
+                )
                     .font(.Body.baseRegular)
                     .foregroundColor(themeColor: .textSecondary)
                 
@@ -135,7 +143,7 @@ struct NoBillingAccessContent: View {
                     .fill(themeColor: .backgroundSecondary)
             )
             
-            if isRenewingPro {
+            if offersPlatformWebsite {
                 Button {
                     openPlatformStoreWebsiteAction?()
                 } label: {

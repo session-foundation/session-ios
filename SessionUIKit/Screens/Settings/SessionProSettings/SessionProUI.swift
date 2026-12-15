@@ -197,5 +197,14 @@ public extension SessionProUI {
         /// provider by its platform, which is the rule Android uses, so the same plan reads the same way on
         /// both clients.
         public var platformDisplayName: String { (self == .android ? store : platform) }
+
+        /// Whether a store sold the plan, so there is a store page to update, renew, cancel or refund it through. A store-less
+        /// provider has no URLs, so every route that names it leads nowhere.
+        public var hasStore: Bool {
+            switch self {
+                case .iOS, .android: return true
+                case .nonStore: return false
+            }
+        }
     }
 }
