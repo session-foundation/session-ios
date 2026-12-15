@@ -207,6 +207,31 @@ class SessionProGateSpec: AsyncSpec {
                         .verify { $0.networkStatus }
                         .wasCalled(timeout: .seconds(1))
                 }
+
+                // MARK: ---- applies the stored revocation list before the network connects
+                it("applies the stored revocation list before the network connects") {
+                    let revokedItem: RevocationItem = try JSONDecoder().decode(
+                        RevocationItem.self,
+                        from: Data(#"{"revocationTag":[170],"effectiveTimestampSeconds":0}"#.utf8)
+                    )
+                    try await mockStorage.write { (db: ObservingDatabase) -> Void in
+                        db[.proRevocationList] = [revokedItem]
+                    }
+
+                    /// The continuation is kept alive and never reports a connection, so the network wait stays pending for
+                    /// the whole test and only a load that does not depend on it can revoke the profile
+                    let (networkStatus, networkStatusContinuation) = AsyncStream<NetworkStatus>.makeStream()
+                    networkStatusContinuation.yield(.connecting)
+                    try await mockNetwork
+                        .when { $0.networkStatus }
+                        .thenReturn(networkStatus)
+
+                    createManager(sessionProEnabled: false)
+
+                    await expect(manager.profileFeatures(for: otherProfile))
+                        .toEventually(equal(SessionPro.ProfileFeatures.none), timeout: .seconds(5))
+                    networkStatusContinuation.finish()
+                }
             }
 
             // MARK: -- in the notification extension

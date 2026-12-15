@@ -2064,11 +2064,10 @@ public actor SessionProManager: SessionProManagerType {
 
     private func startRevocationListTask() {
         revocationListTask = Task {
+            /// The persisted list is loaded before waiting for the network because every revocation check reads the
+            /// in-memory copy, so until it is loaded a revoked proof is honoured. Only the polling below needs a
+            /// connection.
             do {
-                try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
-                    Log.info(.sessionPro, "Waiting for network to connect before updating Pro revocation list.")
-                })
-                
                 let revocationList: [RevocationItem] = try await dependencies[singleton: .storage].read { db in
                     db[.proRevocationList] ?? []
                 }
@@ -2076,6 +2075,12 @@ public actor SessionProManager: SessionProManagerType {
             } catch {
                 Log.warn(.sessionPro, "Failed to load revocation list from db: \(error)")
             }
+
+            /// Below iOS 16 the wait throws even after a connection arrives. Its error is ignored because the polling
+            /// below retries its own failures, so it starts whether or not the wait succeeded.
+            try? await dependencies.ensureNetworkConnection(onWillStartWaiting: {
+                Log.info(.sessionPro, "Waiting for network to connect before updating Pro revocation list.")
+            })
 
             /// Automated tests only: backdate the stored instant so the gate below finds a poll due. The QA backend
             /// serves a `retry_in` of a day, which is inside libSession's clamp, so without this nothing after the
