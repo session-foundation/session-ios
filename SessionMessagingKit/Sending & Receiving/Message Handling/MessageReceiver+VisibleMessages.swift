@@ -178,9 +178,10 @@ extension MessageReceiver {
             using: dependencies
         )
         do {
+            let proIsEntitled: Bool = messageIsProEntitled(decodedMessage, using: dependencies)
             let processedMessageBody: String? = processMessageBody(
                 message.text,
-                decodedMessage: decodedMessage,
+                proIsEntitled: proIsEntitled,
                 dependencies: dependencies
             )
             
@@ -212,8 +213,10 @@ extension MessageReceiver {
                 // If we received an outgoing message then we can assume the interaction has already
                 // been sent, otherwise we should just use whatever the default state is
                 state: (variant == .standardOutgoing ? .sent : nil),
-                proMessageFeatures: (message.proMessageFeatures ?? .none),
-                proProfileFeatures: (message.proProfileFeatures ?? .none),
+                /// The message info screen shows these as the features the message used, so they are stored only when the sender
+                /// was entitled to them when sending. A proof that was expired or revoked at that time stores none.
+                proMessageFeatures: (proIsEntitled ? (message.proMessageFeatures ?? .none) : .none),
+                proProfileFeatures: (proIsEntitled ? (message.proProfileFeatures ?? .none) : .none),
                 using: dependencies
             ).inserted(db)
 
@@ -774,7 +777,7 @@ extension MessageReceiver {
 
     private static func processMessageBody(
         _ text: String?,
-        decodedMessage: DecodedMessage,
+        proIsEntitled: Bool,
         dependencies: Dependencies
     ) -> String? {
         guard let text: String = text else { return nil }
@@ -782,11 +785,8 @@ extension MessageReceiver {
         /// Extract the features used for the message
         let info: SessionPro.FeaturesForMessage = dependencies[singleton: .sessionProManager].messageFeatures(for: text)
 
-        /// The body is cut once, here, and the shortened body is what is persisted. A recipient therefore cannot recover the full
-        /// content of a message whose sender was not entitled by switching to a modified client later.
-        let proIsEntitled: Bool = messageIsProEntitled(decodedMessage, using: dependencies)
-
-        /// Check if the message is too long
+        /// Check if the message is too long. The body is cut once, here, and the shortened body is what is persisted, so a recipient
+        /// cannot recover the full content of a message whose sender was not entitled by switching to a modified client later.
         guard
             info.status == .exceedsCharacterLimit || (
                 !proIsEntitled &&

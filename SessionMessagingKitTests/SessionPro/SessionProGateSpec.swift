@@ -417,6 +417,16 @@ class SessionProGateSpec: AsyncSpec {
 
                 expect(MessageReceiver.messageIsProEntitled(message, using: dependencies)).to(beFalse())
             }
+
+            // MARK: -- is not entitled when its proof had expired when it was sent
+            it("is not entitled when its proof had expired when it was sent") {
+                let message: DecodedMessage = decodedMessage(
+                    status: .expired,
+                    sentTimestampMs: ((effectiveTimestampSeconds * 1000) - 1)
+                )
+
+                expect(MessageReceiver.messageIsProEntitled(message, using: dependencies)).to(beFalse())
+            }
         }
 
         // MARK: - a store-less payment provider
