@@ -28,7 +28,7 @@ public extension Network.SessionPro {
         static let appStoreCode: String = (SESSION_PRO_BACKEND_PAYMENT_PROVIDER_CODE_APP_STORE.map { String(cString: $0) } ?? "")
         static let stfCode: String = (SESSION_PRO_BACKEND_PAYMENT_PROVIDER_CODE_STF.map { String(cString: $0) } ?? "")
 
-        var code: String {
+        public var code: String {
             switch self {
                 case .playStore: return PaymentProvider.googlePlayCode
                 case .appStore: return PaymentProvider.appStoreCode

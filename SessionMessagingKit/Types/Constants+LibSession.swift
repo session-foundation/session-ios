@@ -32,21 +32,23 @@ public extension Constants {
             urls: session_pro_backend_get_provider_urls("google_play")                          // stringlint:ignore
         )
 
-        /// A provider with no store behind it: the Foundation's out-of-band grant, and any slug this build
-        /// does not recognise.
+        /// Returns the display fields for a provider with no store behind it: the Foundation's out-of-band
+        /// grant (`stf`), or any slug this build does not recognise.
         ///
-        /// **Note:** Each display field resolves the way Android resolves it: the `pro_provider_stf_*`
-        /// translation where one exists, else the raw slug. Only `platform` has a translation, so the
-        /// other fields read "stf". libsession documents `stf` as having no applicable URLs, so the URL
-        /// fields come back NULL and map to empty. A slug this build does not recognise also lands here
-        /// and so reads as `stf`, because `ClientPlatform` does not carry the slug through to the UI.
-        public static let nonStore: Info = Info(
-            device: providerString("stf", "device", fallback: "stf"),                           // stringlint:ignore
-            store: providerString("stf", "store", fallback: "stf"),                             // stringlint:ignore
-            platform: providerString("stf", "platform", fallback: "stf"),                       // stringlint:ignore
-            platformAccount: providerString("stf", "account", fallback: "stf"),                 // stringlint:ignore
-            urls: session_pro_backend_get_provider_urls("stf")                                   // stringlint:ignore
-        )
+        /// **Note:** Each display field resolves the way Android resolves it: the `pro_provider_<slug>_*`
+        /// translation where one exists, else the raw slug. For `stf` only `platform` has a translation, so
+        /// the other fields read "stf", and an unknown provider reads as its slug throughout. libsession
+        /// documents `stf` as having no applicable URLs and returns none for a slug it does not recognise,
+        /// so the URL fields map to empty.
+        public static func nonStore(slug: String) -> Info {
+            return Info(
+                device: providerString(slug, "device", fallback: slug),                         // stringlint:ignore
+                store: providerString(slug, "store", fallback: slug),                           // stringlint:ignore
+                platform: providerString(slug, "platform", fallback: slug),                     // stringlint:ignore
+                platformAccount: providerString(slug, "account", fallback: slug),               // stringlint:ignore
+                urls: session_pro_backend_get_provider_urls(slug)
+            )
+        }
 
         /// Resolve one provider display field: the localized `pro_provider_<slug>_<suffix>` if that
         /// translation exists, else [fallback]. LocalizationHelper returns the key itself when a string is

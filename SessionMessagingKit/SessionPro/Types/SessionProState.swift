@@ -283,7 +283,8 @@ extension SessionProUI.ClientPlatform {
     init(_ provider: Network.SessionPro.PaymentProvider?) {
         switch provider {
             case .playStore: self = .android
-            case .stf, .other: self = .nonStore
+            case .stf: self = .nonStore(slug: Network.SessionPro.PaymentProvider.stf.code)
+            case .other(let slug): self = .nonStore(slug: slug)
             case .appStore, .none: self = .iOS
         }
     }
@@ -513,17 +514,20 @@ extension SessionProUI.ClientPlatform: @retroactive CustomStringConvertible {
         switch self {
             case .iOS: return Constants.PaymentProvider.appStore.device
             case .android: return Constants.PaymentProvider.playStore.device
-            case .nonStore: return Constants.PaymentProvider.nonStore.device
+            case .nonStore(let slug): return Constants.PaymentProvider.nonStore(slug: slug).device
         }
     }
 }
 
 extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
+    /// Only the Developer Settings mock stores this value, so every slug other than `stf` is stored as the
+    /// unknown-provider mock.
     public var rawValue: Int {
         switch self {
             case .iOS: return 1
             case .android: return 2
-            case .nonStore: return 3
+            case .nonStore(slug: "stf"): return 3
+            case .nonStore: return 4
         }
     }
 
@@ -531,7 +535,8 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
         switch rawValue {
             case 1: self = .iOS
             case 2: self = .android
-            case 3: self = .nonStore
+            case 3: self = .nonStore(slug: "stf")
+            case 4: self = .nonStore(slug: "unknown_provider")
             default: return nil
         }
     }
@@ -542,7 +547,8 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
     public var title: String {
         switch self {
             case .iOS, .android: return "\(self)"
-            case .nonStore: return "Non-store"
+            case .nonStore(slug: "stf"): return "Non-store"
+            case .nonStore: return "Unknown provider"
         }
     }
 
@@ -550,7 +556,8 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
         switch self {
             case .iOS: return "The Session Pro subscription was originally purchased on an iOS device."
             case .android: return "The Session Pro subscription was originally purchased on an Android device."
-            case .nonStore: return "Pro access was granted out-of-band with no store behind it (e.g. a Foundation grant), so there is no store to manage or refund it through."
+            case .nonStore(slug: "stf"): return "Pro access was granted out-of-band with no store behind it (e.g. a Foundation grant), so there is no store to manage or refund it through."
+            case .nonStore: return "Pro access came from a provider this build does not recognise, so every provider field shows its raw slug."
         }
     }
 }

@@ -494,10 +494,30 @@ class SessionProGateSpec: AsyncSpec {
         describe("a store-less payment provider") {
             // MARK: -- names its platform from its translation and every other field by its slug
             it("names its platform from its translation and every other field by its slug") {
-                expect(Constants.PaymentProvider.nonStore.platform).to(equal("Session Technology Foundation"))
-                expect(Constants.PaymentProvider.nonStore.device).to(equal("stf"))
-                expect(Constants.PaymentProvider.nonStore.store).to(equal("stf"))
-                expect(Constants.PaymentProvider.nonStore.platformAccount).to(equal("stf"))
+                let info: Constants.PaymentProvider.Info = Constants.PaymentProvider.nonStore(slug: "stf")
+
+                expect(info.platform).to(equal("Session Technology Foundation"))
+                expect(info.device).to(equal("stf"))
+                expect(info.store).to(equal("stf"))
+                expect(info.platformAccount).to(equal("stf"))
+            }
+
+            // MARK: -- names every field of an unknown provider by its own slug
+            it("names every field of an unknown provider by its own slug") {
+                let platform: SessionProUI.ClientPlatform = SessionProUI.ClientPlatform(.other("example_provider"))
+                let info: Constants.PaymentProvider.Info = Constants.PaymentProvider.nonStore(slug: "example_provider")
+
+                expect(platform).to(equal(.nonStore(slug: "example_provider")))
+                expect(info.platform).to(equal("example_provider"))
+                expect(info.device).to(equal("example_provider"))
+                expect(info.store).to(equal("example_provider"))
+                expect(info.platformAccount).to(equal("example_provider"))
+                expect(info.cancelSubscriptionUrl).to(equal(""))
+            }
+
+            // MARK: -- keeps the Foundation's slug
+            it("keeps the Foundation's slug") {
+                expect(SessionProUI.ClientPlatform(.stf)).to(equal(.nonStore(slug: "stf")))
             }
         }
 

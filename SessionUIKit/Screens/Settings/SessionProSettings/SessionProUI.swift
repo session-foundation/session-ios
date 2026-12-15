@@ -168,18 +168,25 @@ public extension SessionProUI {
 // MARK: - ClientPlatform
 
 public extension SessionProUI {
-    enum ClientPlatform: Sendable, Equatable, CaseIterable {
+    enum ClientPlatform: Sendable, Equatable, Hashable, CaseIterable {
         case iOS
         case android
 
         /// Pro that did not come from a store at all - the Foundation's out-of-band grant (`stf`), and any
-        /// provider slug this build does not recognise.
+        /// provider slug this build does not recognise. `slug` is the provider's code as the backend sent it,
+        /// so a provider this build does not know is still named by its own slug.
         ///
         /// **Note:** Named for the property the UI actually branches on rather than for a provider, because
         /// every screen asking this is asking "is there a store to send them to". Its display fields are the
         /// provider's own rather than borrowed from the running device - attributing an out-of-band grant to
         /// Apple sends people to a company with no record of the purchase.
-        case nonStore
+        case nonStore(slug: String)
+
+        /// The values the Developer Settings mock offers: the Foundation's grant, and a slug no build knows, so
+        /// that the fallback to the raw slug can be seen.
+        public static var allCases: [ClientPlatform] {
+            [.iOS, .android, .nonStore(slug: "stf"), .nonStore(slug: "unknown_provider")]    // stringlint:ignore
+        }
         
         public var device: String { SNUIKit.proClientPlatformStringProvider(for: self).device }
         public var store: String { SNUIKit.proClientPlatformStringProvider(for: self).store }
