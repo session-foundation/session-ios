@@ -764,8 +764,8 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
                             }
                         }
                         
-                        // MARK: -------- saves the picture
-                        it("saves the picture") {
+                        // MARK: -------- saves the picture and keeps the newer timestamp
+                        it("saves the picture and keeps the newer timestamp") {
                             await mockCrypto
                                 .verify {
                                     $0.generate(.legacyDecryptedDisplayPicture(data: .any, key: .any))
@@ -796,13 +796,40 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
                                     nickname: nil,
                                     displayPictureUrl: "http://getsession.org/file/100/",
                                     displayPictureEncryptionKey: encryptionKey,
-                                    profileLastUpdated: 1234567891,
+                                    profileLastUpdated: 9999999999,
                                     blocksCommunityMessageRequests: nil,
                                     proFeatures: .none,
                                     proExpiryUnixTimestampSeconds: 0,
                                     proRevocationTagHex: nil
                                 )
                             ))
+                        }
+                    }
+                    
+                    // MARK: ------ without a timestamp
+                    context("without a timestamp") {
+                        beforeEach {
+                            job = try require {
+                                Job(
+                                    variant: .displayPictureDownload,
+                                    details: DisplayPictureDownloadJob.Details(
+                                        target: .profile(
+                                            id: "1234",
+                                            url: "http://getsession.org/file/100/",
+                                            encryptionKey: encryptionKey
+                                        ),
+                                        timestamp: nil
+                                    )
+                                )
+                            }.toNot(beNil())
+                        }
+                        
+                        // MARK: -------- keeps the stored timestamp
+                        it("keeps the stored timestamp") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try Profile.fetchOne(db)?.profileLastUpdated }
+                            }.to(equal(1234567890))
                         }
                     }
                     

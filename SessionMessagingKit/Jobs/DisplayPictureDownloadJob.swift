@@ -276,15 +276,26 @@ public enum DisplayPictureDownloadJob: JobExecutor {
     ) throws {
         switch details.target {
             case .profile(let id, let url, let encryptionKey):
+                /// The job's timestamp can be missing (some downloads are scheduled without one), and it can be older than the
+                /// stored one when a later update kept the same picture. The stored timestamp is only ever raised, because the
+                /// contacts config pushes it to linked devices, which use it to decide whether a profile update is newer.
+                let storedTimestamp: TimeInterval? = try? Profile
+                    .filter(id: id)
+                    .select(.profileLastUpdated)
+                    .asRequest(of: TimeInterval.self)
+                    .fetchOne(db)
+                var assignments: [ConfigColumnAssignment] = [
+                    Profile.Columns.displayPictureUrl.set(to: url),
+                    Profile.Columns.displayPictureEncryptionKey.set(to: encryptionKey)
+                ]
+                
+                if let timestamp: TimeInterval = details.timestamp, timestamp > (storedTimestamp ?? 0) {
+                    assignments.append(Profile.Columns.profileLastUpdated.set(to: timestamp))
+                }
+                
                 _ = try? Profile
                     .filter(id: id)
-                    .updateAllAndConfig(
-                        db,
-                        Profile.Columns.displayPictureUrl.set(to: url),
-                        Profile.Columns.displayPictureEncryptionKey.set(to: encryptionKey),
-                        Profile.Columns.profileLastUpdated.set(to: details.timestamp),
-                        using: dependencies
-                    )
+                    .updateAllAndConfig(db, assignments, using: dependencies)
                 
                 db.addProfileEvent(id: id, change: .displayPictureUrl(url))
                 db.addConversationEvent(
