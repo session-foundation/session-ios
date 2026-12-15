@@ -537,6 +537,18 @@ class SessionProGateSpec: AsyncSpec {
 
                     expect(manager.currentUserProPlanIsActive).to(beFalse())
                 }
+
+                // MARK: ---- reports a renewing plan from config before any status fetch
+                it("reports a renewing plan from config before any status fetch") {
+                    try await mockLibSessionCache.when { $0.proGracePeriodSeconds }.thenReturn(7200)
+                    try await mockLibSessionCache.when { $0.proAutoRenewing }.thenReturn(true)
+
+                    await createManagerAndWaitForInitialisation(sessionProEnabled: true)
+
+                    expect(manager.currentUserCurrentProState.hasConfirmedStatusFetch).to(beFalse())
+                    expect(manager.currentUserCurrentProState.autoRenewing).to(beFalse())
+                    expect(manager.currentUserCurrentProState.autoRenewingInConfig).to(beTrue())
+                }
             }
 
             // MARK: -- in the notification extension

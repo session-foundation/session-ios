@@ -23,6 +23,10 @@ public extension SessionPro {
         public let profileFeatures: SessionPro.ProfileFeatures
         
         public let autoRenewing: Bool
+        /// Config `A`, which every status and proof response writes and which syncs between devices, so it is known before
+        /// this process has a response. Controls that show no date read this one; `autoRenewing` is the response's own
+        /// copy, which the dates and the grace period beside it have to agree with.
+        public let autoRenewingInConfig: Bool
         public let accessExpiryTimestampSeconds: UInt64?
         /// How much longer the account is served past `E`, in seconds; `0` if none. Only meaningful paired with the
         /// `E` it arrived with — see `coverageEndTimestampSeconds`, which is the only thing that should be adding it.
@@ -134,6 +138,7 @@ public extension SessionPro.State {
         proof: nil,
         profileFeatures: .none,
         autoRenewing: false,
+        autoRenewingInConfig: false,
         accessExpiryTimestampSeconds: 0,
         gracePeriodSeconds: 0,
         refundRequestedTimestampSeconds: 0,
@@ -155,6 +160,7 @@ internal extension SessionPro.State {
         proof: Update<Network.SessionPro.ProProof?> = .useExisting,
         profileFeatures: Update<SessionPro.ProfileFeatures> = .useExisting,
         autoRenewing: Update<Bool> = .useExisting,
+        autoRenewingInConfig: Update<Bool> = .useExisting,
         accessExpiryTimestampSeconds: Update<UInt64?> = .useExisting,
         gracePeriodSeconds: Update<UInt64> = .useExisting,
         refundRequestedTimestampSeconds: Update<UInt64> = .useExisting,
@@ -234,6 +240,12 @@ internal extension SessionPro.State {
                 case .useActual: return autoRenewing.or(self.autoRenewing)
             }
         }()
+        let finalAutoRenewingInConfig: Bool = {
+            switch dependencies[feature: .mockCurrentUserSessionProAutoRenewing] {
+                case .simulate(let mockedValue): return (mockedValue == .autoRenewing)
+                case .useActual: return autoRenewingInConfig.or(self.autoRenewingInConfig)
+            }
+        }()
         let finalRefundRequestedTimestampSeconds: UInt64 = refundRequestedTimestampSeconds.or(self.refundRequestedTimestampSeconds)
         let finalRefundingStatus: SessionPro.RefundingStatus = {
             switch dependencies[feature: .mockCurrentUserSessionProRefundingStatus] {
@@ -265,6 +277,7 @@ internal extension SessionPro.State {
             proof: proof.or(self.proof),
             profileFeatures: profileFeatures.or(self.profileFeatures),
             autoRenewing: finalAutoRenewing,
+            autoRenewingInConfig: finalAutoRenewingInConfig,
             accessExpiryTimestampSeconds: finalAccessExpiryTimestampSeconds,
             gracePeriodSeconds: gracePeriodSeconds.or(self.gracePeriodSeconds),
             refundRequestedTimestampSeconds: finalRefundRequestedTimestampSeconds,

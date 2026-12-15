@@ -748,7 +748,8 @@ public actor SessionProManager: SessionProManagerType {
 
         /// `E`, `G` and `A` are not projected here — their display copies are owned by whichever response last spoke,
         /// since only a response carries `latest_payment` and the rest that has to agree with them. Config keeps the
-        /// three as the fetch trigger and the cross-device carrier, so every proof outcome writes the display itself.
+        /// three as the fetch trigger and the cross-device carrier, so every proof outcome writes the display itself. `A` is
+        /// also kept apart as `autoRenewingInConfig`, for controls that show no date and so need no response to agree with.
         ///
         /// `E` deciding the status above is not in tension with that: a status is a claim the config alone can support,
         /// whereas a rendered DATE has to agree with `G` and `A`, which only a response carries. So `E` is read to
@@ -762,6 +763,7 @@ public actor SessionProManager: SessionProManagerType {
                 status: .set(to: proStatus),
                 proof: .set(to: proInfo.proConfig?.proProof),
                 profileFeatures: .set(to: proInfo.profile.proFeatures),
+                autoRenewingInConfig: .set(to: proInfo.autoRenewing),
                 refundRequestedTimestampSeconds: .set(to: proInfo.refundRequestedTimestampSeconds),
                 using: dependencies
             )
@@ -1786,6 +1788,8 @@ public actor SessionProManager: SessionProManagerType {
                 state.with(
                     status: .set(to: response.status),
                     autoRenewing: .set(to: response.autoRenewing),
+                    /// The same value is written to config `A` below, which this path does not re-project
+                    autoRenewingInConfig: .set(to: response.autoRenewing),
                     accessExpiryTimestampSeconds: .set(to: response.expiryTimestampSeconds),
                     gracePeriodSeconds: .set(to: response.gracePeriodDurationSeconds),
                     latestPaymentItem: .set(to: response.latestPaymentItem),

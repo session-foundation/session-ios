@@ -1126,17 +1126,13 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
             case (.active, .notRefunding):
                 var renewingItems: [SessionListScreenContent.ListItemInfo<ListItem>] = []
                 
-                /// Gated on a confirmed fetch, not just the flag: `autoRenewing` is owned by `get_pro_status`, so before one
-                /// succeeds it reads `false` for everyone — including a renewing subscriber, who would be shown no way to cancel.
-                ///
-                /// Latched rather than `loadingState == .success`, so a later failed refresh doesn't retract a control the user
-                /// could already see.
+                /// Shown from config `A` alone, so the row is the same online, offline, loading or after a failed fetch, and a
+                /// renewing subscriber always has a way to cancel. Where the tap leads is decided when it is tapped.
                 ///
                 /// A store-less grant has nothing to cancel through. It never renews on its own, but beside a renewing store plan
                 /// it can still be the latest payment, and its cancel screen would then name it and open nothing.
                 if
-                    state.proState.hasConfirmedStatusFetch,
-                    state.proState.autoRenewing,
+                    state.proState.autoRenewingInConfig,
                     state.proState.originatingPlatform.hasStore
                 {
                     renewingItems.append(
