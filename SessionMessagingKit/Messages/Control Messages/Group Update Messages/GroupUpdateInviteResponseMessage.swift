@@ -85,6 +85,10 @@ public final class GroupUpdateInviteResponseMessage: ControlMessage {
             
             let contentProto = SNProtoContent.builder()
             if let sigTimestampMs = sigTimestampMs { contentProto.setSigTimestamp(sigTimestampMs) }
+
+            // Pro Content
+            setProMessageIfNeeded(on: contentProto)
+
             contentProto.setDataMessage(try dataMessage.build())
             return try contentProto.build()
         } catch {

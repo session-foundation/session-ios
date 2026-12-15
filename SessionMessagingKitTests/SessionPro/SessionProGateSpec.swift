@@ -340,6 +340,82 @@ class SessionProGateSpec: AsyncSpec {
                     expect(message.proProfileFeatures).to(equal(.proBadge))
                 }
 
+                // MARK: ---- writes it into a group update carrying our profile
+                it("writes it into a group update carrying our profile") {
+                    let message: Message = manager.attachProInfoIfNeeded(
+                        message: GroupUpdateInviteResponseMessage(
+                            isApproved: true,
+                            profile: VisibleMessage.VMProfile(profile: ourProfile)
+                        )
+                    )
+                    let proMessage: SNProtoProMessage? = message.toProto()?.proMessage
+
+                    expect(proMessage?.proof).toNot(beNil())
+                    expect(proMessage?.profileBitset).to(equal(SessionPro.ProfileFeatures.proBadge.rawValue))
+                }
+
+                // MARK: ---- with the badge turned off
+                context("with the badge turned off") {
+                    let badgeOffProfile: Profile = Profile(
+                        id: "05\(TestConstants.publicKey)",
+                        name: "TestProfileName",
+                        nickname: nil,
+                        displayPictureUrl: nil,
+                        displayPictureEncryptionKey: nil,
+                        profileLastUpdated: nil,
+                        blocksCommunityMessageRequests: nil,
+                        proFeatures: .none,
+                        proExpiryUnixTimestampSeconds: 2_000_000_000,
+                        proRevocationTagHex: "aa"
+                    )
+
+                    beforeEach {
+                        /// The badge setting lives in our profile's Pro features in config, which is where the state reads them
+                        try await mockLibSessionCache
+                            .when { $0.profile(contactId: .any, threadId: .any, threadVariant: .any, visibleMessage: .any) }
+                            .thenReturn(badgeOffProfile)
+                        await manager.updateWithLatestFromUserConfig()
+                    }
+
+                    // MARK: ------ attaches nothing to a visible message carrying our profile
+                    it("attaches nothing to a visible message carrying our profile") {
+                        let message: Message = manager.attachProInfoIfNeeded(
+                            message: VisibleMessage(text: "Test", profile: VisibleMessage.VMProfile(profile: badgeOffProfile))
+                        )
+
+                        expect(message.proProof).to(beNil())
+                        expect(message.proProfileFeatures).to(beNil())
+                        expect(message.toProto()?.proMessage).to(beNil())
+                    }
+
+                    // MARK: ------ attaches nothing to a group update carrying our profile
+                    it("attaches nothing to a group update carrying our profile") {
+                        let message: Message = manager.attachProInfoIfNeeded(
+                            message: GroupUpdateInviteResponseMessage(
+                                isApproved: true,
+                                profile: VisibleMessage.VMProfile(profile: badgeOffProfile)
+                            )
+                        )
+
+                        expect(message.proProof).to(beNil())
+                        expect(message.toProto()?.proMessage).to(beNil())
+                    }
+
+                    // MARK: ------ attaches the proof to a longer message, without profile features
+                    it("attaches the proof to a longer message, without profile features") {
+                        let message: Message = manager.attachProInfoIfNeeded(
+                            message: VisibleMessage(
+                                text: String(repeating: "a", count: (SessionPro.CharacterLimit + 1)),
+                                profile: VisibleMessage.VMProfile(profile: badgeOffProfile)
+                            )
+                        )
+
+                        expect(message.proProof).toNot(beNil())
+                        expect(message.proMessageFeatures).to(equal(.largerCharacterLimit))
+                        expect(message.proProfileFeatures).to(equal(SessionPro.ProfileFeatures.none))
+                    }
+                }
+
                 // MARK: ---- attaches only the message features to a longer message without a profile
                 it("attaches only the message features to a longer message without a profile") {
                     let message: Message = manager.attachProInfoIfNeeded(
