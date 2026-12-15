@@ -1555,17 +1555,22 @@ public actor SessionProManager: SessionProManagerType {
         /// `immediate` does not bypass it.
         guard !isRefreshingState else { return }
 
+        /// The flag is claimed before the first `await` because the actor is re-entrant at every suspension point, so a
+        /// second caller could otherwise pass the check above while this one is still reading the floor.
+        isRefreshingState = true
+
         /// Drop rather than re-arm while the last fetch is fresh, and before the loading-state change so a dropped
         /// refresh leaves the display as it was.
         ///
         /// A dropped refresh must still reconcile the proof: when the proof loop is dormant it has no wake of its own,
-        /// so a nudge it would have received is lost rather than delayed.
+        /// so a nudge it would have received is lost rather than delayed. The flag is released first so that a refresh
+        /// the reconcile asks for is not dropped as a concurrent one.
         guard await statusFloorPermitsFetch(immediate: immediate) else {
+            isRefreshingState = false
             await reconcileProofRenewal()
             return
         }
 
-        isRefreshingState = true
         defer { isRefreshingState = false }
 
         /// Arm the floor as soon as we commit to fetching, rather than on success — a request that fails costs the
