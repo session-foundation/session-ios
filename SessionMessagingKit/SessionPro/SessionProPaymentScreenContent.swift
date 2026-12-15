@@ -34,6 +34,7 @@ extension SessionProPaymentScreenContent {
                 switch error {
                     case SessionProError.purchasePending: return .pending
                     case SessionProError.purchaseCancelled: return .cancelled
+                    case SessionProError.purchaseBelongsToAnotherAccount: return .belongsToAnotherAccount
                     default: throw error
                 }
             }

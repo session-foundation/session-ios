@@ -81,6 +81,34 @@ public enum SessionPro {
         public static let darkIntervalStepSeconds: Int = 15
         public static let darkIntervalCapSeconds: Int = 900
     }
+
+    /// How a verified StoreKit transaction relates to the current Session account.
+    enum TransactionOwnership: Equatable {
+        case ownPurchase
+        case ownRevokedPurchase
+        case notOwn
+    }
+
+    /// Returns how a verified StoreKit transaction relates to the Session account whose `appAccountToken` is
+    /// `ownAccountToken`.
+    ///
+    /// The Pro backend binds an Apple payment to the Session account whose token the payment carries, so only a
+    /// transaction carrying this account's token is evidence of a purchase for it. One Apple ID can pay for several
+    /// Session accounts, and StoreKit delivers every one of their transactions to each device signed in to that Apple
+    /// ID. A transaction with no token, or for a product that is not a Pro plan, is not ours either.
+    static func transactionOwnership(
+        appAccountToken: UUID?,
+        productId: String,
+        revocationDate: Date?,
+        ownAccountToken: UUID
+    ) -> TransactionOwnership {
+        guard
+            appAccountToken == ownAccountToken,
+            Plan.productIds.contains(productId)
+        else { return .notOwn }
+
+        return (revocationDate == nil ? .ownPurchase : .ownRevokedPurchase)
+    }
 }
 
 // MARK: - SessionProManager
@@ -755,6 +783,23 @@ public actor SessionProManager: SessionProManagerType {
         }
 
         let transaction: Transaction = try verificationResult.payloadValue
+
+        /// StoreKit's success is only a purchase for this account if the returned transaction carries this account's
+        /// token. A transaction carrying another token is one the backend will never credit to this account, so it is
+        /// not reported as a purchase. `finish()` only stops StoreKit redelivering the transaction and does not affect
+        /// the payment, so finishing it is safe.
+        let ownership: SessionPro.TransactionOwnership = SessionPro.transactionOwnership(
+            appAccountToken: transaction.appAccountToken,
+            productId: transaction.productID,
+            revocationDate: transaction.revocationDate,
+            ownAccountToken: appleAccountToken
+        )
+
+        guard ownership == .ownPurchase else {
+            Log.warn(.sessionPro, "StoreKit returned a transaction that is not a purchase for this account (\(ownership)).")
+            await transaction.finish()
+            throw SessionProError.purchaseBelongsToAnotherAccount
+        }
 
         /// Apple accepted the payment (the verified transaction). Redemption is implicit: there is no
         /// `/add_pro_payment` any more — the backend binds the account's unbound payments on any
@@ -2201,6 +2246,36 @@ public actor SessionProManager: SessionProManagerType {
                 do {
                     switch result {
                         case .verified(let transaction):
+                            let ownAccountToken: UUID = try dependencies[singleton: .crypto]
+                                .tryGenerate(.sessionProAppleAccountToken())
+                            let ownership: SessionPro.TransactionOwnership = SessionPro.transactionOwnership(
+                                appAccountToken: transaction.appAccountToken,
+                                productId: transaction.productID,
+                                revocationDate: transaction.revocationDate,
+                                ownAccountToken: ownAccountToken
+                            )
+
+                            /// A transaction that is not a purchase for this account must not set the purchase marker,
+                            /// which would make every device on this account poll for an entitlement that the backend
+                            /// will never grant it. It is still finished, since `finish()` only stops StoreKit
+                            /// redelivering it at every launch and has no effect on the payment.
+                            ///
+                            /// A revoked purchase of our own (a refund, for example) changes what the backend reports,
+                            /// so the status is refreshed, but nothing is in flight to mark.
+                            switch ownership {
+                                case .ownPurchase: break
+
+                                case .ownRevokedPurchase:
+                                    await transaction.finish()
+                                    try? await refreshProState()
+                                    continue
+
+                                case .notOwn:
+                                    Log.info(.sessionPro, "Ignoring a transaction update that is not a purchase for this account.")
+                                    await transaction.finish()
+                                    continue
+                            }
+
                             /// Redemption is implicit now — there's no add-payment call. A verified transaction
                             /// (a renewal, or a purchase completed on another device) just needs the entitlement
                             /// pulled through: mark the purchase in-flight, refresh the display state, and let the

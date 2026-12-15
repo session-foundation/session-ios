@@ -158,6 +158,9 @@ public extension SessionProPaymentScreenContent {
         case pending
         case failed
         case cancelled
+        /// StoreKit completed, but the transaction is bound to a different Session account, so this account gains
+        /// nothing from it.
+        case belongsToAnotherAccount
         case dev
     }
     

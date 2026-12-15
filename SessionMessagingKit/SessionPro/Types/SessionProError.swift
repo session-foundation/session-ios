@@ -7,6 +7,7 @@ public enum SessionProError: Error, CustomStringConvertible {
     case transactionNotFound
     case purchasePending
     case purchaseCancelled
+    case purchaseBelongsToAnotherAccount
     case refundCancelled
     case windowSceneRequired
     case failedToShowStoreKitUI(String)
@@ -29,6 +30,7 @@ public enum SessionProError: Error, CustomStringConvertible {
             case .transactionNotFound: return "The transaction was not found."
             case .purchasePending: return "The purchase is pending."
             case .purchaseCancelled: return "The purchase was cancelled."
+            case .purchaseBelongsToAnotherAccount: return "The purchase is bound to a different Session account."
             case .refundCancelled: return "The refund was cancelled."
             case .windowSceneRequired: return "A window scene is required to present the UI."
             case .failedToShowStoreKitUI(let screen): return "Failed to show StoreKit UI: \(screen)."

@@ -20,7 +20,7 @@ public extension SessionPro {
             ("com.getsession.org.pro_sub_3_months", .init(count: 3, unit: .month)),
             ("com.getsession.org.pro_sub_12_months", .init(count: 1, unit: .year))
         ]
-        private static var productIds: [String] { catalog.map { $0.id } }
+        static var productIds: [String] { catalog.map { $0.id } }
         private static var periodsByProductId: [String: Network.SessionPro.Plan] {
             catalog.reduce(into: [:]) { $0[$1.id] = $1.period }
         }

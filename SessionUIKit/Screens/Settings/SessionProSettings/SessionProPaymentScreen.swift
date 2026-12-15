@@ -318,6 +318,8 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                     break
                 case .cancelled:
                     isPendingPurchase = false
+                case .belongsToAnotherAccount:
+                    presentPaymentErrorModal()
                 case .failed:
                     onPaymentFailed(
                         updatedPlan: updatedPlan,
@@ -341,16 +343,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
         }
         catch {
             if error is StoreKitError || error is Product.PurchaseError {
-                let modal: ConfirmationModal = ConfirmationModal(
-                    info: ConfirmationModal.Info(
-                        title: "paymentError".localized(),
-                        body: .text("errorGeneric".localized(), scrollMode: .never),
-                        cancelTitle: "okay".localized(),
-                        cancelStyle: .alert_text
-                    )
-                )
-                isPendingPurchase = false
-                self.host.controller?.present(modal, animated: true)
+                presentPaymentErrorModal()
             } else {
                 onPaymentFailed(
                     updatedPlan: updatedPlan,
@@ -488,6 +481,11 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
         )
         
         self.host.controller?.present(modal, animated: true)
+    }
+    
+    @MainActor private func presentPaymentErrorModal() {
+        isPendingPurchase = false
+        presentActionFailedModal(title: "paymentError".localized())
     }
     
     @MainActor private func presentActionFailedModal(title: String) {

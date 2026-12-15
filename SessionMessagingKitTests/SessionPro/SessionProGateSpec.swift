@@ -268,6 +268,72 @@ class SessionProGateSpec: AsyncSpec {
                 }
             }
         }
+
+        // MARK: - a StoreKit transaction
+        describe("a StoreKit transaction") {
+            let ownToken: UUID = UUID()
+            let proProductId: String = "com.getsession.org.pro_sub_1_month"
+
+            // MARK: -- is our purchase when it carries our token for a Pro plan
+            it("is our purchase when it carries our token for a Pro plan") {
+                expect(
+                    SessionPro.transactionOwnership(
+                        appAccountToken: ownToken,
+                        productId: proProductId,
+                        revocationDate: nil,
+                        ownAccountToken: ownToken
+                    )
+                ).to(equal(.ownPurchase))
+            }
+
+            // MARK: -- is our revoked purchase when it carries our token and was revoked
+            it("is our revoked purchase when it carries our token and was revoked") {
+                expect(
+                    SessionPro.transactionOwnership(
+                        appAccountToken: ownToken,
+                        productId: proProductId,
+                        revocationDate: Date(timeIntervalSince1970: 1234567890),
+                        ownAccountToken: ownToken
+                    )
+                ).to(equal(.ownRevokedPurchase))
+            }
+
+            // MARK: -- is not ours when it carries another account's token
+            it("is not ours when it carries another account's token") {
+                expect(
+                    SessionPro.transactionOwnership(
+                        appAccountToken: UUID(),
+                        productId: proProductId,
+                        revocationDate: nil,
+                        ownAccountToken: ownToken
+                    )
+                ).to(equal(.notOwn))
+            }
+
+            // MARK: -- is not ours when it carries no token
+            it("is not ours when it carries no token") {
+                expect(
+                    SessionPro.transactionOwnership(
+                        appAccountToken: nil,
+                        productId: proProductId,
+                        revocationDate: nil,
+                        ownAccountToken: ownToken
+                    )
+                ).to(equal(.notOwn))
+            }
+
+            // MARK: -- is not ours when it is for a product that is not a Pro plan
+            it("is not ours when it is for a product that is not a Pro plan") {
+                expect(
+                    SessionPro.transactionOwnership(
+                        appAccountToken: ownToken,
+                        productId: "com.example.other_product",
+                        revocationDate: nil,
+                        ownAccountToken: ownToken
+                    )
+                ).to(equal(.notOwn))
+            }
+        }
     }
 }
 
