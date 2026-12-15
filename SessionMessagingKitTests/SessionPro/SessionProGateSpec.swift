@@ -234,6 +234,71 @@ class SessionProGateSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when our own proof is on the stored revocation list
+            context("when our own proof is on the stored revocation list") {
+                @TestState var networkStatusContinuation: AsyncStream<NetworkStatus>.Continuation?
+
+                /// Stores a revocation of our own proof, held as config, that takes effect at `effectiveTimestampSeconds`.
+                /// The share extension loads the stored list at launch and requests no proofs, so only the clear can be
+                /// observed. The network never connects, so no poll replaces the list.
+                func launch(withOwnProofRevocationEffectiveAt effectiveTimestampSeconds: UInt64) async throws {
+                    let revokedItem: RevocationItem = try JSONDecoder().decode(
+                        RevocationItem.self,
+                        from: Data(#"{"revocationTag":[170],"effectiveTimestampSeconds":\#(effectiveTimestampSeconds)}"#.utf8)
+                    )
+                    try await mockStorage.write { (db: ObservingDatabase) -> Void in
+                        db[.proRevocationList] = [revokedItem]
+                    }
+                    try await mockLibSessionCache
+                        .when { $0.proConfig }
+                        .thenReturn(
+                            SessionPro.ProConfig(
+                                rotatingPrivateKey: Array(Data(hex: TestConstants.edSecretKey)),
+                                proProof: Network.SessionPro.ProProof(
+                                    revocationTag: [170],
+                                    expiryUnixTimestampSeconds: 2_000_000_000
+                                )
+                            )
+                        )
+                    try await mockAppContext.when { $0.isShareExtension }.thenReturn(true)
+
+                    let (networkStatus, continuation) = AsyncStream<NetworkStatus>.makeStream()
+                    continuation.yield(.connecting)
+                    networkStatusContinuation = continuation
+                    try await mockNetwork
+                        .when { $0.networkStatus }
+                        .thenReturn(networkStatus)
+
+                    createManager(sessionProEnabled: true)
+                }
+
+                afterEach {
+                    networkStatusContinuation?.finish()
+                }
+
+                // MARK: ---- keeps it while the revocation has not taken effect
+                it("keeps it while the revocation has not taken effect") {
+                    try await launch(withOwnProofRevocationEffectiveAt: 2_000_000_000)
+
+                    await expect(manager.proofIsRevoked(
+                        Network.SessionPro.ProProof(revocationTag: [170]),
+                        atTimestampMs: .max
+                    )).toEventually(beTrue(), timeout: .seconds(5))
+                    await mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .userProfile, sessionId: .any, change: { _ in }) }
+                        .wasNotCalled(timeout: .milliseconds(500))
+                }
+
+                // MARK: ---- clears it at launch once the revocation has taken effect
+                it("clears it at launch once the revocation has taken effect") {
+                    try await launch(withOwnProofRevocationEffectiveAt: 1_000_000_000)
+
+                    await mockLibSessionCache
+                        .verify { try $0.performAndPushChange(.any, for: .userProfile, sessionId: .any, change: { _ in }) }
+                        .wasCalled(timeout: .seconds(5))
+                }
+            }
+
             // MARK: -- when attaching Pro data to an outgoing message
             context("when attaching Pro data to an outgoing message") {
                 beforeEach {
@@ -487,6 +552,16 @@ class SessionProGateSpec: AsyncSpec {
                 )
 
                 expect(MessageReceiver.messageIsProEntitled(message, using: dependencies)).to(beFalse())
+            }
+        }
+
+        // MARK: - the proof retry schedule
+        describe("the proof retry schedule") {
+            // MARK: -- waits 60, 60, 300 and 600 seconds, then every hour
+            it("waits 60, 60, 300 and 600 seconds, then every hour") {
+                let delays: [Int] = (1...7).map { SessionPro.ProofAcquisition.retryDelaySeconds(afterFailures: $0) }
+
+                expect(delays).to(equal([60, 60, 300, 600, 3600, 3600, 3600]))
             }
         }
 

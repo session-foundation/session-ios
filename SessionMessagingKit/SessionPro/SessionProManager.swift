@@ -80,6 +80,18 @@ public enum SessionPro {
         /// in the attempt count so an abandoned purchase decays to the cap rather than polling forever at 15s.
         public static let darkIntervalStepSeconds: Int = 15
         public static let darkIntervalCapSeconds: Int = 900
+
+        /// The waits before a refused or failed proof request is retried, by the number of consecutive failures. The last
+        /// wait repeats. The count is kept in memory only, so a restart begins again at the first wait, and a client can
+        /// never reach a state where it stops asking.
+        public static let retryDelaysSeconds: [Int] = [60, 60, 300, 600, 3600]
+
+        /// Returns the wait before the next proof request after `failures` consecutive failures, counting from one.
+        public static func retryDelaySeconds(afterFailures failures: Int) -> Int {
+            let index: Int = (min(max(failures, 1), retryDelaysSeconds.count) - 1)
+
+            return retryDelaysSeconds[index]
+        }
     }
 
     /// How a verified StoreKit transaction relates to the current Session account.
@@ -132,6 +144,11 @@ public actor SessionProManager: SessionProManagerType {
     private var postPurchaseStatusPollTask: Task<Void, Never>?
     private var lastProofRequestAt: TimeInterval = -.greatestFiniteMagnitude
     private var darkAttempt: Int = 0
+
+    /// The request for a proof to replace our own proof while its revocation tag is listed, and the tag it is replacing.
+    /// The tag stays set once the request has finished, so each listed tag gets at most one run of retries per process.
+    private var ownProofReplacementTask: Task<Void, Never>?
+    private var ownProofReplacementTagHex: String?
 
     /// The `user_expiry` status wakes: one advisory wake per scheduled instant, plus the instants already fired so
     /// each fires once per period. Must stay a collection — a single handle, cancelled once while scheduling two,
@@ -299,6 +316,7 @@ public actor SessionProManager: SessionProManagerType {
         appLifecycleObservingTask?.cancel()
         proofRenewalWakeTask?.cancel()
         proofGenerationTask?.cancel()
+        ownProofReplacementTask?.cancel()
         postPurchaseStatusPollTask?.cancel()
         userExpiryWakeTasks.forEach { $0.cancel() }
     }
@@ -1189,7 +1207,16 @@ public actor SessionProManager: SessionProManagerType {
 
                     /// Revocation from a proof response is terminal: clear regardless of validity, no `E`
                     /// write, off the transient/backoff path.
+                    ///
+                    /// The exception is a proof whose own revocation is listed but not yet effective. It is kept until
+                    /// the effective time, so that a refusal to replace it costs no Pro before the backend means it to,
+                    /// and `handleOwnProofOnRevocationList` clears it then.
                     case .revoked:
+                        guard !(await ownListedProofAwaitsReplacement()) else {
+                            Log.info(.sessionPro, "Proof request refused while our proof is listed for revocation; keeping it until the revocation takes effect.")
+                            break
+                        }
+
                         await applyProofRevoked()
 
                     /// Transient / unrecognised → nothing (opaque-value discipline: fail closed non-destructively).
@@ -1224,6 +1251,9 @@ public actor SessionProManager: SessionProManagerType {
         _ response: Network.SessionPro.GenerateProProofResponse,
         rotatingKeyPair: KeyPair
     ) async {
+        /// Every listed revocation tag, whether or not its revocation has taken effect yet.
+        let listedRevocationTagsHex: Set<String> = Set(syncState.revocationList.map { $0.revocationTag.toHexString() })
+
         /// Whether this is the account's first-ever proof, which the profile-feature write at the end needs.
         let isFirstEverProof: Bool = ((try? await dependencies[singleton: .storage].write { [dependencies] db -> Bool in
             try dependencies.mutate(cache: .libSession) { cache -> Bool in
@@ -1233,10 +1263,19 @@ public actor SessionProManager: SessionProManagerType {
                 try cache.performAndPushChange(db, for: .userProfile) { _ in
                     let currentExpiry: UInt64 = (cache.proConfig?.proProof.expiryUnixTimestampSeconds ?? 0)
 
-                    /// Monotonic merge: ties (byte-identical same-period proofs) are no-ops → every device
+                    /// A proof whose revocation tag is on the revocation list is replaced by any proof that is not, even
+                    /// one that expires sooner. Coverage that fell is what makes the backend revoke and reissue, so the
+                    /// replacement can expire before the listed proof does, and refusing it would leave this device with
+                    /// nothing usable once the revocation takes effect.
+                    let replacesListedProof: Bool = (
+                        cache.proConfig.map { listedRevocationTagsHex.contains($0.proProof.revocationTag.toHexString()) } == true &&
+                        !listedRevocationTagsHex.contains(response.proof.revocationTag.toHexString())
+                    )
+
+                    /// Otherwise a monotonic merge: ties (byte-identical same-period proofs) are no-ops → every device
                     /// converges on the longest-lived proof with no churn. Handles racing another client and
                     /// racing ourselves uniformly.
-                    if response.proof.expiryUnixTimestampSeconds > currentExpiry {
+                    if response.proof.expiryUnixTimestampSeconds > currentExpiry || replacesListedProof {
                         cache.updateProConfig(
                             proConfig: SessionPro.ProConfig(
                                 rotatingPrivateKey: rotatingKeyPair.secretKey,
@@ -1385,7 +1424,7 @@ public actor SessionProManager: SessionProManagerType {
     /// `E` would keep `pro_renewal_target` firing (spin), so clear it too (`set_pro_access_expiry(nullopt)`,
     /// via `0`).
     ///
-    /// **Deliberately NOT the same as `clearOwnCredentialIfRevoked` (§6.4), and the difference is the source of
+    /// **Deliberately NOT the same as `handleOwnProofOnRevocationList` (§6.4), and the difference is the source of
     /// the verdict.** Here the backend answered our proof request with `revoked`: that is terminal and about the
     /// account, so we clear `E` and there is nothing left to ask. §6.4 instead *infers* revocation by matching our
     /// own tag against the revocation list — a statement about one credential, not about entitlement — so it
@@ -1924,6 +1963,10 @@ public actor SessionProManager: SessionProManagerType {
         await emitAccessChange()
 
         lastProInvalidationCheck = now
+
+        /// The wake that runs this is armed for every revocation's effective time, so this is what clears our own listed
+        /// proof at that instant if it was not replaced in time.
+        await handleOwnProofOnRevocationList()
     }
 
     /// How long to wait before the next instant, or `nil` if there's nothing upcoming
@@ -2151,6 +2194,10 @@ public actor SessionProManager: SessionProManagerType {
                 Log.warn(.sessionPro, "Failed to load revocation list from db: \(error)")
             }
 
+            /// A listing for our own proof that arrived before this launch is acted on now rather than at the next poll,
+            /// which can be up to a day away.
+            await handleOwnProofOnRevocationList()
+
             /// Below iOS 16 the wait throws even after a connection arrives. Its error is ignored because the polling
             /// below retries its own failures, so it starts whether or not the wait succeeded.
             try? await dependencies.ensureNetworkConnection(onWillStartWaiting: {
@@ -2233,10 +2280,9 @@ public actor SessionProManager: SessionProManagerType {
                         syncState.update(revocationList: .set(to:response.items))
                     }
 
-                    /// §6.4: the revocation-list path is authoritative — if the current user's OWN proof is
-                    /// now revoked, clear the credential (regardless of expiry/validity). Otherwise a
-                    /// revoked-but-unexpired proof would keep passing the expiry-only checks and get attached.
-                    await clearOwnCredentialIfRevoked()
+                    /// Checked after every poll, including one that brought nothing new, because an entry for our own
+                    /// proof may have become effective since the last check.
+                    await handleOwnProofOnRevocationList()
 
                     /// Send out a notification that the revocations list was updated, in case something wants to immediately respond
                     await dependencies.notify(
@@ -2357,11 +2403,16 @@ public actor SessionProManager: SessionProManagerType {
         startStoreKitEntitlementsObservations()
     }
     
-    /// §6.4 self-revocation clear: if the current user's own proof's revocation tag is on the (now-updated)
-    /// revocation list with an effective instant that has passed, remove the credential — authoritative,
-    /// regardless of expiry — then refresh the account status so the server settles what the state now is.
-    /// No-op when we hold no proof or it isn't revoked, so the refresh only happens on an actual revocation.
-    private func clearOwnCredentialIfRevoked() async {
+    /// Acts on our own proof when its revocation tag is on the stored revocation list.
+    ///
+    /// The backend lists a revoked proof well before the revocation takes effect, so that its owner sees the entry and gets
+    /// a new proof before anyone else stops honouring the old one. While the entry is not yet effective this requests a
+    /// replacement and keeps the listed proof. Once the entry is effective and the proof has not been replaced, the proof is
+    /// cleared regardless of its expiry, and the account status is fetched so the server settles what the state now is.
+    ///
+    /// It only reads the stored list, so it is safe to call at launch, after every poll and at every revocation's effective
+    /// time. The backend is contacted only when our tag is listed.
+    private func handleOwnProofOnRevocationList() async {
         /// With Pro off this device leaves our own Pro config to the devices that have it on
         guard dependencies[feature: .sessionProEnabled] else { return }
         
@@ -2373,14 +2424,24 @@ public actor SessionProManager: SessionProManagerType {
 
         guard let ownProofRevocationTagHex: String = ownProofRevocationTagHex else { return }
 
-        let isRevoked: Bool = syncState.revocationList.contains { item in
-            TimeInterval(item.effectiveTimestampSeconds) <= nowSeconds &&
+        let listedItems: [RevocationItem] = syncState.revocationList.filter { item in
             item.revocationTag.toHexString() == ownProofRevocationTagHex
         }
 
-        guard isRevoked else { return }
+        guard !listedItems.isEmpty else { return }
 
-        Log.warn(.sessionPro, "Own Pro proof was revoked; clearing the credential.")
+        let isEffective: Bool = listedItems.contains { item in
+            TimeInterval(item.effectiveTimestampSeconds) <= nowSeconds
+        }
+
+        /// The renewal loop never asks for a new proof on its own here, because libSession's renewal target does not
+        /// consider revocation and treats a listed but unexpired proof as covered.
+        guard isEffective else {
+            requestReplacementForListedProof(revocationTagHex: ownProofRevocationTagHex)
+            return
+        }
+
+        Log.warn(.sessionPro, "Own Pro proof was revoked and not replaced; clearing the credential.")
 
         /// Re-read the tag under the cache lock before clearing. `removeProConfig` wipes whatever proof is stored, and
         /// the read that identified it as revoked happens in a separate lock acquisition — an incoming merge mutates the
@@ -2418,6 +2479,94 @@ public actor SessionProManager: SessionProManagerType {
         /// default rather than by chance. Exempt on the same terms as the other revocation path: a discrete event
         /// which terminates itself once the response lands.
         try? await refreshProState(immediate: true)
+    }
+
+    /// Returns whether our own proof's revocation tag is listed and its revocation has not taken effect yet, which is the
+    /// window in which the proof is kept while a replacement is sought.
+    private func ownListedProofAwaitsReplacement() async -> Bool {
+        let nowSeconds: TimeInterval = await dependencies.networkOffsetDateNow().timeIntervalSince1970
+        let ownProofRevocationTagHex: String? = dependencies.mutate(cache: .libSession) {
+            $0.proConfig?.proProof.revocationTag.toHexString()
+        }
+
+        guard let ownProofRevocationTagHex: String = ownProofRevocationTagHex else { return false }
+
+        let listedItems: [RevocationItem] = syncState.revocationList.filter { item in
+            item.revocationTag.toHexString() == ownProofRevocationTagHex
+        }
+
+        return (
+            !listedItems.isEmpty &&
+            !listedItems.contains { TimeInterval($0.effectiveTimestampSeconds) <= nowSeconds }
+        )
+    }
+
+    /// Requests a proof to replace our own proof whose revocation tag is listed, without clearing the listed proof first,
+    /// so a subscriber the backend still covers keeps Pro until the replacement lands.
+    ///
+    /// Only the main app requests proofs, as with the renewal loop. One run of requests is made per listed tag per process.
+    private func requestReplacementForListedProof(revocationTagHex: String) {
+        guard
+            dependencies[singleton: .appContext].isMainApp,
+            ownProofReplacementTagHex != revocationTagHex
+        else { return }
+
+        Log.info(.sessionPro, "Our proof is listed for revocation; requesting a replacement.")
+        ownProofReplacementTask?.cancel()
+        ownProofReplacementTagHex = revocationTagHex
+        ownProofReplacementTask = Task { [weak self] in
+            await self?.replaceListedProof(revocationTagHex: revocationTagHex)
+        }
+    }
+
+    /// Requests replacement proofs until one lands, the backend refuses, or the listed revocation takes effect.
+    ///
+    /// A request that fails, or that the backend refuses with `rate_limited`, is retried after the waits in
+    /// `SessionPro.ProofAcquisition.retryDelaysSeconds`. Any other refusal ends the run, because repeating the request
+    /// gets the same answer. If the run ends without a replacement, the listed proof is cleared at the effective time by
+    /// `handleOwnProofOnRevocationList`.
+    private func replaceListedProof(revocationTagHex: String) async {
+        var failures: Int = 0
+        var nextAttemptAt: TimeInterval = 0
+
+        while !Task.isCancelled {
+            guard
+                await ownListedProofAwaitsReplacement(),
+                dependencies.mutate(cache: .libSession, {
+                    $0.proConfig?.proProof.revocationTag.toHexString() == revocationTagHex
+                })
+            else { return }
+
+            /// The renewal loop's spacing applies here too, since the request it last sent may already be the one that
+            /// replaces this proof.
+            let now: TimeInterval = TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000)
+            let earliestAttemptAt: TimeInterval = max(
+                nextAttemptAt,
+                (lastProofRequestAt + SessionPro.ProofAcquisition.coveredIntervalSeconds)
+            )
+
+            guard now >= earliestAttemptAt else {
+                do { try await Task.sleep(for: .seconds(Int((earliestAttemptAt - now).rounded(.up)))) }
+                catch { return }
+                continue
+            }
+
+            lastProofRequestAt = now
+            let outcome: ProofGenerationOutcome = await performProofGeneration(nowUnixTimestampSeconds: Int64(now))
+            await onProofComplete(outcome)
+
+            let isRetryable: Bool = {
+                switch outcome {
+                    case .transient: return true
+                    case .response(let response, _): return (response.outcome == .transient)
+                }
+            }()
+
+            guard isRetryable else { return }
+
+            failures += 1
+            nextAttemptAt = (now + TimeInterval(SessionPro.ProofAcquisition.retryDelaySeconds(afterFailures: failures)))
+        }
     }
 }
 
