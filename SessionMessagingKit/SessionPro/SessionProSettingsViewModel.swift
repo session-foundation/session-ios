@@ -1300,7 +1300,7 @@ extension SessionProSettingsViewModel {
         title: String,
         description: String
     ) {
-        guard [ .logoWithPro, .updatePlan, .proStats, .renewPlan ].contains(item) else { return }
+        guard [ .logoWithPro, .updatePlan, .proStats, .renewPlan, .cancelPlan, .requestRefund ].contains(item) else { return }
         
         let modal: ConfirmationModal = ConfirmationModal(
             info: ConfirmationModal.Info(
@@ -1319,7 +1319,7 @@ extension SessionProSettingsViewModel {
         title: String,
         description: ThemedAttributedString
     ) {
-        guard [ .logoWithPro, .updatePlan, .renewPlan ].contains(item) else { return }
+        guard [ .logoWithPro, .updatePlan, .renewPlan, .cancelPlan, .requestRefund ].contains(item) else { return }
         
         let modal: ConfirmationModal = ConfirmationModal(
             info: ConfirmationModal.Info(
@@ -1427,7 +1427,41 @@ extension SessionProSettingsViewModel {
         }
     }
     
-    func cancelPlan(state: State) {
+    /// Which cancel or refund screen fits depends on the store that sold the plan, and only a status response names it. Until
+    /// one has, the tap is answered as the Update row answers it while the status is pending, rather than guessing Apple and
+    /// showing "a different Apple account".
+    ///
+    /// - Returns: Whether a modal was shown in place of the screen.
+    @MainActor private func showStatusModalIfStoreUnknown(state: State, from item: ListItem) -> Bool {
+        guard state.proState.latestPaymentItem == nil else { return false }
+
+        /// A mocked originating platform stands in for the response's provider
+        if case .simulate = dependencies[feature: .mockCurrentUserSessionProOriginatingPlatform] { return false }
+
+        switch state.proState.loadingState {
+            case .success: return false
+            case .loading:
+                showLoadingModal(
+                    from: item,
+                    title: "proAccessLoading".localized(),
+                    description: "proAccessLoadingDescription".localized()
+                )
+
+            case .error:
+                showErrorModal(
+                    from: item,
+                    title: "proAccessError".localized(),
+                    description: "proAccessNetworkLoadError"
+                        .localizedFormatted(baseFont: .systemFont(ofSize: Values.smallFontSize))
+                )
+        }
+
+        return true
+    }
+
+    @MainActor func cancelPlan(state: State) {
+        guard !showStatusModalIfStoreUnknown(state: state, from: .cancelPlan) else { return }
+
         let viewController: SessionHostingViewController = SessionHostingViewController(
             rootView: SessionProPaymentScreen(
                 viewModel: SessionProPaymentScreenContent.ViewModel(
@@ -1446,7 +1480,9 @@ extension SessionProSettingsViewModel {
         self.transitionToScreen(viewController)
     }
     
-    func requestRefund(state: State) {
+    @MainActor func requestRefund(state: State) {
+        guard !showStatusModalIfStoreUnknown(state: state, from: .requestRefund) else { return }
+
         let viewController: SessionHostingViewController = SessionHostingViewController(
             rootView: SessionProPaymentScreen(
                 viewModel: SessionProPaymentScreenContent.ViewModel(
