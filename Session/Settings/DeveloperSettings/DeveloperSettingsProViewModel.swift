@@ -96,10 +96,8 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         case forceMessageFeatureLongMessage
         case forceMessageFeatureAnimatedAvatar
         
-        case purchaseProSubscription
         case manageProSubscriptions
         case restoreProSubscription
-        case requestRefund
         
         case customProBackendUrl
         case customProBackendPubkey
@@ -130,10 +128,8 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
                 case .forceMessageFeatureLongMessage: return "forceMessageFeatureLongMessage"
                 case .forceMessageFeatureAnimatedAvatar: return "forceMessageFeatureAnimatedAvatar"
                 
-                case .purchaseProSubscription: return "purchaseProSubscription"
                 case .manageProSubscriptions: return "manageProSubscriptions"
                 case .restoreProSubscription: return "restoreProSubscription"
-                case .requestRefund: return "requestRefund"
                 
                 case .customProBackendUrl: return "customProBackendUrl"
                 case .customProBackendPubkey: return "customProBackendPubkey"
@@ -167,10 +163,8 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
                 case .forceMessageFeatureLongMessage: result.append(.forceMessageFeatureLongMessage); fallthrough
                 case .forceMessageFeatureAnimatedAvatar: result.append(.forceMessageFeatureAnimatedAvatar); fallthrough
                 
-                case .purchaseProSubscription: result.append(.purchaseProSubscription); fallthrough
                 case .manageProSubscriptions: result.append(.manageProSubscriptions); fallthrough
                 case .restoreProSubscription: result.append(.restoreProSubscription); fallthrough
-                case .requestRefund: result.append(.requestRefund); fallthrough
                 
                 case .customProBackendUrl: result.append(.customProBackendUrl); fallthrough
                 case .customProBackendPubkey: result.append(.customProBackendPubkey); fallthrough
@@ -186,8 +180,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
     }
     
     public enum DeveloperSettingsProEvent: Equatable, Hashable {
-        case purchasedProduct([Product], Product?, String?, String?, StoreKit.Transaction?)
-        case refundTransaction(StoreKit.Transaction.RefundRequestStatus)
         case submittedTransaction(String?, Bool)
         case currentProStatus(String?, Bool)
     }
@@ -209,13 +201,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         let forceMessageFeatureProBadge: Bool
         let forceMessageFeatureLongMessage: Bool
         let forceMessageFeatureAnimatedAvatar: Bool
-        
-        let products: [Product]
-        let purchasedProduct: Product?
-        let purchaseError: String?
-        let purchaseStatus: String?
-        let purchaseTransaction: StoreKit.Transaction?
-        let refundRequestStatus: StoreKit.Transaction.RefundRequestStatus?
         
         let submittedTransactionStatus: String?
         let submittedTransactionErrored: Bool
@@ -268,13 +253,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
                 forceMessageFeatureLongMessage: dependencies[feature: .forceMessageFeatureLongMessage],
                 forceMessageFeatureAnimatedAvatar: dependencies[feature: .forceMessageFeatureAnimatedAvatar],
                 
-                products: [],
-                purchasedProduct: nil,
-                purchaseError: nil,
-                purchaseStatus: nil,
-                purchaseTransaction: nil,
-                refundRequestStatus: nil,
-                
                 submittedTransactionStatus: nil,
                 submittedTransactionErrored: false,
                 
@@ -297,12 +275,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         var currentProStatus: String? = previousState.currentProStatus
         var currentProStatusErrored: Bool = previousState.currentProStatusErrored
         
-        var products: [Product] = previousState.products
-        var purchasedProduct: Product? = previousState.purchasedProduct
-        var purchaseError: String? = previousState.purchaseError
-        var purchaseStatus: String? = previousState.purchaseStatus
-        var purchaseTransaction: StoreKit.Transaction? = previousState.purchaseTransaction
-        var refundRequestStatus: StoreKit.Transaction.RefundRequestStatus? = previousState.refundRequestStatus
         var submittedTransactionStatus: String? = previousState.submittedTransactionStatus
         var submittedTransactionErrored: Bool = previousState.submittedTransactionErrored
         var currentRevocationListTicket: Int64 = previousState.currentRevocationListTicket
@@ -317,16 +289,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         
         changes.forEach(.updateScreen, as: DeveloperSettingsProEvent.self) { eventValue in
             switch eventValue {
-                case .purchasedProduct(let receivedProducts, let purchased, let error, let status, let transaction):
-                    products = receivedProducts
-                    purchasedProduct = purchased
-                    purchaseError = error
-                    purchaseStatus = status
-                    purchaseTransaction = transaction
-                    
-                case .refundTransaction(let status):
-                    refundRequestStatus = status
-                    
                 case .submittedTransaction(let status, let errored):
                     submittedTransactionStatus = status
                     submittedTransactionErrored = errored
@@ -356,12 +318,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
             forceMessageFeatureProBadge: dependencies[feature: .forceMessageFeatureProBadge],
             forceMessageFeatureLongMessage: dependencies[feature: .forceMessageFeatureLongMessage],
             forceMessageFeatureAnimatedAvatar: dependencies[feature: .forceMessageFeatureAnimatedAvatar],
-            products: products,
-            purchasedProduct: purchasedProduct,
-            purchaseError: purchaseError,
-            purchaseStatus: purchaseStatus,
-            purchaseTransaction: purchaseTransaction,
-            refundRequestStatus: refundRequestStatus,
             submittedTransactionStatus: submittedTransactionStatus,
             submittedTransactionErrored: submittedTransactionErrored,
             currentProStatus: currentProStatus,
@@ -708,29 +664,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         
         // MARK: - Actual Pro Transactions and APIs
         
-        let purchaseStatus: String = {
-            switch (state.purchaseError, state.purchaseStatus) {
-                case (.some(let error), _): return "<error>\(error)</error>"
-                case (_, .some(let status)): return "<span>\(status)</span>"
-                case (.none, .none): return "<disabled>None</disabled>"
-            }
-        }()
-        let productName: String = (
-            state.purchasedProduct.map { "<span>\($0.displayName)</span>" } ??
-            "<disabled>N/A</disabled>"
-        )
-        let transactionId: String = (
-            state.purchaseTransaction.map { "<span>\($0.id)</span>" } ??
-            "<disabled>N/A</disabled>"
-        )
-        let refundStatus: String = {
-            switch state.refundRequestStatus {
-                case .success: return "<span>Success (Does not mean approved)</span>"
-                case .userCancelled: return "<span>User Cancelled</span>"
-                case .none: return "<disabled>N/A</disabled>"
-                @unknown default: return "<disabled>N/A</disabled>"
-            }
-        }()
         let submittedTransactionStatus: String = {
             switch (state.submittedTransactionStatus, state.submittedTransactionErrored) {
                 case (.some(let error), true): return "<error>\(error)</error>"
@@ -748,29 +681,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         let subscriptions: SectionModel = SectionModel(
             model: .subscriptions,
             elements: [
-                SessionListScreenContent.ListItemInfo(
-                    id: .purchaseProSubscription,
-                    variant: .cell(
-                        info: ListItemCell.Info(
-                            title: SessionListScreenContent.TextInfo("Purchase Subscription", font: .Body.largeBold),
-                            description: .htmlTagged("""
-                            Purchase Session Pro via the App Store.
-
-                            <b>Notes:</b>
-                            • This only works on a real device (and some old iOS versions don't seem to support Sandbox accounts (eg. iOS 16).
-                            • This subscription isn't connected to the Session account by default (they are for testing purposes)
-
-                            <b>Status:</b> \(purchaseStatus)
-                            <b>Product Name:</b> \(productName)
-                            <b>TransactionId:</b> \(transactionId)
-                            """),
-                            trailingAccessory: .highlightingBackgroundLabel(title: "Purchase")
-                        )
-                    ),
-                    onTap: { [weak viewModel] in
-                        Task { await viewModel?.purchaseSubscription(currentProduct: state.purchasedProduct) }
-                    }
-                ),
                 SessionListScreenContent.ListItemInfo(
                     id: .manageProSubscriptions,
                     variant: .cell(
@@ -801,24 +711,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
                     ),
                     onTap: { [weak viewModel] in
                         Task { await viewModel?.restoreSubscriptions() }
-                    }
-                ),
-                SessionListScreenContent.ListItemInfo(
-                    id: .requestRefund,
-                    variant: .cell(
-                        info: ListItemCell.Info(
-                            title: SessionListScreenContent.TextInfo("Request Refund", font: .Body.largeBold),
-                            description: .htmlTagged("""
-                            Request a refund for a Session Pro subscription via the App Store.
-
-                            <b>Status: </b>\(refundStatus)
-                            """),
-                            trailingAccessory: .highlightingBackgroundLabel(title: "Request")
-                        )
-                    ),
-                    isEnabled: (state.purchaseTransaction != nil),
-                    onTap: { [weak viewModel] in
-                        Task { await viewModel?.requestRefund() }
                     }
                 )
             ]
@@ -882,10 +774,7 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
                             trailingAccessory: .highlightingBackgroundLabel(title: "Submit")
                         )
                     ),
-                    isEnabled: (
-                        state.purchaseTransaction != nil ||
-                        state.fakeAppleSubscriptionForDev
-                    ),
+                    isEnabled: state.fakeAppleSubscriptionForDev,
                     onTap: { [weak viewModel] in
                         Task { await viewModel?.submitTransactionToProBackend() }
                     }
@@ -1108,120 +997,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
 
     // MARK: - Pro Requests
     
-    private func purchaseSubscription(currentProduct: Product?) async {
-        do {
-            let products: [Product] = try await Product.products(for: [
-                "com.getsession.org.pro_sub_1_month",
-                "com.getsession.org.pro_sub_3_months",
-                "com.getsession.org.pro_sub_12_months"
-            ])
-            
-            await MainActor.run {
-                self.transitionToScreen(
-                    ConfirmationModal(
-                        info: ConfirmationModal.Info(
-                            title: "Purchase",
-                            body: .radio(
-                                explanation: ThemedAttributedString(
-                                    string: "Please select the subscription to purchaase."
-                                ),
-                                warning: nil,
-                                options: products.sorted().map { product in
-                                    ConfirmationModal.Info.Body.RadioOptionInfo(
-                                        title: "\(product.displayName), price: \(product.displayPrice)",
-                                        descriptionText: ThemedAttributedString(
-                                            stringWithHTMLTags: product.description,
-                                            font: RadioButton.descriptionFont
-                                        ),
-                                        enabled: true,
-                                        selected: currentProduct?.id == product.id
-                                    )
-                                }
-                            ),
-                            confirmTitle: "select".localized(),
-                            cancelStyle: .alert_text,
-                            onConfirm: { [weak self] modal in
-                                let selectedProduct: Product? = {
-                                    switch modal.info.body {
-                                        case .radio(_, _, let options):
-                                            return options
-                                                .enumerated()
-                                                .first(where: { _, value in value.selected })
-                                                .map { index, _ in
-                                                    guard index >= 0 && (index - 1) < products.count else {
-                                                        return nil
-                                                    }
-                                                    
-                                                    return products[index]
-                                                }
-                                            
-                                        default: return nil
-                                    }
-                                }()
-                                
-                                if let product: Product = selectedProduct {
-                                    Task(priority: .userInitiated) { [weak self] in
-                                        await self?.confirmPurchase(products: products, product: product)
-                                    }
-                                }
-                            }
-                        )
-                    ),
-                    transitionType: .present
-                )
-            }
-        }
-        catch {
-            Log.error("[DevSettings] Unable to purchase subscription due to error: \(error)")
-            dependencies.notifyAsync(
-                key: .updateScreen(DeveloperSettingsProViewModel.self),
-                value: DeveloperSettingsProEvent.purchasedProduct([], nil, "Failed: \(error)", nil, nil)
-            )
-        }
-    }
-    
-    private func confirmPurchase(products: [Product], product: Product) async {
-        do {
-            let result = try await product.purchase()
-            
-            switch result {
-                case .success(let verificationResult):
-                    let transaction = try verificationResult.payloadValue
-                    await dependencies.notify(
-                        key: .updateScreen(DeveloperSettingsProViewModel.self),
-                        value: DeveloperSettingsProEvent.purchasedProduct(products, product, nil, "Successful", transaction)
-                    )
-                    await transaction.finish()
-                    
-                case .pending:
-                    await dependencies.notify(
-                        key: .updateScreen(DeveloperSettingsProViewModel.self),
-                        value: DeveloperSettingsProEvent.purchasedProduct(products, product, nil, "Pending approval", nil)
-                    )
-                
-                case .userCancelled:
-                    await dependencies.notify(
-                        key: .updateScreen(DeveloperSettingsProViewModel.self),
-                        value: DeveloperSettingsProEvent.purchasedProduct(products, product, nil, "User cancelled", nil)
-                    )
-                    
-                @unknown default:
-                    await dependencies.notify(
-                        key: .updateScreen(DeveloperSettingsProViewModel.self),
-                        value: DeveloperSettingsProEvent.purchasedProduct(products, product, "Unknown Error", nil, nil)
-                    )
-            }
-
-        }
-        catch {
-            Log.error("[DevSettings] Unable to purchase subscription due to error: \(error)")
-            await dependencies.notify(
-                key: .updateScreen(DeveloperSettingsProViewModel.self),
-                value: DeveloperSettingsProEvent.purchasedProduct([], nil, "Failed: \(error)", nil, nil)
-            )
-        }
-    }
-    
     private func manageSubscriptions() async {
         guard let scene: UIWindowScene = await UIApplication.shared.connectedScenes.first as? UIWindowScene else {
             return Log.error("[DevSettings] Unable to show manage subscriptions: Unable to get UIWindowScene")
@@ -1241,25 +1016,6 @@ class DeveloperSettingsProViewModel: SessionListScreenContent.ViewModelType, Nav
         }
         catch {
             Log.error("[DevSettings] Unable to show manage subscriptions: \(error)")
-        }
-    }
-    
-    private func requestRefund() async {
-        guard let transaction: StoreKit.Transaction = await internalState.purchaseTransaction else { return }
-        guard let scene: UIWindowScene = await UIApplication.shared.connectedScenes.first as? UIWindowScene else {
-            return Log.error("[DevSettings] Unable to show manage subscriptions: Unable to get UIWindowScene")
-        }
-        
-        do {
-            let result = try await transaction.beginRefundRequest(in: scene)
-            
-            dependencies.notifyAsync(
-                key: .updateScreen(DeveloperSettingsProViewModel.self),
-                value: DeveloperSettingsProEvent.refundTransaction(result)
-            )
-        }
-        catch {
-            Log.error("[DevSettings] Unable to request refund: \(error)")
         }
     }
     
