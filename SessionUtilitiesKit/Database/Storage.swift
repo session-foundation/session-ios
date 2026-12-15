@@ -776,16 +776,13 @@ public actor Storage {
             postCommitActions: [() -> Void]
         )
         typealias DatabaseResult = (result: T, postCommitActions: [() -> Void])
-        let operationTask: Task<DatabaseResult, Error> = Task { [dbWriter, dependencies] in
+        let operationTask: Task<DatabaseResult, Error> = Task { [dbWriter, dependencies, syncState] in
             if dependencies[feature: .forceSlowDatabaseQueries] {
                 try? await Task.sleep(for: .seconds(1))
             }
             
-            let tracked: @Sendable (Database) throws -> DatabaseOutput = { [syncState] db in
+            let tracked: @Sendable (Database) throws -> DatabaseOutput = { db in
                 info.start()
-
-                if info.isWrite { syncState.writeStarted() }
-                defer { if info.isWrite { syncState.writeEnded() } }
                 
                 /// Create the `ObservingDatabase` and store it in the `ObservationContext` so objects can access
                 /// it while the operation is running (this allows us to use things like `aroundInsert` without having to resort
@@ -802,10 +799,19 @@ public actor Storage {
                 )
             }
             
-            let (value, events, postCommitActions) = try await (info.isWrite ?
-                dbWriter.write(tracked) :
-                dbWriter.read(tracked)
-            )
+            let output: DatabaseOutput
+            
+            switch info.isWrite {
+                case false: output = try await dbWriter.read(tracked)
+                case true:
+                    /// The transaction holds the write lock until GRDB has committed or rolled it back after `tracked` returns, so the
+                    /// write counts as running until then (a COMMIT can take a while, it syncs the WAL to disk)
+                    syncState.writeStarted()
+                    defer { syncState.writeEnded() }
+                    
+                    output = try await dbWriter.write(tracked)
+            }
+            let (value, events, postCommitActions) = output
             
             /// Trigger the observations in a detached task so we don't block
             Task.detached { [dependencies] in await dependencies.notify(events: events) }
