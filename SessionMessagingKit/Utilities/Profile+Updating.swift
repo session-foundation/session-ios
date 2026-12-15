@@ -280,37 +280,40 @@ public extension Profile {
                     
                 case (.contactUpdateTo(let url, let key), false),
                     (.currentUserUpdateTo(let url, let key, _), true):
-                    /// If we have already downloaded the image then we can just directly update the stored profile data (it normally
-                    /// wouldn't be updated until after the download completes)
-                    let fileExists: Bool = ((try? dependencies[singleton: .displayPictureManager]
-                        .path(for: url))
-                        .map { dependencies[singleton: .fileManager].fileExists(atPath: $0) } ?? false)
+                    /// The url and key are stored as soon as the update is accepted, even when the file hasn't been downloaded
+                    /// yet (the download is scheduled below and the UI shows a placeholder until it completes). The contacts
+                    /// config pushes them together with `profileLastUpdated`. If they were only stored once the download
+                    /// finished, linked devices would receive this update's timestamp paired with the old picture, and a
+                    /// device which only accepts strictly newer profiles would then refuse the message that carries the new
+                    /// picture.
+                    ///
+                    /// The url and key form a single pointer, so a key of the wrong length (which can never decrypt the file)
+                    /// leaves both unchanged.
+                    guard key.count == DisplayPictureManager.encryptionKeySize else { break }
                     
-                    if fileExists {
-                        if url != profile.displayPictureUrl {
-                            /// Remove the old display picture (since we are replacing it)
-                            if
-                                let existingProfileUrl: String = updatedProfile.displayPictureUrl,
-                                let existingFilePath: String = try? dependencies[singleton: .displayPictureManager]
-                                    .path(for: existingProfileUrl)
-                            {
-                                Task.detached(priority: .low) {
-                                    await dependencies[singleton: .imageDataManager].removeImage(
-                                        identifier: existingFilePath
-                                    )
-                                    try? dependencies[singleton: .fileManager].removeItem(atPath: existingFilePath)
-                                }
+                    if url != profile.displayPictureUrl {
+                        /// Remove the old display picture (since we are replacing it)
+                        if
+                            let existingProfileUrl: String = updatedProfile.displayPictureUrl,
+                            let existingFilePath: String = try? dependencies[singleton: .displayPictureManager]
+                                .path(for: existingProfileUrl)
+                        {
+                            Task.detached(priority: .low) {
+                                await dependencies[singleton: .imageDataManager].removeImage(
+                                    identifier: existingFilePath
+                                )
+                                try? dependencies[singleton: .fileManager].removeItem(atPath: existingFilePath)
                             }
-                            
-                            updatedProfile = updatedProfile.with(displayPictureUrl: .set(to: url))
-                            profileChanges.append(Profile.Columns.displayPictureUrl.set(to: url))
-                            db.addProfileEvent(id: publicKey, change: .displayPictureUrl(url))
                         }
-                        
-                        if key != profile.displayPictureEncryptionKey && key.count == DisplayPictureManager.encryptionKeySize {
-                            updatedProfile = updatedProfile.with(displayPictureEncryptionKey: .set(to: key))
-                            profileChanges.append(Profile.Columns.displayPictureEncryptionKey.set(to: key))
-                        }
+
+                        updatedProfile = updatedProfile.with(displayPictureUrl: .set(to: url))
+                        profileChanges.append(Profile.Columns.displayPictureUrl.set(to: url))
+                        db.addProfileEvent(id: publicKey, change: .displayPictureUrl(url))
+                    }
+
+                    if key != profile.displayPictureEncryptionKey {
+                        updatedProfile = updatedProfile.with(displayPictureEncryptionKey: .set(to: key))
+                        profileChanges.append(Profile.Columns.displayPictureEncryptionKey.set(to: key))
                     }
                 
                 /// Don't want profiles in messages to modify the current users profile info so ignore those cases
