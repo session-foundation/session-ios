@@ -358,6 +358,13 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
     }
     
     private func updatePlan() async {
+        /// The plans can be missing when the App Store products failed to load, which no longer stops the status from
+        /// loading, so this screen can be reached without any
+        guard viewModel.dataModel.plans.indices.contains(currentSelection) else {
+            isPendingPurchase = false
+            return
+        }
+
         let updatedPlan: SessionProPaymentScreenContent.SessionProPlanInfo = viewModel.dataModel.plans[currentSelection]
 
         switch viewModel.dataModel.flow {

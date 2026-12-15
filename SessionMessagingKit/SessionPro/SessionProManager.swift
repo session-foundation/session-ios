@@ -1747,16 +1747,24 @@ public actor SessionProManager: SessionProManagerType {
         
         do {
             /// Get the product list from the AppStore first (need this to populate the UI)
+            ///
+            /// Only the plan picker uses the products, so failing to load them must not stop the status fetch, which every
+            /// other Pro screen needs. They are asked for again on the next refresh while still missing.
             if currentState.products.isEmpty || currentState.plans.isEmpty {
-                let result: (products: [Product], plans: [SessionPro.Plan]) = try await SessionPro.Plan
-                    .retrieveProductsAndPlans()
-                currentState = await mutateProState { [dependencies] state in
-                    state.with(
-                        products: .set(to: result.products),
-                        plans: .set(to: result.plans),
-                        using: dependencies
-                    )
-                }.updated
+                do {
+                    let result: (products: [Product], plans: [SessionPro.Plan]) = try await SessionPro.Plan
+                        .retrieveProductsAndPlans()
+                    currentState = await mutateProState { [dependencies] state in
+                        state.with(
+                            products: .set(to: result.products),
+                            plans: .set(to: result.plans),
+                            using: dependencies
+                        )
+                    }.updated
+                }
+                catch {
+                    Log.warn(.sessionPro, "Failed to load the App Store products, fetching the status anyway: \(error)")
+                }
             }
             
             try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
