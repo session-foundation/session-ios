@@ -47,6 +47,9 @@ public actor Storage {
     /// When attempting to do a write the transaction will wait this long to acquite a lock before failing
     private static let writeTransactionStartTimeout: TimeInterval = 5
     
+    /// How long `suspendDatabaseAccess` waits for running writes to let go of the write lock
+    private static let suspensionWriteWaitTimeout: TimeInterval = 2
+    
     public static var sharedDatabaseDirectoryPath: String { "\(SessionFileManager.nonInjectedAppSharedDataDirectoryPath)/database" }
     private static var databasePath: String { "\(Storage.sharedDatabaseDirectoryPath)/\(Storage.dbFileName)" }
     private static var databasePathShm: String { "\(Storage.sharedDatabaseDirectoryPath)/\(Storage.dbFileName)-shm" }
@@ -523,10 +526,20 @@ public actor Storage {
     /// wait for the writer (and, for `.truncate`, for every reader) while holding the write lock itself, so it can be the lock holder
     /// when the background time runs out
     ///
+    /// **Note:** This returns once running writes have finished (or after `suspensionWriteWaitTimeout`). Callers give their background
+    /// time back as soon as it returns, and a write which is busy with other work (eg. decrypting a poll batch) or committing still holds
+    /// the write lock until its next statement or the end of its commit, so returning straight away would leave iOS to suspend the app
+    /// with the lock held
+    ///
     /// The generally suggested approach is to avoid this entirely by not storing the database in an AppGroup folder and sharing it
     /// with extensions - this may be possible but will require significant refactoring and a potentially painful migration to move the
     /// database and other files into the App folder
     public func suspendDatabaseAccess() async {
+        await suspendDatabaseAccess(waitingForWritesUpTo: Storage.suspensionWriteWaitTimeout)
+    }
+    
+    /// Suspends database access as `suspendDatabaseAccess()` does, waiting up to `timeout` for running writes (not at all when it is zero)
+    func suspendDatabaseAccess(waitingForWritesUpTo timeout: TimeInterval) async {
         let currentState: State = await _state.getCurrent()
         guard currentState != .suspended else { return }
 
@@ -554,6 +567,10 @@ public actor Storage {
         let reads: Set<CallInfo> = currentCalls.filter { !$0.isWrite }
         reads.forEach { $0.cancel() }
         currentCalls.subtract(reads)
+        
+        if timeout > 0 {
+            await waitForRunningWrites(upTo: timeout)
+        }
 
         /// Log the successful suspension
         Log.info(.storage, "Database suspended successfully for \(id) (db: \(fileInfoString(at: Storage.databasePath)), shm: \(fileInfoString(at: Storage.databasePathShm)), wal: \(fileInfoString(at: Storage.databasePathWal))).")
@@ -594,7 +611,9 @@ public actor Storage {
     /// The rest of the suspension (state change, cancelling reads, notifying observers) follows asynchronously
     nonisolated public func suspendImmediately(waitingUpTo timeout: TimeInterval = 1) {
         if suspendSQLiteAccess() {
-            syncState.setPendingSuspension(Task { await suspendDatabaseAccess() })
+            /// This method waits for running writes itself (below), because an expiration handler can't wait for an async suspension.
+            /// The async suspension therefore skips its own wait, which would otherwise delay a resume that waits for it to land
+            syncState.setPendingSuspension(Task { await suspendDatabaseAccess(waitingForWritesUpTo: 0) })
         }
 
         /// Every expiring background task calls this at once, and the handlers run one after another on the main thread, so only one
@@ -609,6 +628,27 @@ public actor Storage {
 
         if syncState.hasActiveWrite {
             Log.warn(.storage, "A write was still running \(timeout)s after suspending the database.")
+        }
+    }
+
+    /// Waits for running writes to be rolled back at their next statement or to commit, while SQLite access is suspended
+    ///
+    /// The wait runs in a detached task because the caller may have been cancelled (an expiring background task cancels its work), and
+    /// `Task.sleep` in a cancelled task returns at once
+    private func waitForRunningWrites(upTo timeout: TimeInterval) async {
+        guard syncState.hasActiveWrite else { return }
+        
+        let start: Date = Date()
+        await Task.detached(priority: .userInitiated) { [syncState] in
+            while syncState.hasActiveWrite && Date().timeIntervalSince(start) < timeout {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }.value
+        
+        let duration: String = String(format: "%.2f", Date().timeIntervalSince(start))
+        switch syncState.hasActiveWrite {
+            case true: Log.warn(.storage, "A write was still running \(duration)s after suspending the database.")
+            case false: Log.info(.storage, "Waited \(duration)s for running writes after suspending the database.")
         }
     }
 
