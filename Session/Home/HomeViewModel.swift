@@ -655,24 +655,53 @@ public class HomeViewModel: NavigatableStateHolder {
     /// The time the app must have been installed for before the app review prompt is requested
     static let appReviewMinimumInstallAge: TimeInterval = (7 * 24 * 60 * 60)
     
+    /// The time the app review prompt waits after the donations CTA was last shown
+    static let appReviewDonationsCTAGap: TimeInterval = (24 * 60 * 60)
+    
     /// Returns whether the system app review prompt should be requested. The prompt is requested at most once per install, and only
     /// once the user has sent enough messages and has had the app installed long enough to be using it rather than trying it out.
     /// It does not depend on any particular action, so this is checked on every update
+    ///
+    /// The donations CTA is also shown on Home, and its first automatic showing falls due 7 days after installation, the same as
+    /// this prompt. The donations CTA takes priority, so this prompt waits while the donations CTA is due and for a day after it was
+    /// last shown, and the two are never shown together or one straight after the other
     static func shouldRequestAppReview(
         hasReachedSentMessageThreshold: Bool,
         hasRequestedAppReview: Bool,
         using dependencies: Dependencies
     ) -> Bool {
         guard !hasRequestedAppReview && hasReachedSentMessageThreshold else { return false }
+        guard dependencies.dateNow.timeIntervalSince(dependencies.appInstallationDate) >= appReviewMinimumInstallAge else {
+            return false
+        }
         
-        return (dependencies.dateNow.timeIntervalSince(dependencies.appInstallationDate) >= appReviewMinimumInstallAge)
+        let donationsManager: DonationsManager = dependencies[singleton: .donationsManager]
+        
+        return (
+            !donationsManager.isAutomaticCTADue &&
+            !donationsManager.wasCTAShown(within: appReviewDonationsCTAGap)
+        )
     }
     
     /// Requests the system app review prompt
     ///
     /// The system does not say whether it showed the prompt, and it applies its own limits, so the request is recorded as made
     /// as soon as it is sent
+    ///
+    /// A pending request was decided on an earlier update, and the donations CTA can fall due through time passing alone, so
+    /// whether to request it is decided again here. This is also what holds the request back when the donations CTA was
+    /// scheduled on the same appearance. If Home is no longer the front-most screen, for example because a conversation or
+    /// another modal has been opened over it, the request stays pending until Home next appears so that the prompt is not
+    /// shown on top of another screen
     @MainActor private func requestAppReview() {
+        guard
+            HomeViewModel.shouldRequestAppReview(
+                hasReachedSentMessageThreshold: state.hasReachedAppReviewThreshold,
+                hasRequestedAppReview: dependencies[defaults: .standard, key: .didShowAppReviewPrompt],
+                using: dependencies
+            ),
+            dependencies[singleton: .appContext].frontMostViewController is HomeVC
+        else { return }
         guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
             return
         }

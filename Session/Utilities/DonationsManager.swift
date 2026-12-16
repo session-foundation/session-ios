@@ -84,35 +84,52 @@ public class DonationsManager {
     
     // MARK: - Functions
     
-    @MainActor public func conversationListDidAppear() {
-        /// The Interfold announcement takes priority over the donations CTA, which waits for a later appearance if both are due
-        guard !scheduleInterfoldAnnouncementIfDue() else { return }
-        guard automaticCTAEnabled else { return }
+    /// Returns whether the CTA modal is due to be shown on its automatic schedule the next time the conversation list appears.
+    /// This is always `false` while the automatic CTA is disabled
+    public var isAutomaticCTADue: Bool {
+        guard automaticCTAEnabled else { return false }
         
         /// If the user has opened or copied the donations url then we shouldn't show the CTA modal again
         guard
             dependencies[defaults: .standard, key: .donationsUrlOpenCount] == 0 &&
             dependencies[defaults: .standard, key: .donationsUrlCopyCount] == 0
-        else { return }
+        else { return false }
         
         /// Don't show the modal if the app has been installed for less than 7 days
         guard dependencies.dateNow.timeIntervalSince(dependencies.appInstallationDate) > DonationsManager.appInstallAppearanceDelay else {
-            return
+            return false
         }
         
         /// Ensure there are still automatic appearances remaining
         let appearanceCount: Int = dependencies[defaults: .standard, key: .donationsCTAModalAppearanceCount]
         
-        guard appearanceCount < DonationsManager.appearanceDelays.count else { return }
+        guard appearanceCount < DonationsManager.appearanceDelays.count else { return false }
         
         let nextAppearanceDelay: TimeInterval = DonationsManager.appearanceDelays[min(appearanceCount, DonationsManager.appearanceDelays.count - 1)]
         let lastAppearanceTimestamp: TimeInterval = dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp]
         let timeSinceLastAppearance: TimeInterval = dependencies.dateNow.timeIntervalSince(Date(timeIntervalSince1970: lastAppearanceTimestamp))
         
-        guard
+        return (
             timeSinceLastAppearance > 0 &&
             timeSinceLastAppearance > nextAppearanceDelay
-        else { return }
+        )
+    }
+    
+    /// Returns whether the CTA modal was last presented less than `duration` ago, however it was presented. Other prompts on the
+    /// conversation list use this so that they do not appear straight after the CTA
+    public func wasCTAShown(within duration: TimeInterval) -> Bool {
+        let lastAppearanceTimestamp: TimeInterval = dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp]
+        
+        return (
+            lastAppearanceTimestamp > 0 &&
+            dependencies.dateNow.timeIntervalSince1970 - lastAppearanceTimestamp < duration
+        )
+    }
+    
+    @MainActor public func conversationListDidAppear() {
+        /// The Interfold announcement takes priority over the donations CTA, which waits for a later appearance if both are due
+        guard !scheduleInterfoldAnnouncementIfDue() else { return }
+        guard isAutomaticCTADue else { return }
         
         /// Show the modal after 1 second
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in

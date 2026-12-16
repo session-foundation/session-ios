@@ -23,10 +23,48 @@ class HomeViewModelAppReviewSpec: AsyncSpec {
             )
         }
 
+        @TestState var mockUserDefaults: MockUserDefaults! = .create(using: dependencies)
+
+        beforeEach {
+            dependencies.set(defaults: .standard, to: mockUserDefaults)
+            try await mockUserDefaults.defaultInitialSetup()
+            try await mockUserDefaults.when { $0.bool(forKey: .any) }.thenReturn(false)
+            try await mockUserDefaults.when { $0.integer(forKey: .any) }.thenReturn(0)
+            try await mockUserDefaults.when { $0.double(forKey: .any) }.thenReturn(0)
+            try await mockUserDefaults
+                .when { $0.double(forKey: UserDefaults.DoubleKey.donationsCTAModalLastResetTimestamp.rawValue) }
+                .thenReturn(now.addingTimeInterval(-60).timeIntervalSince1970)
+            dependencies.set(
+                singleton: .donationsManager,
+                to: DonationsManager(automaticCTAEnabled: false, using: dependencies)
+            )
+        }
+
         func installed(daysAgo days: TimeInterval) {
             dependencies.set(
                 feature: .customFirstInstallDateTime,
                 to: now.addingTimeInterval(-(days * day)).timeIntervalSince1970
+            )
+        }
+
+        func donationsCTA(
+            automaticCTAEnabled: Bool,
+            appearanceCount: Int = 0,
+            lastShownDaysAgo: TimeInterval? = nil
+        ) async throws {
+            try await mockUserDefaults
+                .when { $0.integer(forKey: UserDefaults.IntKey.donationsCTAModalAppearanceCount.rawValue) }
+                .thenReturn(appearanceCount)
+
+            if let lastShownDaysAgo: TimeInterval = lastShownDaysAgo {
+                try await mockUserDefaults
+                    .when { $0.double(forKey: UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue) }
+                    .thenReturn(now.addingTimeInterval(-(lastShownDaysAgo * day)).timeIntervalSince1970)
+            }
+
+            dependencies.set(
+                singleton: .donationsManager,
+                to: DonationsManager(automaticCTAEnabled: automaticCTAEnabled, using: dependencies)
             )
         }
 
@@ -79,6 +117,43 @@ class HomeViewModelAppReviewSpec: AsyncSpec {
                 it("does not request it after a week if it has already been requested") {
                     installed(daysAgo: 7)
                     expect(shouldRequest(hasRequestedAppReview: true)).to(beFalse())
+                }
+
+                // MARK: ---- does not request it while the donations CTA is due
+                it("does not request it while the donations CTA is due") {
+                    try await donationsCTA(automaticCTAEnabled: true)
+
+                    expect(shouldRequest()).to(beFalse())
+                }
+
+                // MARK: ---- does not request it within a day of the donations CTA being shown
+                it("does not request it within a day of the donations CTA being shown") {
+                    try await donationsCTA(automaticCTAEnabled: true, appearanceCount: 1, lastShownDaysAgo: 1 / 24)
+                    expect(shouldRequest()).to(beFalse())
+
+                    try await donationsCTA(automaticCTAEnabled: true, appearanceCount: 1, lastShownDaysAgo: 1 - (1 / 24))
+                    expect(shouldRequest()).to(beFalse())
+                }
+
+                // MARK: ---- does not request it within a day of the donations CTA being shown while its automatic schedule is off
+                it("does not request it within a day of the donations CTA being shown while its automatic schedule is off") {
+                    try await donationsCTA(automaticCTAEnabled: false, appearanceCount: 1, lastShownDaysAgo: 1 / 24)
+
+                    expect(shouldRequest()).to(beFalse())
+                }
+
+                // MARK: ---- requests it a day after the donations CTA was shown
+                it("requests it a day after the donations CTA was shown") {
+                    try await donationsCTA(automaticCTAEnabled: true, appearanceCount: 1, lastShownDaysAgo: 1)
+
+                    expect(shouldRequest()).to(beTrue())
+                }
+
+                // MARK: ---- requests it while the automatic donations CTA is disabled
+                it("requests it while the automatic donations CTA is disabled") {
+                    try await donationsCTA(automaticCTAEnabled: false)
+
+                    expect(shouldRequest()).to(beTrue())
                 }
             }
         }
