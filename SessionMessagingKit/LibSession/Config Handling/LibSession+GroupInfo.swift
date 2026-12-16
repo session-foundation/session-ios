@@ -608,6 +608,55 @@ public extension LibSession {
         }
     }
     
+    /// Upgrades a group by storing the current user's proof in it, which raises its member limit while the proof stays valid
+    static func upgradeGroupWithAdminProProof(
+        _ db: ObservingDatabase,
+        groupSessionId: SessionId,
+        credential: AdminProCredential,
+        using dependencies: Dependencies
+    ) throws {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        try dependencies.mutate(cache: .libSession) { cache in
+            try cache.performAndPushChange(db, for: .groupInfo, sessionId: groupSessionId) { config in
+                guard case .groupInfo(let conf) = config else {
+                    throw LibSessionError.invalidConfigObject(wanted: .groupInfo, got: config)
+                }
+                
+                try setAdminProProof(in: conf, sessionId: userSessionId.hexString, credential: credential)
+            }
+        }
+        
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
+    }
+    
+    static func eraseOwnAdminProProof(
+        _ db: ObservingDatabase,
+        groupSessionId: SessionId,
+        using dependencies: Dependencies
+    ) throws {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        try dependencies.mutate(cache: .libSession) { cache in
+            try eraseOwnAdminProProof(db, groupSessionId: groupSessionId, in: cache, userSessionId: userSessionId)
+        }
+    }
+    
+    /// Returns whether the current user has a proof of their own stored in the group, valid or not
+    static func hasOwnAdminProProof(groupSessionId: SessionId, using dependencies: Dependencies) -> Bool {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            guard case .groupInfo(let conf) = cache.config(for: .groupInfo, sessionId: groupSessionId) else { return false }
+            
+            return (storedAdminProProof(in: conf, sessionId: userSessionId.hexString) != nil)
+        }
+    }
+    
     /// What to do with the proof entry the current user stored in a group they have upgraded
     enum AdminProProofUpdate: Sendable, Equatable {
         /// Replace the entry with this credential's proof

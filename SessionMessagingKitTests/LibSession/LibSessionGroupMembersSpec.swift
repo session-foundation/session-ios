@@ -1263,6 +1263,49 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                     ).to(equal(0))
                 }
             }
+            
+            // MARK: -- when removing the user's proof from a group
+            context("when removing the user's proof from a group") {
+                // MARK: ---- erases the user's entry
+                it("erases the user's entry") {
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: TestProof.credential()
+                    )
+                    
+                    let didErase: Bool = try await mockStorage.write { db in
+                        try LibSession.eraseOwnAdminProProof(
+                            db,
+                            groupSessionId: createGroupOutput.groupSessionId,
+                            in: mockLibSessionCache,
+                            userSessionId: SessionId(.standard, hex: TestConstants.publicKey)
+                        )
+                    }
+                    
+                    expect(didErase).to(beTrue())
+                    expect(
+                        LibSession.storedAdminProProof(
+                            in: createGroupOutput.groupState[.groupInfo]?.conf,
+                            sessionId: "05\(TestConstants.publicKey)"
+                        )
+                    ).to(beNil())
+                }
+                
+                // MARK: ---- does nothing when the user has no entry
+                it("does nothing when the user has no entry") {
+                    let didErase: Bool = try await mockStorage.write { db in
+                        try LibSession.eraseOwnAdminProProof(
+                            db,
+                            groupSessionId: createGroupOutput.groupSessionId,
+                            in: mockLibSessionCache,
+                            userSessionId: SessionId(.standard, hex: TestConstants.publicKey)
+                        )
+                    }
+                    
+                    expect(didErase).to(beFalse())
+                }
+            }
         }
     }
 }

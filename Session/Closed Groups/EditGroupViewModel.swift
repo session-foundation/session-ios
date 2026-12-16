@@ -482,13 +482,31 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                             selection: UserListViewModel<Contact>.Selection(
                                 canRaiseLimit: canRaiseLimit(status: status),
                                 renew: (dependencies[singleton: .sessionProManager].currentUserCurrentProState.status == .expired),
-                                onUpgrade: { [dependencies] viewModel, _ in
-                                    dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
-                                        limit: status.limit,
-                                        presenting: { modal in
-                                            viewModel?.transitionToScreen(modal, transitionType: .present)
-                                        },
-                                        showToast: { text in viewModel?.showFooterToast(text: text) }
+                                onUpgrade: { [weak self, dependencies] viewModel, addSelection in
+                                    /// An admin with a usable proof upgrades the group and then invites the selection, anyone else is
+                                    /// offered Session Pro (or told their Pro status is still being checked)
+                                    guard
+                                        let self = self,
+                                        self.canUpgradeWithOwnPro(status: status),
+                                        let groupSessionId: SessionId = try? SessionId(from: self.threadId),
+                                        let credential: LibSession.AdminProCredential = LibSession.AdminProCredential
+                                            .current(using: dependencies)
+                                    else {
+                                        dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+                                            limit: status.limit,
+                                            presenting: { modal in
+                                                viewModel?.transitionToScreen(modal, transitionType: .present)
+                                            },
+                                            showToast: { text in viewModel?.showFooterToast(text: text) }
+                                        )
+                                        return
+                                    }
+                                    
+                                    viewModel?.confirmUpgradeGroup(
+                                        groupSessionId: groupSessionId,
+                                        credential: credential,
+                                        using: dependencies,
+                                        onUpgraded: addSelection
                                     )
                                 }
                             )
@@ -625,6 +643,9 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     
     /// Only admins can reach the invite screens, so this only depends on the limit and the current user's Pro
     private func canRaiseLimit(status: LibSession.GroupMemberLimit) -> Bool {
+        /// An admin with Session Pro raises the limit by upgrading the group rather than by buying Session Pro
+        guard !canUpgradeWithOwnPro(status: status) else { return true }
+        
         return status.canRaiseLimit(
             isAdmin: true,
             proEnabled: dependencies[feature: .sessionProEnabled],
@@ -635,6 +656,9 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     /// Returns whether there is room to invite anyone; if not, offers Session Pro when it would raise the limit or explains the limit
     @MainActor private func canOpenInviteScreen(status: LibSession.GroupMemberLimit?) -> Bool {
         guard let status: LibSession.GroupMemberLimit = status, status.room == 0 else { return true }
+        
+        /// An admin with Session Pro is offered the upgrade once they've chosen who to invite
+        guard !canUpgradeWithOwnPro(status: status) else { return true }
         
         guard canRaiseLimit(status: status) else {
             showToast(
@@ -656,6 +680,21 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
             }
         )
         return false
+    }
+    
+    /// Returns whether the current user can raise the group's limit by upgrading it with their own Session Pro
+    ///
+    /// This includes a user whose plan reads active but whose proof isn't usable yet, who is offered the upgrade and told to wait if
+    /// they take it before the proof is ready.
+    private func canUpgradeWithOwnPro(status: LibSession.GroupMemberLimit) -> Bool {
+        let sessionProManager: SessionProManagerType = dependencies[singleton: .sessionProManager]
+        
+        return (
+            dependencies[feature: .sessionProEnabled] &&
+            !status.isPro &&
+            status.count < LibSession.proGroupMemberLimit &&
+            (sessionProManager.currentUserHasProAccess || sessionProManager.currentUserProPlanIsActive)
+        )
     }
     
     private func addMembers(
