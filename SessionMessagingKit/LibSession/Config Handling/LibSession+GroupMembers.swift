@@ -170,6 +170,43 @@ public extension LibSession {
             )
         }
         
+        /// What the invite picker does with its selection once the purchase screen the larger-groups CTA led to closes
+        public enum InviteAfterPurchaseScreen: Sendable, Equatable {
+            /// The selection fits, so the contacts are added
+            case invite
+            
+            /// The admin now has a usable proof, so they are asked to confirm upgrading the group, after which the contacts are added
+            case upgradeThenInvite
+            
+            /// The admin's plan reads active but their proof isn't usable yet, so they are told their Pro status is still being
+            /// checked and the selection is kept
+            case proLoading
+        }
+        
+        /// Returns what the invite picker does with a selection of `selectedCount` contacts once the purchase screen the
+        /// larger-groups CTA led to closes, or `nil` to leave the selection as it is
+        ///
+        /// The admin may have bought Session Pro there, and the selection only got that far because it didn't fit, so with a usable
+        /// proof the group is upgraded (after the usual confirmation, as upgrading shows every member that the admin has Session
+        /// Pro) and the selection added. Only admins reach the picker, so the caller doesn't need to check for one.
+        public func inviteAfterPurchaseScreen(
+            selectedCount: Int,
+            proEnabled: Bool,
+            hasUsableProof: Bool,
+            planIsActive: Bool
+        ) -> InviteAfterPurchaseScreen? {
+            guard selectedCount > 0 else { return nil }
+            guard !canAdd(selectedCount) else { return .invite }
+            guard
+                proEnabled,
+                !isPro,
+                (count + selectedCount) <= LibSession.proGroupMemberLimit,
+                (hasUsableProof || planIsActive)
+            else { return nil }
+            
+            return (hasUsableProof ? .upgradeThenInvite : .proLoading)
+        }
+        
         /// Returns whether buying or renewing Session Pro would raise this group's limit for the current user
         ///
         /// Upgrading a group needs an admin, and an upsell must never be shown to someone whose plan already reads active (even if

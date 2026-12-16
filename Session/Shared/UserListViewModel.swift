@@ -97,14 +97,18 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
         public let canRaiseLimit: Bool
         public let renew: Bool
         
-        /// Called when the selection only fits once the limit is raised; if the limit is raised straight away, the handler calls
-        /// `addSelection` to carry on adding the selected contacts
-        public let onUpgrade: @MainActor (_ viewModel: UserListViewModel<T>?, _ addSelection: @escaping @MainActor () -> Void) -> Void
+        /// Called when the selection of `selectedCount` contacts only fits once the limit is raised; once the limit is raised, the
+        /// handler calls `addSelection` to carry on adding the selected contacts
+        public let onUpgrade: @MainActor (
+            _ viewModel: UserListViewModel<T>?,
+            _ selectedCount: Int,
+            _ addSelection: @escaping @MainActor () -> Void
+        ) -> Void
         
         public init(
             canRaiseLimit: Bool,
             renew: Bool,
-            onUpgrade: @MainActor @escaping (UserListViewModel<T>?, @escaping @MainActor () -> Void) -> Void
+            onUpgrade: @MainActor @escaping (UserListViewModel<T>?, Int, @escaping @MainActor () -> Void) -> Void
         ) {
             self.canRaiseLimit = canRaiseLimit
             self.renew = renew
@@ -293,7 +297,9 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
                         inlineImage: .proBadge(),
                         isEnabled: true,
                         accessibility: footerAccessibility,
-                        onTap: { selection.onUpgrade(self, { self?.submit(with: selectedUsers) }) }
+                        onTap: {
+                            selection.onUpgrade(self, selectedUsers.count, { self?.submit(with: selectedUsers) })
+                        }
                     )
                     
                 case .overLimit(let over, _):

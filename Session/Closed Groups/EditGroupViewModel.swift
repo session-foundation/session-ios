@@ -482,7 +482,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                             selection: UserListViewModel<Contact>.Selection(
                                 canRaiseLimit: canRaiseLimit(status: status),
                                 renew: (dependencies[singleton: .sessionProManager].currentUserCurrentProState.status == .expired),
-                                onUpgrade: { [weak self, dependencies] viewModel, addSelection in
+                                onUpgrade: { [weak self, dependencies] viewModel, selectedCount, addSelection in
                                     /// An admin with a usable proof upgrades the group and then invites the selection, anyone else is
                                     /// offered Session Pro (or told their Pro status is still being checked)
                                     guard
@@ -497,7 +497,14 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                                             presenting: { modal in
                                                 viewModel?.transitionToScreen(modal, transitionType: .present)
                                             },
-                                            showToast: { text in viewModel?.showFooterToast(text: text) }
+                                            showToast: { text in viewModel?.showFooterToast(text: text) },
+                                            afterPurchaseScreenClosed: { [weak self] in
+                                                self?.continueInviteAfterPurchaseScreen(
+                                                    viewModel: viewModel,
+                                                    selectedCount: selectedCount,
+                                                    addSelection: addSelection
+                                                )
+                                            }
                                         )
                                         return
                                     }
@@ -680,6 +687,41 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
             }
         )
         return false
+    }
+    
+    /// Carries on with the picker's selection once the purchase screen the larger-groups CTA led to closes, as the admin may have
+    /// bought Session Pro there (see `GroupMemberLimit.inviteAfterPurchaseScreen`)
+    @MainActor private func continueInviteAfterPurchaseScreen(
+        viewModel: UserListViewModel<Contact>?,
+        selectedCount: Int,
+        addSelection: @escaping @MainActor () -> Void
+    ) {
+        guard
+            let status: LibSession.GroupMemberLimit = currentMemberLimit(),
+            let groupSessionId: SessionId = try? SessionId(from: threadId)
+        else { return }
+        
+        let credential: LibSession.AdminProCredential? = LibSession.AdminProCredential.current(using: dependencies)
+        
+        switch status.inviteAfterPurchaseScreen(
+            selectedCount: selectedCount,
+            proEnabled: dependencies[feature: .sessionProEnabled],
+            hasUsableProof: (credential != nil),
+            planIsActive: dependencies[singleton: .sessionProManager].currentUserProPlanIsActive
+        ) {
+            case .none: return
+            case .invite: addSelection()
+            case .proLoading: viewModel?.showFooterToast(text: "checkingProStatusContinue".localized())
+            case .upgradeThenInvite:
+                guard let credential: LibSession.AdminProCredential = credential else { return }
+                
+                viewModel?.confirmUpgradeGroup(
+                    groupSessionId: groupSessionId,
+                    credential: credential,
+                    using: dependencies,
+                    onUpgraded: addSelection
+                )
+        }
     }
     
     /// Returns whether the current user can raise the group's limit by upgrading it with their own Session Pro

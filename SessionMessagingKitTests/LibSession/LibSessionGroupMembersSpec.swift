@@ -605,6 +605,68 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                 }
             }
             
+            // MARK: -- when continuing an invite after the Pro purchase screen
+            context("when continuing an invite after the Pro purchase screen") {
+                @TestState var status: LibSession.GroupMemberLimit! = LibSession.GroupMemberLimit(
+                    count: 50,
+                    limit: 50,
+                    isPro: false,
+                    proUntilTimestampSeconds: nil
+                )
+                
+                // MARK: ---- upgrades the group and then invites once the admin has a usable proof
+                it("upgrades the group and then invites once the admin has a usable proof") {
+                    expect(
+                        status.inviteAfterPurchaseScreen(selectedCount: 9, proEnabled: true, hasUsableProof: true, planIsActive: true)
+                    ).to(equal(.upgradeThenInvite))
+                }
+                
+                // MARK: ---- keeps the selection while the admin's proof isn't usable yet
+                it("keeps the selection while the admin's proof isn't usable yet") {
+                    expect(
+                        status.inviteAfterPurchaseScreen(selectedCount: 9, proEnabled: true, hasUsableProof: false, planIsActive: true)
+                    ).to(equal(.proLoading))
+                }
+                
+                // MARK: ---- does nothing when the admin didn't buy Session Pro
+                it("does nothing when the admin didn't buy Session Pro") {
+                    expect(
+                        status.inviteAfterPurchaseScreen(selectedCount: 9, proEnabled: true, hasUsableProof: false, planIsActive: false)
+                    ).to(beNil())
+                }
+                
+                // MARK: ---- does nothing when even the Pro limit wouldn't fit the selection
+                it("does nothing when even the Pro limit wouldn't fit the selection") {
+                    expect(
+                        status.inviteAfterPurchaseScreen(selectedCount: 251, proEnabled: true, hasUsableProof: true, planIsActive: true)
+                    ).to(beNil())
+                }
+                
+                // MARK: ---- does nothing while Session Pro is disabled
+                it("does nothing while Session Pro is disabled") {
+                    expect(
+                        status.inviteAfterPurchaseScreen(selectedCount: 9, proEnabled: false, hasUsableProof: true, planIsActive: true)
+                    ).to(beNil())
+                }
+                
+                // MARK: ---- invites a selection which fits
+                it("invites a selection which fits") {
+                    let roomy: LibSession.GroupMemberLimit = LibSession.GroupMemberLimit(
+                        count: 40,
+                        limit: 50,
+                        isPro: false,
+                        proUntilTimestampSeconds: nil
+                    )
+                    
+                    expect(
+                        roomy.inviteAfterPurchaseScreen(selectedCount: 9, proEnabled: true, hasUsableProof: false, planIsActive: false)
+                    ).to(equal(.invite))
+                    expect(
+                        roomy.inviteAfterPurchaseScreen(selectedCount: 0, proEnabled: true, hasUsableProof: true, planIsActive: true)
+                    ).to(beNil())
+                }
+            }
+            
             // MARK: -- when determining whether Pro would raise the limit
             context("when determining whether Pro would raise the limit") {
                 @TestState var status: LibSession.GroupMemberLimit! = LibSession.GroupMemberLimit(

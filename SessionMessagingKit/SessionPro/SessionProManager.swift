@@ -2454,10 +2454,13 @@ public extension SessionProManagerType {
     /// A user whose plan reads active but whose proof isn't usable yet (eg. while it is being fetched or renewed) mustn't be offered
     /// what they already pay for, so they are told through `showToast` that their Pro status is still being checked instead. Every
     /// larger-groups action which needs a usable proof falls back to this, so they all handle that case the same way.
+    ///
+    /// `afterPurchaseScreenClosed` is called once the purchase screen the CTA leads to closes, whether or not Session Pro was bought.
     @MainActor func showLargerGroupsCTA(
         limit: Int,
         presenting: @escaping (UIViewController) -> Void,
-        showToast: @escaping @MainActor (String) -> Void
+        showToast: @escaping @MainActor (String) -> Void,
+        afterPurchaseScreenClosed: (@MainActor () -> Void)? = nil
     ) {
         guard !currentUserProPlanIsActive else {
             showToast("checkingProStatusContinue".localized())
@@ -2467,7 +2470,12 @@ public extension SessionProManagerType {
         showSessionProCTAIfNeeded(
             .largerGroups(limit: limit, renew: (currentUserCurrentProState.status == .expired)),
             onConfirm: { [self] in
-                showSessionProBottomSheetIfNeeded(presenting: presenting)
+                showSessionProBottomSheetIfNeeded(
+                    afterClosed: afterPurchaseScreenClosed.map { action -> (() -> Void) in
+                        { Task { @MainActor in action() } }
+                    },
+                    presenting: presenting
+                )
             },
             presenting: presenting
         )
