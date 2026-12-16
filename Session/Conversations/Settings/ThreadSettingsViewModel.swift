@@ -422,10 +422,18 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                 viewModel?.transitionToScreen(ConfirmationModal(info: info), transitionType: .present)
                             },
                             onImageTap: { [weak viewModel, dependencies = viewModel.dependencies] in
-                                /// **The gate reads ACCESS.** Note the prompt below is NOT covered by the DISPLAY guard in
-                                /// `showSessionProCTAIfNeeded` on the group path: `.groupLimit` is on that function's exempt
-                                /// list, so a user whose plan reads active still sees it. That is correct here: the variant
-                                /// asks whether the GROUP has Pro, which is independent of the user's own plan
+                                guard state.threadInfo.variant != .group else {
+                                    dependencies[singleton: .sessionProManager].showGroupActivatedCTA(
+                                        presenting: { [weak viewModel] modal in
+                                            viewModel?.transitionToScreen(modal, transitionType: .present)
+                                        }
+                                    )
+                                    return
+                                }
+                                
+                                /// **The gate reads ACCESS.** The prompt below is covered by the DISPLAY guard in
+                                /// `showSessionProCTAIfNeeded`, so a user whose plan reads active but whose proof isn't valid yet sees
+                                /// nothing rather than an upsell
                                 guard !dependencies[singleton: .sessionProManager].currentUserHasProAccess else {
                                     guard let info: ConfirmationModal.Info = viewModel?.updateDisplayNameModal(state: state) else {
                                         return
@@ -436,31 +444,12 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                     return
                                 }
                                 
-                                let proCTAModalVariant: ProCTAModal.Variant = {
-                                    switch state.threadInfo.variant {
-                                        case .group:
-                                            return .groupLimit(
-                                                isAdmin: (state.threadInfo.groupInfo?.currentUserRole == .admin),
-                                                isSessionProActivated: (state.threadInfo.groupInfo?.isProGroup == true),
-                                                proBadgeImage: UIView.image(
-                                                    for: .themedKey(
-                                                        SessionProBadge.Size.mini.cacheKey,
-                                                        themeBackgroundColor: .primary
-                                                    ),
-                                                    generator: { SessionProBadge(size: .mini) }
-                                                )
-                                            )
-                                        default:
-                                            return .generic(
-                                                renew: dependencies[singleton: .sessionProManager]
-                                                    .currentUserCurrentProState
-                                                    .status == .expired
-                                            )
-                                    }
-                                }()
-                                
                                 dependencies[singleton: .sessionProManager].showSessionProCTAIfNeeded(
-                                    proCTAModalVariant,
+                                    .generic(
+                                        renew: dependencies[singleton: .sessionProManager]
+                                            .currentUserCurrentProState
+                                            .status == .expired
+                                    ),
                                     onConfirm: {
                                         dependencies[singleton: .sessionProManager].showSessionProBottomSheetIfNeeded(
                                             presenting: { [weak viewModel] bottomSheet in

@@ -462,13 +462,14 @@ public actor SessionProManager: SessionProManagerType {
         guard isSessionProEnabled else { return .suppressedProDisabled }
         
         switch variant {
-            /// The `groupLimit`, `animatedProfileImage`, and `expiring` CTA can be shown for Session Pro users as well
+            /// The `groupActivated`, `groupNonAdmin`, `animatedProfileImage`, and `expiring` CTA can be shown for Session Pro
+            /// users as well
             ///
             /// **Why the guard below must not apply to these:** it exists to stop us inviting a user to buy Pro when
-            /// their plan already reads active. These three are not that invitation - `groupLimit` asks whether the
-            /// GROUP has Pro rather than the user, and `expiring`/`animatedProfileImage` are shown *because* of the
-            /// user's own state rather than in spite of it.
-            case .groupLimit, .animatedProfileImage, .expiring: break
+            /// their plan already reads active. These are not that invitation - `groupActivated` and `groupNonAdmin` are about
+            /// whether the GROUP has Pro rather than the user, and `expiring`/`animatedProfileImage` are shown *because* of the
+            /// user's own state rather than in spite of it. `largerGroups` is an invitation to buy Pro, so it stays guarded.
+            case .groupActivated, .groupNonAdmin, .animatedProfileImage, .expiring: break
             default:
                 guard !currentUserProPlanIsActive else { return .suppressedPlanActive }
                 
@@ -2422,6 +2423,50 @@ public extension SessionProManagerType {
 
     func refreshProState(forceLoadingState: Bool) async throws {
         try await refreshProState(immediate: false, forceLoadingState: forceLoadingState)
+    }
+}
+
+// MARK: - Group Limits
+
+public extension SessionProManagerType {
+    /// Explains a group's PRO badge
+    ///
+    /// The badge is about the group rather than the current user, so every member gets the same explanation whatever their own Pro
+    /// status.
+    @MainActor func showGroupActivatedCTA(presenting: @escaping (UIViewController) -> Void) {
+        showSessionProCTAIfNeeded(
+            .groupActivated(
+                proBadgeImage: UIView.image(
+                    for: .themedKey(SessionProBadge.Size.mini.cacheKey, themeBackgroundColor: .primary),
+                    generator: { SessionProBadge(size: .mini) }
+                )
+            ),
+            presenting: presenting
+        )
+    }
+    
+    /// Offers Session Pro to an admin whose group can't fit more members, leading to the purchase screen
+    ///
+    /// A user whose plan reads active but whose proof isn't usable yet (eg. while it is being fetched or renewed) mustn't be offered
+    /// what they already pay for, so they are told through `showToast` that their Pro status is still being checked instead. Every
+    /// larger-groups action which needs a usable proof falls back to this, so they all handle that case the same way.
+    @MainActor func showLargerGroupsCTA(
+        limit: Int,
+        presenting: @escaping (UIViewController) -> Void,
+        showToast: @escaping @MainActor (String) -> Void
+    ) {
+        guard !currentUserProPlanIsActive else {
+            showToast("checkingProStatusContinue".localized())
+            return
+        }
+        
+        showSessionProCTAIfNeeded(
+            .largerGroups(limit: limit, renew: (currentUserCurrentProState.status == .expired)),
+            onConfirm: { [self] in
+                showSessionProBottomSheetIfNeeded(presenting: presenting)
+            },
+            presenting: presenting
+        )
     }
 }
 

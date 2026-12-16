@@ -434,6 +434,88 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                     expect(LibSession.GroupMemberLimit.capacity(total: 0, limit: 0)).to(equal(.full))
                 }
             }
+            
+            // MARK: -- when determining what the add button does
+            context("when determining what the add button does") {
+                @TestState var status: LibSession.GroupMemberLimit! = LibSession.GroupMemberLimit(
+                    count: 45,
+                    limit: 50,
+                    isPro: false,
+                    proUntilTimestampSeconds: nil
+                )
+                
+                // MARK: ---- does nothing when nothing is selected
+                it("does nothing when nothing is selected") {
+                    expect(status.addAction(selectedCount: 0, canRaiseLimit: true, renew: false)).to(equal(.nothingSelected))
+                }
+                
+                // MARK: ---- adds a selection which fits
+                it("adds a selection which fits") {
+                    expect(status.addAction(selectedCount: 5, canRaiseLimit: true, renew: false)).to(equal(.add))
+                }
+                
+                // MARK: ---- offers Pro when it would fit the selection
+                it("offers Pro when it would fit the selection") {
+                    expect(status.addAction(selectedCount: 6, canRaiseLimit: true, renew: false))
+                        .to(equal(.upgrade(renew: false)))
+                    expect(status.addAction(selectedCount: 255, canRaiseLimit: true, renew: true))
+                        .to(equal(.upgrade(renew: true)))
+                }
+                
+                // MARK: ---- states the overflow when Pro can't raise the limit
+                it("states the overflow when Pro can't raise the limit") {
+                    expect(status.addAction(selectedCount: 8, canRaiseLimit: false, renew: false))
+                        .to(equal(.overLimit(over: 3, room: 5)))
+                }
+                
+                // MARK: ---- states the overflow when even the Pro limit wouldn't fit the selection
+                it("states the overflow when even the Pro limit wouldn't fit the selection") {
+                    expect(status.addAction(selectedCount: 256, canRaiseLimit: true, renew: false))
+                        .to(equal(.overLimit(over: 251, room: 5)))
+                }
+            }
+            
+            // MARK: -- when determining whether Pro would raise the limit
+            context("when determining whether Pro would raise the limit") {
+                @TestState var status: LibSession.GroupMemberLimit! = LibSession.GroupMemberLimit(
+                    count: 50,
+                    limit: 50,
+                    isPro: false,
+                    proUntilTimestampSeconds: nil
+                )
+                
+                // MARK: ---- is true for an admin without an active plan
+                it("is true for an admin without an active plan") {
+                    expect(status.canRaiseLimit(isAdmin: true, proEnabled: true, planIsActive: false)).to(beTrue())
+                }
+                
+                // MARK: ---- is false for a member who isn't an admin
+                it("is false for a member who isn't an admin") {
+                    expect(status.canRaiseLimit(isAdmin: false, proEnabled: true, planIsActive: false)).to(beFalse())
+                }
+                
+                // MARK: ---- is false while Session Pro is disabled
+                it("is false while Session Pro is disabled") {
+                    expect(status.canRaiseLimit(isAdmin: true, proEnabled: false, planIsActive: false)).to(beFalse())
+                }
+                
+                // MARK: ---- is false for an admin whose plan is active
+                it("is false for an admin whose plan is active") {
+                    expect(status.canRaiseLimit(isAdmin: true, proEnabled: true, planIsActive: true)).to(beFalse())
+                }
+                
+                // MARK: ---- is false for a group already at the Pro limit
+                it("is false for a group already at the Pro limit") {
+                    let proStatus: LibSession.GroupMemberLimit = LibSession.GroupMemberLimit(
+                        count: 300,
+                        limit: 300,
+                        isPro: true,
+                        proUntilTimestampSeconds: 1234567990
+                    )
+                    
+                    expect(proStatus.canRaiseLimit(isAdmin: true, proEnabled: true, planIsActive: false)).to(beFalse())
+                }
+            }
         }
     }
 }

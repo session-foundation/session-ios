@@ -32,6 +32,22 @@ public extension LibSession {
             case full
         }
         
+        /// What the button which adds the selected contacts to a group (or creates it) should do
+        public enum AddAction: Sendable, Equatable {
+            /// Nothing is selected
+            case nothingSelected
+            
+            /// The selection fits, so the contacts can be added
+            case add
+            
+            /// The selection doesn't fit, but buying or renewing Session Pro would raise the limit enough to fit it
+            case upgrade(renew: Bool)
+            
+            /// The selection is `over` members past the limit and nothing the user can buy would make it fit; there is `room` for
+            /// that many more members
+            case overLimit(over: Int, room: Int)
+        }
+        
         /// The number of members that count toward the limit, which leaves out members marked for removal
         public let count: Int
         
@@ -98,6 +114,39 @@ public extension LibSession {
             
             /// Compared in whole numbers so that, for example, 40 of 50 is still `normal` and 41 of 50 is `nearlyFull`
             return ((total * 5) > (limit * 4) ? .nearlyFull : .normal)
+        }
+        
+        /// Returns what the button which adds `selectedCount` newly counting members should do
+        ///
+        /// - Parameters:
+        ///   - selectedCount: The number of selected contacts who will newly count toward the limit
+        ///   - canRaiseLimit: Whether buying or renewing Session Pro would raise this group's limit, which is only the case for an
+        ///   admin while Session Pro is enabled, the group isn't Pro and the admin's plan doesn't read active (an upsell must never be
+        ///   shown to someone who already pays for Pro)
+        ///   - renew: Whether the user's own Pro has expired, so the upsell should offer a renewal
+        public func addAction(selectedCount: Int, canRaiseLimit: Bool, renew: Bool) -> AddAction {
+            guard selectedCount > 0 else { return .nothingSelected }
+            guard !canAdd(selectedCount) else { return .add }
+            
+            /// Only offer the upsell if the Pro limit would actually fit the selection, otherwise buying Pro wouldn't help
+            if canRaiseLimit && (count + selectedCount) <= LibSession.proGroupMemberLimit {
+                return .upgrade(renew: renew)
+            }
+            
+            return .overLimit(over: ((count + selectedCount) - limit), room: room)
+        }
+        
+        /// Returns whether buying or renewing Session Pro would raise this group's limit for the current user
+        ///
+        /// Upgrading a group needs an admin, and an upsell must never be shown to someone whose plan already reads active (even if
+        /// their proof hasn't been refreshed yet).
+        public func canRaiseLimit(isAdmin: Bool, proEnabled: Bool, planIsActive: Bool) -> Bool {
+            return (
+                isAdmin &&
+                proEnabled &&
+                !planIsActive &&
+                limit < LibSession.proGroupMemberLimit
+            )
         }
         
         /// The inputs to `groups_member_limit` which don't come from the group's configs

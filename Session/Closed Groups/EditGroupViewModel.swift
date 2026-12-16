@@ -410,9 +410,13 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     
     // MARK: - Functions
     
-    private func inviteContacts(
+    @MainActor private func inviteContacts(
         currentGroupName: String
     ) {
+        let status: LibSession.GroupMemberLimit? = currentMemberLimit()
+        
+        guard canOpenInviteScreen(status: status) else { return }
+        
         let contact: TypedTableAlias<Contact> = TypedTableAlias()
         let groupMember: TypedTableAlias<GroupMember> = TypedTableAlias()
         
@@ -465,6 +469,24 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                             self?.dismissScreen()
                         }
                     }(),
+                    memberLimit: status.map { status in
+                        UserListViewModel<Contact>.MemberLimit(
+                            status: status,
+                            selection: UserListViewModel<Contact>.Selection(
+                                canRaiseLimit: canRaiseLimit(status: status),
+                                renew: (dependencies[singleton: .sessionProManager].currentUserCurrentProState.status == .expired),
+                                onUpgrade: { [dependencies] viewModel, _ in
+                                    dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+                                        limit: status.limit,
+                                        presenting: { modal in
+                                            viewModel?.transitionToScreen(modal, transitionType: .present)
+                                        },
+                                        showToast: { text in viewModel?.showFooterToast(text: text) }
+                                    )
+                                }
+                            )
+                        )
+                    },
                     using: dependencies
                 )
             ),
@@ -472,7 +494,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
         )
     }
     
-    private func inviteById(currentGroupName: String) {
+    @MainActor private func inviteById(currentGroupName: String) {
         // Convenience functions to avoid duplicate code
         func showError(_ errorString: String) {
             let modal: ConfirmationModal = ConfirmationModal(
@@ -499,10 +521,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
             .defaulting(to: [])
             .asSet()
         
-        // Make sure inviting another member wouldn't hit the member limit
-        if let status: LibSession.GroupMemberLimit = currentMemberLimit(), !status.canAdd(1) {
-            return showError("groupMemberLimitReached".put(key: "limit", value: status.limit).localized())
-        }
+        guard canOpenInviteScreen(status: currentMemberLimit()) else { return }
         
         self.transitionToScreen(
             ConfirmationModal(
@@ -595,6 +614,41 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
         return dependencies.mutate(cache: .libSession) { cache in
             cache.groupMemberLimit(groupSessionId: groupSessionId, inputs: inputs)
         }
+    }
+    
+    /// Only admins can reach the invite screens, so this only depends on the limit and the current user's Pro
+    private func canRaiseLimit(status: LibSession.GroupMemberLimit) -> Bool {
+        return status.canRaiseLimit(
+            isAdmin: true,
+            proEnabled: dependencies[feature: .sessionProEnabled],
+            planIsActive: dependencies[singleton: .sessionProManager].currentUserProPlanIsActive
+        )
+    }
+    
+    /// Returns whether there is room to invite anyone; if not, offers Session Pro when it would raise the limit or explains the limit
+    @MainActor private func canOpenInviteScreen(status: LibSession.GroupMemberLimit?) -> Bool {
+        guard let status: LibSession.GroupMemberLimit = status, status.room == 0 else { return true }
+        
+        guard canRaiseLimit(status: status) else {
+            showToast(
+                text: "groupMemberLimitReached"
+                    .put(key: "limit", value: status.limit)
+                    .localized(),
+                backgroundColor: .toast_background
+            )
+            return false
+        }
+        
+        dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+            limit: status.limit,
+            presenting: { [weak self] modal in
+                self?.transitionToScreen(modal, transitionType: .present)
+            },
+            showToast: { [weak self] text in
+                self?.showToast(text: text, backgroundColor: .toast_background)
+            }
+        )
+        return false
     }
     
     private func addMembers(

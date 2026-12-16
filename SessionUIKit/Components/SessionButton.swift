@@ -17,9 +17,37 @@ public final class SessionButton: UIButton {
         case large
     }
     
+    /// A view rendered as an image within the title, such as the PRO badge
+    public struct InlineImage: Equatable {
+        /// Marks where the image goes in the title; without it the image follows the title
+        public static let marker: String = "\u{FFFC}"
+        
+        public let cacheKey: UIView.CachedImageKey
+        public let accessibilityLabel: String?
+        let viewGenerator: @MainActor () -> UIView
+        
+        public init(
+            cacheKey: UIView.CachedImageKey,
+            accessibilityLabel: String?,
+            viewGenerator: @MainActor @escaping () -> UIView
+        ) {
+            self.cacheKey = cacheKey
+            self.accessibilityLabel = accessibilityLabel
+            self.viewGenerator = viewGenerator
+        }
+        
+        public static func == (lhs: InlineImage, rhs: InlineImage) -> Bool {
+            return (
+                lhs.cacheKey == rhs.cacheKey &&
+                lhs.accessibilityLabel == rhs.accessibilityLabel
+            )
+        }
+    }
+    
     public struct Info: Equatable {
         public let style: Style
         public let title: String
+        public let inlineImage: InlineImage?
         public let isEnabled: Bool
         public let accessibility: Accessibility?
         public let minWidth: CGFloat
@@ -28,6 +56,7 @@ public final class SessionButton: UIButton {
         public init(
             style: Style,
             title: String,
+            inlineImage: InlineImage? = nil,
             isEnabled: Bool,
             accessibility: Accessibility? = nil,
             minWidth: CGFloat = 0,
@@ -35,6 +64,7 @@ public final class SessionButton: UIButton {
         ) {
             self.style = style
             self.title = title
+            self.inlineImage = inlineImage
             self.isEnabled = isEnabled
             self.accessibility = accessibility
             self.onTap = onTap
@@ -45,6 +75,7 @@ public final class SessionButton: UIButton {
             return (
                 lhs.style == rhs.style &&
                 lhs.title == rhs.title &&
+                lhs.inlineImage == rhs.inlineImage &&
                 lhs.isEnabled == rhs.isEnabled &&
                 lhs.accessibility == rhs.accessibility &&
                 lhs.minWidth == rhs.minWidth
@@ -101,6 +132,66 @@ public final class SessionButton: UIButton {
             // If we enable the button they just re-apply the existing style
             setup(style: style)
         }
+    }
+    
+    private var inlineImageTitle: (title: String, inlineImage: InlineImage)?
+    
+    /// Sets the title, with `inlineImage` placed at `InlineImage.marker` in the title (or after it if there is no marker)
+    public func setTitle(_ title: String, inlineImage: InlineImage?) {
+        guard let inlineImage: InlineImage = inlineImage else {
+            inlineImageTitle = nil
+            setAttributedTitle(nil, for: .normal)
+            setTitle(title, for: .normal)
+            return
+        }
+        
+        inlineImageTitle = (title, inlineImage)
+        setTitle(title.replacingOccurrences(of: InlineImage.marker, with: ""), for: .normal)
+        updateInlineImageTitle()
+    }
+    
+    /// An attributed title ignores the title colour, so it is rebuilt whenever the title colour changes (including theme changes)
+    public override func setTitleColor(_ color: UIColor?, for state: UIControl.State) {
+        super.setTitleColor(color, for: state)
+        
+        guard state == .normal else { return }
+        
+        updateInlineImageTitle()
+    }
+    
+    private func updateInlineImageTitle() {
+        guard let (title, inlineImage) = inlineImageTitle else { return }
+        
+        let font: UIFont = (titleLabel?.font ?? .boldSystemFont(ofSize: Values.mediumFontSize))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: (titleColor(for: .normal) ?? .white)
+        ]
+        let image: UIImage = UIView.image(for: inlineImage.cacheKey, generator: inlineImage.viewGenerator)
+        let attachment: NSTextAttachment = NSTextAttachment(image: image)
+        attachment.accessibilityLabel = inlineImage.accessibilityLabel
+        attachment.bounds = CGRect(
+            x: 0,
+            y: ((font.capHeight - image.size.height) / 2),
+            width: image.size.width,
+            height: image.size.height
+        )
+        
+        let parts: [String] = (title.contains(InlineImage.marker) ?
+            title.components(separatedBy: InlineImage.marker) :
+            [title + " ", ""]
+        )
+        let result: NSMutableAttributedString = NSMutableAttributedString()
+        
+        parts.enumerated().forEach { index, part in
+            if index > 0 {
+                result.append(NSAttributedString(attachment: attachment))
+            }
+            
+            result.append(NSAttributedString(string: part, attributes: attributes))
+        }
+        
+        setAttributedTitle(result, for: .normal)
     }
     
     // MARK: - Initialization
@@ -210,5 +301,17 @@ public final class SessionButton: UIButton {
                 case .filled, .borderless, .destructiveBorderless: return nil
             }
         }()
+    }
+}
+
+// MARK: - Convenience
+
+public extension SessionButton.InlineImage {
+    static func proBadge(size: SessionProBadge.Size = .small) -> SessionButton.InlineImage {
+        return SessionButton.InlineImage(
+            cacheKey: .themedKey(size.cacheKey, themeBackgroundColor: .primary),
+            accessibilityLabel: SessionProBadge.accessibilityLabel,
+            viewGenerator: { SessionProBadge(size: size) }
+        )
     }
 }
