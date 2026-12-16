@@ -104,6 +104,7 @@ public class HomeViewModel: NavigatableStateHolder {
         let hasPendingAppReviewRequest: Bool
         let showVersionSupportBanner: Bool
         let showDonationsCTAModal: Bool
+        let showInterfoldAnnouncementModal: Bool
         let unsupportedMessageBannerTriggeredAtMs: Int64?
         let unsupportedMessageBannerOtherDeviceTriggeredAtMs: Int64?
         let unsupportedMessageBannerDismissedAtMs: Int64?
@@ -158,6 +159,7 @@ public class HomeViewModel: NavigatableStateHolder {
                 .feature(.versionDeprecationWarning),
                 .feature(.versionDeprecationMinimum),
                 .showDonationsCTAModal,
+                .showInterfoldAnnouncementModal,
                 .currentUserProState(sessionProManager),
             ]
             
@@ -211,6 +213,7 @@ public class HomeViewModel: NavigatableStateHolder {
                 hasPendingAppReviewRequest: false,
                 showVersionSupportBanner: showVersionSupportBanner,
                 showDonationsCTAModal: false,
+                showInterfoldAnnouncementModal: false,
                 unsupportedMessageBannerTriggeredAtMs: nil,
                 unsupportedMessageBannerOtherDeviceTriggeredAtMs: nil,
                 unsupportedMessageBannerDismissedAtMs: nil,
@@ -243,6 +246,7 @@ public class HomeViewModel: NavigatableStateHolder {
         var hasPendingAppReviewRequest: Bool = previousState.hasPendingAppReviewRequest
         var showVersionSupportBanner: Bool = previousState.showVersionSupportBanner
         var showDonationsCTAModal: Bool = previousState.showDonationsCTAModal
+        var showInterfoldAnnouncementModal: Bool = previousState.showInterfoldAnnouncementModal
         var unsupportedMessageBannerTriggeredAtMs: Int64? = previousState.unsupportedMessageBannerTriggeredAtMs
         var unsupportedMessageBannerOtherDeviceTriggeredAtMs: Int64? = previousState.unsupportedMessageBannerOtherDeviceTriggeredAtMs
         var unsupportedMessageBannerDismissedAtMs: Int64? = previousState.unsupportedMessageBannerDismissedAtMs
@@ -535,6 +539,14 @@ public class HomeViewModel: NavigatableStateHolder {
             showDonationsCTAModal = false
         }
         
+        /// The Interfold announcement flag is reset on the next change for the same reason as the donations flag
+        if changes.contains(.showInterfoldAnnouncementModal) {
+            showInterfoldAnnouncementModal = true
+        }
+        else if showInterfoldAnnouncementModal {
+            showInterfoldAnnouncementModal = false
+        }
+        
         /// Regenerate the `itemCache` now that the `dataCache` is updated
         itemCache = loadResult.info.currentIds.reduce(into: [:]) { result, id in
             guard let thread: SessionThread = dataCache.thread(for: id) else { return }
@@ -572,6 +584,7 @@ public class HomeViewModel: NavigatableStateHolder {
             hasPendingAppReviewRequest: hasPendingAppReviewRequest,
             showVersionSupportBanner: showVersionSupportBanner,
             showDonationsCTAModal: showDonationsCTAModal,
+            showInterfoldAnnouncementModal: showInterfoldAnnouncementModal,
             unsupportedMessageBannerTriggeredAtMs: unsupportedMessageBannerTriggeredAtMs,
             unsupportedMessageBannerOtherDeviceTriggeredAtMs: unsupportedMessageBannerOtherDeviceTriggeredAtMs,
             unsupportedMessageBannerDismissedAtMs: unsupportedMessageBannerDismissedAtMs,
