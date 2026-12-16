@@ -230,7 +230,6 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                 .anyConversationPinnedPriorityChanged,
                 .profile(profile.id),
                 .currentUserProState(sessionProManager),
-                .keyValue(.groupsUpgradedCounter),
                 .keyValue(.proBadgesSentCounter),
                 .keyValue(.longerMessagesSentCounter)
             ]
@@ -273,8 +272,7 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                 proState = await dependencies[singleton: .sessionProManager].state
                     .first(defaultValue: .invalid)
                 
-                try await dependencies[singleton: .storage].read { db in
-                    numberOfGroupsUpgraded = (db[.groupsUpgradedCounter] ?? 0)
+                let adminGroupIds: Set<SessionId> = try await dependencies[singleton: .storage].read { db in
                     numberOfPinnedConversations = (
                         try? SessionThread
                             .filter(SessionThread.Columns.pinnedPriority > 0)
@@ -282,7 +280,20 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                     ).defaulting(to: 0)
                     numberOfProBadgesSent = (db[.proBadgesSentCounter] ?? 0)
                     numberOfLongerMessagesSent = (db[.longerMessagesSentCounter] ?? 0)
+                    
+                    return try ClosedGroup
+                        .filter(ClosedGroup.Columns.groupIdentityPrivateKey != nil)
+                        .select(.threadId)
+                        .asRequest(of: String.self)
+                        .fetchSet(db)
+                        .compactMap { try? SessionId(from: $0) }
+                        .asSet()
                 }
+                numberOfGroupsUpgraded = LibSession.numberOfGroupsUpgradedByCurrentUser(
+                    groupSessionIds: adminGroupIds,
+                    inputs: LibSession.GroupMemberLimit.Inputs(using: dependencies),
+                    using: dependencies
+                )
             }
             catch {
                 Log.critical(.proSettingsViewModel, "Failed to fetch initial state, due to error: \(error)")
@@ -322,7 +333,6 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
         /// empty bucket. A `setting` overload accepting a key-value key is what makes the mismatch easy to write.
         changes.forEachEvent(.keyValue, as: Int.self) { event, value in
             switch event.key {
-                case .keyValue(.groupsUpgradedCounter): numberOfGroupsUpgraded = value
                 case .keyValue(.proBadgesSentCounter): numberOfProBadgesSent = value
                 case .keyValue(.longerMessagesSentCounter): numberOfLongerMessagesSent = value
                 default: break
@@ -715,7 +725,7 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                                 leadingAccessory: .icon(
                                     UIImage(named: "ic_user_group"),
                                     size: .large,
-                                    tintColor: .disabled
+                                    tintColor: .primary
                                 ),
                                 title: SessionListScreenContent.TextInfo(
                                     "proGroupsUpgraded"
@@ -726,7 +736,6 @@ public class SessionProSettingsViewModel: SessionListScreenContent.ViewModelType
                                         ))
                                         .localized(),
                                     font: .Headings.H9,
-                                    color: (state.proState.loadingState == .loading ? .textPrimary : .disabled),
                                     accessibility: Accessibility(
                                         identifier: SessionProUI.AccessibilityIdentifier.statsGroupsUpgraded
                                     )

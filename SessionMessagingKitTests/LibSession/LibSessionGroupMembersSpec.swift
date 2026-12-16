@@ -1017,6 +1017,94 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                     ).to(beEmpty())
                 }
             }
+            
+            // MARK: -- when counting the groups the user has upgraded
+            context("when counting the groups the user has upgraded") {
+                beforeEach {
+                    try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(true)
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: TestProof.credential()
+                    )
+                }
+                
+                // MARK: ---- counts a group holding the user's valid proof
+                it("counts a group holding the user's valid proof") {
+                    expect(
+                        LibSession.numberOfGroupsUpgradedByCurrentUser(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            inputs: TestProof.inputs(),
+                            using: dependencies
+                        )
+                    ).to(equal(1))
+                }
+                
+                // MARK: ---- doesn't count a group once the user's proof has expired
+                it("doesn't count a group once the user's proof has expired") {
+                    expect(
+                        LibSession.numberOfGroupsUpgradedByCurrentUser(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            inputs: TestProof.inputs(now: Int64(TestProof.expiry + 1)),
+                            using: dependencies
+                        )
+                    ).to(equal(0))
+                }
+                
+                // MARK: ---- doesn't count a group once the user's proof has been revoked
+                it("doesn't count a group once the user's proof has been revoked") {
+                    expect(
+                        LibSession.numberOfGroupsUpgradedByCurrentUser(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            inputs: TestProof.inputs(
+                                revocations: [TestProof.revocation(tag: TestProof.tag, effectiveTimestampSeconds: 1234567890)]
+                            ),
+                            using: dependencies
+                        )
+                    ).to(equal(0))
+                }
+                
+                // MARK: ---- doesn't count a proof signed by a different backend
+                it("doesn't count a proof signed by a different backend") {
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: TestProof.credential(backend: TestProof.keyPair(seed: 9))
+                    )
+                    
+                    expect(
+                        LibSession.numberOfGroupsUpgradedByCurrentUser(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            inputs: TestProof.inputs(),
+                            using: dependencies
+                        )
+                    ).to(equal(0))
+                }
+                
+                // MARK: ---- doesn't count a group the user is no longer an admin of
+                it("doesn't count a group the user is no longer an admin of") {
+                    try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(false)
+                    
+                    expect(
+                        LibSession.numberOfGroupsUpgradedByCurrentUser(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            inputs: TestProof.inputs(),
+                            using: dependencies
+                        )
+                    ).to(equal(0))
+                }
+                
+                // MARK: ---- counts nothing while Session Pro is disabled
+                it("counts nothing while Session Pro is disabled") {
+                    expect(
+                        LibSession.numberOfGroupsUpgradedByCurrentUser(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            inputs: TestProof.inputs(proEnabled: false),
+                            using: dependencies
+                        )
+                    ).to(equal(0))
+                }
+            }
         }
     }
 }

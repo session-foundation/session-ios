@@ -726,4 +726,67 @@ public extension LibSession {
             Log.warn(.libSession, "Failed to refresh admin Pro proofs due to error: \(error)")
         }
     }
+    
+    /// Returns whether `proof` currently makes a group Pro: it is signed by the backend, hasn't expired and hasn't been revoked
+    ///
+    /// The binding signature isn't checked because this is only used for proofs the current user stored themselves.
+    static func isAdminProProofValid(
+        _ proof: Network.SessionPro.ProProof,
+        inputs: GroupMemberLimit.Inputs
+    ) -> Bool {
+        guard
+            inputs.proEnabled,
+            inputs.backendPubkey.count == 32,
+            Int64(clamping: proof.expiryUnixTimestampSeconds) >= inputs.nowTimestampSeconds
+        else { return false }
+        
+        var cProof: session_protocol_pro_proof = proof.libSessionValue
+        var backendPubkey: [UInt8] = inputs.backendPubkey
+        let status: SESSION_PROTOCOL_PRO_STATUS = session_protocol_pro_proof_status(
+            &cProof,
+            &backendPubkey,
+            backendPubkey.count,
+            inputs.nowTimestampSeconds,
+            nil
+        )
+        
+        guard status == SESSION_PROTOCOL_PRO_STATUS_VALID else { return false }
+        
+        /// A revocation applies from its effective time, matching how libSession treats it when working out the member limit
+        return !inputs.revocations.contains { item in
+            item.revocationTag == proof.revocationTag &&
+            Int64(clamping: item.effectiveTimestampSeconds) <= inputs.nowTimestampSeconds
+        }
+    }
+    
+    /// Returns how many of the given groups the current user is upgrading: they are still an admin and their own proof stored in the
+    /// group is still valid
+    ///
+    /// A stored proof which has expired or been revoked no longer makes the group Pro, so that group isn't counted even though its
+    /// entry is still there.
+    static func numberOfGroupsUpgradedByCurrentUser(
+        groupSessionIds: Set<SessionId>,
+        inputs: GroupMemberLimit.Inputs,
+        using dependencies: Dependencies
+    ) -> Int {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            groupSessionIds
+                .filter { groupSessionId in
+                    guard
+                        groupSessionId.prefix == .group,
+                        cache.isAdmin(groupSessionId: groupSessionId),
+                        case .groupInfo(let conf) = cache.config(for: .groupInfo, sessionId: groupSessionId),
+                        let proof: Network.SessionPro.ProProof = storedAdminProProof(
+                            in: conf,
+                            sessionId: userSessionId.hexString
+                        )
+                    else { return false }
+                    
+                    return isAdminProProofValid(proof, inputs: inputs)
+                }
+                .count
+        }
+    }
 }
