@@ -902,6 +902,20 @@ class SettingsViewModel: SessionListScreenContent.ViewModelType, NavigationItemS
         )
     }
     
+    /// Returns whether the user may save an animated display picture rather than be shown the Pro CTA.
+    ///
+    /// Either half of Pro is enough. A usable proof means Pro features work now, even when the plan has lapsed and reads
+    /// expired. A plan that reads active means a proof is on its way, and nothing in the upload needs the proof, so making
+    /// a subscriber wait for it would only refuse them something they pay for. Our own picture animates once the proof
+    /// arrives.
+    static func canSaveAnimatedDisplayPicture(
+        isSessionProEnabled: Bool,
+        planIsActive: Bool,
+        hasProAccess: Bool
+    ) -> Bool {
+        return (!isSessionProEnabled || planIsActive || hasProAccess)
+    }
+    
     @MainActor private func updateProfilePicture(
         currentUrl: String?,
         proState: SessionPro.State
@@ -1044,7 +1058,14 @@ class SettingsViewModel: SessionListScreenContent.ViewModelType, NavigationItemS
                                 let isAnimatedImage: Bool = ImageDataManager.isAnimatedImage(source)
                                 var ctaOutcome: ProCTAOutcome = .suppressedPlanActive
                                 
-                                if isAnimatedImage && proState.sessionProEnabled && proState.status != .active {
+                                if
+                                    isAnimatedImage &&
+                                    !SettingsViewModel.canSaveAnimatedDisplayPicture(
+                                        isSessionProEnabled: proState.sessionProEnabled,
+                                        planIsActive: (proState.status == .active),
+                                        hasProAccess: dependencies[singleton: .sessionProManager].currentUserHasProAccess
+                                    )
+                                {
                                     ctaOutcome = dependencies[singleton: .sessionProManager].showSessionProCTAIfNeeded(
                                         .animatedProfileImage(
                                             isSessionProActivated: (proState.status == .active),

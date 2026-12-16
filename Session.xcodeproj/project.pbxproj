@@ -877,6 +877,7 @@
 		FD71161528D00D6700B47552 /* ThreadDisappearingMessagesViewModelSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD71161428D00D6700B47552 /* ThreadDisappearingMessagesViewModelSpec.swift */; };
 		FD71161728D00DA400B47552 /* ThreadSettingsViewModelSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD71161628D00DA400B47552 /* ThreadSettingsViewModelSpec.swift */; };
 		D0AA7E5C0DE4B1A5E0000002 /* DonationsManagerSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0AA7E5C0DE4B1A5E0000001 /* DonationsManagerSpec.swift */; };
+		D0AA7E5C0DE4B1A5E0000012 /* AnimatedDisplayPictureGateSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0AA7E5C0DE4B1A5E0000011 /* AnimatedDisplayPictureGateSpec.swift */; };
 		A9E0C0DE5EED500000000002 /* HomeViewModelAppReviewSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9E0C0DE5EED500000000001 /* HomeViewModelAppReviewSpec.swift */; };
 		FD71161A28D00E1100B47552 /* NotificationContentViewModelSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD71161928D00E1100B47552 /* NotificationContentViewModelSpec.swift */; };
 		FD71161E28D9772700B47552 /* UIViewController+OWS.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD71161D28D9772700B47552 /* UIViewController+OWS.swift */; };
@@ -2608,6 +2609,7 @@
 		FD71161428D00D6700B47552 /* ThreadDisappearingMessagesViewModelSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadDisappearingMessagesViewModelSpec.swift; sourceTree = "<group>"; };
 		FD71161628D00DA400B47552 /* ThreadSettingsViewModelSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadSettingsViewModelSpec.swift; sourceTree = "<group>"; };
 		D0AA7E5C0DE4B1A5E0000001 /* DonationsManagerSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DonationsManagerSpec.swift; sourceTree = "<group>"; };
+		D0AA7E5C0DE4B1A5E0000011 /* AnimatedDisplayPictureGateSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedDisplayPictureGateSpec.swift; sourceTree = "<group>"; };
 		A9E0C0DE5EED500000000001 /* HomeViewModelAppReviewSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeViewModelAppReviewSpec.swift; sourceTree = "<group>"; };
 		FD71161928D00E1100B47552 /* NotificationContentViewModelSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationContentViewModelSpec.swift; sourceTree = "<group>"; };
 		FD71161D28D9772700B47552 /* UIViewController+OWS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UIViewController+OWS.swift"; sourceTree = "<group>"; };
@@ -5432,6 +5434,7 @@
 		FD71161828D00E0100B47552 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				D0AA7E5C0DE4B1A5E0000011 /* AnimatedDisplayPictureGateSpec.swift */,
 				D0AA7E5C0DE4B1A5E0000001 /* DonationsManagerSpec.swift */,
 				FD71161928D00E1100B47552 /* NotificationContentViewModelSpec.swift */,
 			);
@@ -8463,6 +8466,7 @@
 				FD23EA5E28ED00FD0058676E /* NimbleExtensions.swift in Sources */,
 				FD481A9B2CB4CAF100ECC4CF /* ArgumentDescribing+SMK.swift in Sources */,
 				FD23EA5D28ED00FA0058676E /* TestConstants.swift in Sources */,
+				D0AA7E5C0DE4B1A5E0000012 /* AnimatedDisplayPictureGateSpec.swift in Sources */,
 				D0AA7E5C0DE4B1A5E0000002 /* DonationsManagerSpec.swift in Sources */,
 				A9E0C0DE5EED500000000002 /* HomeViewModelAppReviewSpec.swift in Sources */,
 				FD71161A28D00E1100B47552 /* NotificationContentViewModelSpec.swift in Sources */,
