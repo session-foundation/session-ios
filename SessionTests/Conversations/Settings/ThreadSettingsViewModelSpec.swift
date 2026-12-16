@@ -1182,6 +1182,23 @@ class ThreadSettingsViewModelSpec: AsyncSpec {
                     .store(in: &disposables)
             }
             
+            // MARK: -- opens the name editor when the Pro badge is tapped
+            it("opens the name editor when the Pro badge is tapped") {
+                let item: Item? = await expect(item(section: .conversationInfo, id: .displayName))
+                    .toEventuallyNot(beNil())
+                    .retrieveValue()
+                
+                switch item?.variant {
+                    case .tappableText(let info):
+                        await info.onImageTap?()
+                        await expect(screenTransitions.first?.destination)
+                            .toEventually(beAKindOf(ConfirmationModal.self))
+                        expect(screenTransitions.count).to(equal(1))
+                    default:
+                        fail("Expected .tappableText variant for displayName")
+                }
+            }
+            
             // MARK: -- shows the checking toast instead of pinning past the limit
             it("shows the checking toast instead of pinning past the limit") {
                 let item: Item? = await expect(item(section: .content, id: .pinConversation))

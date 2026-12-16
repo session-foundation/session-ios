@@ -422,11 +422,14 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                 viewModel?.transitionToScreen(ConfirmationModal(info: info), transitionType: .present)
                             },
                             onImageTap: { [weak viewModel, dependencies = viewModel.dependencies] in
-                                /// **The gate reads ACCESS.** Note the prompt below is NOT covered by the DISPLAY guard in
-                                /// `showSessionProCTAIfNeeded` on the group path: `.groupLimit` is on that function's exempt
-                                /// list, so a user whose plan reads active still sees it. That is correct here: the variant
-                                /// asks whether the GROUP has Pro, which is independent of the user's own plan
-                                guard !dependencies[singleton: .sessionProManager].currentUserHasProAccess else {
+                                /// The tap opens the name editor for a user who has Pro, as tapping the name does, and a
+                                /// CTA for everyone else. A user whose plan reads active counts as having Pro even before
+                                /// their proof arrives, because this tap grants no feature, and otherwise the group path
+                                /// would show them the `.groupLimit` CTA and the contact path would do nothing at all.
+                                guard
+                                    !dependencies[singleton: .sessionProManager].currentUserHasProAccess &&
+                                    !dependencies[singleton: .sessionProManager].currentUserProPlanIsActive
+                                else {
                                     guard let info: ConfirmationModal.Info = viewModel?.updateDisplayNameModal(state: state) else {
                                         return
                                     }
