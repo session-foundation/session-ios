@@ -16,8 +16,12 @@ class SessionCellAccessoryViewSpec: AsyncSpec {
         @TestState var dependencies: TestDependencies! = TestDependencies()
 
         /// This lays out a row like the Edit Group row for a member who has not yet accepted their invite, which shows
-        /// a "Resend" label beside the selection radio, and returns the frames of both in the coordinate space of the cell
-        @MainActor func resendAndRadioFrames(width: CGFloat) -> (label: CGRect, radio: CGRect)? {
+        /// a "Resend" label beside the selection radio, and returns the cell along with the label and radio views
+        @MainActor func resendAndRadioViews(
+            width: CGFloat,
+            labelAccessibility: Accessibility? = nil,
+            radioAccessibility: Accessibility? = nil
+        ) -> (cell: SessionCell, label: UIView, radio: UIView)? {
             let cell: SessionCell = SessionCell(style: .default, reuseIdentifier: nil)
             cell.frame = CGRect(x: 0, y: 0, width: width, height: 100)
             cell.update(
@@ -26,7 +30,9 @@ class SessionCellAccessoryViewSpec: AsyncSpec {
                     title: SessionCell.TextInfo("TestUser", font: .title),
                     trailingAccessory: .highlightingBackgroundLabelAndRadio(
                         title: "resend".localized(),
-                        isSelected: false
+                        isSelected: false,
+                        labelAccessibility: labelAccessibility,
+                        radioAccessibility: radioAccessibility
                     )
                 ),
                 tableSize: CGSize(width: width, height: 800),
@@ -41,22 +47,48 @@ class SessionCellAccessoryViewSpec: AsyncSpec {
                 let radio: UIView = container.subviews.last
             else { return nil }
 
-            return (
-                label: label.convert(label.bounds, to: cell),
-                radio: radio.convert(radio.bounds, to: cell)
-            )
+            return (cell, label, radio)
         }
 
         // MARK: - a SessionCell with a label and radio trailing accessory
         describe("a SessionCell with a label and radio trailing accessory") {
             // MARK: -- places the label before the radio without overlapping it
             it("places the label before the radio without overlapping it") {
-                let frames: (label: CGRect, radio: CGRect)? = await resendAndRadioFrames(width: 390)
+                let frames: (label: CGRect, radio: CGRect)? = await MainActor.run {
+                    guard let views = resendAndRadioViews(width: 390) else { return nil }
+
+                    return (
+                        label: views.label.convert(views.label.bounds, to: views.cell),
+                        radio: views.radio.convert(views.radio.bounds, to: views.cell)
+                    )
+                }
 
                 expect(frames?.label.width).to(beGreaterThan(0))
                 expect(frames?.radio.width).to(beGreaterThan(0))
                 expect(frames?.label.intersects(frames?.radio ?? .zero)).to(beFalse())
                 expect(frames?.label.maxX).to(beLessThanOrEqualTo(frames?.radio.minX ?? 0))
+            }
+
+            // MARK: -- gives the label and the radio their own accessibility
+            it("gives the label and the radio their own accessibility") {
+                let values: [String?]? = await MainActor.run {
+                    guard
+                        let views = resendAndRadioViews(
+                            width: 390,
+                            labelAccessibility: Accessibility(identifier: "Label id", label: "Label text"),
+                            radioAccessibility: Accessibility(identifier: "Radio id", label: "Radio text")
+                        )
+                    else { return nil }
+
+                    return [
+                        views.label.accessibilityIdentifier,
+                        views.label.accessibilityLabel,
+                        views.radio.accessibilityIdentifier,
+                        views.radio.accessibilityLabel
+                    ]
+                }
+
+                expect(values).to(equal(["Label id", "Label text", "Radio id", "Radio text"]))
             }
         }
     }
