@@ -81,6 +81,17 @@ public class SessionLabelWithProBadge: UIView {
         set { sessionProBadge.isHidden = newValue }
     }
 
+    /// Returns whether `point`, in the coordinate space of `view`, is on the badge while it is shown
+    ///
+    /// The badge is small, so the area around it counts as well.
+    public func isOnProBadge(_ point: CGPoint, in view: UIView) -> Bool {
+        guard !sessionProBadge.isHidden else { return false }
+        
+        return sessionProBadge.bounds
+            .insetBy(dx: -Values.smallSpacing, dy: -Values.smallSpacing)
+            .contains(sessionProBadge.convert(point, from: view))
+    }
+
     /// The accessibility identifier of the badge itself, for surfaces which need to address it by a
     /// surface-specific name rather than the shared `SessionProBadge.AccessibilityIdentifier.icon`
     ///

@@ -16,6 +16,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     public let state: TableDataState<Section, TableItem> = TableDataState()
     public let observableState: ObservableTableSourceState<Section, TableItem> = ObservableTableSourceState()
     private let selectedIdsSubject: CurrentValueSubject<(name: String, ids: Set<String>), Never> = CurrentValueSubject(("", []))
+    private let capacitySubject: CurrentValueSubject<GroupCapacityInfo?, Never> = CurrentValueSubject(nil)
     
     private let threadId: String
     private let userSessionId: SessionId
@@ -81,6 +82,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     }
     
     let title: String = "groupEdit".localized()
+    lazy var titleCapacity: AnyPublisher<GroupCapacityInfo?, Never> = capacitySubject.eraseToAnyPublisher()
     
     lazy var observation: TargetObservation = ObservationBuilderOld
         .databaseObservation(self) { [dependencies, threadId, userSessionId] db -> State in
@@ -135,6 +137,11 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
         .compactMap { [weak self] state -> [SectionModel]? in self?.content(state) }
     
     private func content(_ state: State) -> [SectionModel] {
+        /// The member rows changing is what triggers this, and the count against the limit changes with them
+        capacitySubject.send(
+            currentMemberLimit().map { GroupCapacityInfo(total: $0.count, limit: $0.limit) }
+        )
+        
         guard state.isValid else {
             return [
                 SectionModel(

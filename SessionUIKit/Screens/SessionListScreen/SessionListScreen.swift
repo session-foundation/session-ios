@@ -303,11 +303,11 @@ public struct SessionListScreen<ViewModel: SessionListScreenContent.ViewModelTyp
                                     ListItemTappableText(
                                         info: info,
                                         height: section.model.style.cellMinHeight,
+                                        accessibility: element.accessibility,
                                         onAnyTap: onTapAction
                                     )
                                     .padding(.vertical, Values.smallSpacing)
                                     .frame(maxWidth: .infinity)
-                                    .accessibility(element.accessibility)
                             }
                         }
                     }

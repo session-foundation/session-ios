@@ -365,7 +365,7 @@ public extension ConversationDataHelper {
                 case (_, .unreadCount), (_, .none): return
                     
                 /// These events are handled via a libSession query
-                case (_, .markedAsKicked), (_, .markedAsDestroyed): return
+                case (_, .markedAsKicked), (_, .markedAsDestroyed), (_, .proStatus): return
                     
                 /// These events can be ignored as they will be handled via profile changes
                 case (.contact, .displayName), (.contact, .displayPictureUrl): return
@@ -949,8 +949,19 @@ public extension ConversationDataHelper {
             .inserting(contentsOf: requirements.groupIdsNeedingFetch)
         
         if !groupInfoIdsNeedingFetch.isEmpty {
+            /// The inputs read the Pro state, so they are gathered before taking the libSession cache
+            let limitInputs: LibSession.GroupMemberLimit.Inputs = LibSession.GroupMemberLimit.Inputs(using: dependencies)
             let groupInfo: [LibSession.GroupInfo?] = dependencies.mutate(cache: .libSession) { cache in
-                cache.groupInfo(for: groupInfoIdsNeedingFetch)
+                cache.groupInfo(for: groupInfoIdsNeedingFetch).map { info in
+                    info.map { info in
+                        var result: LibSession.GroupInfo = info
+                        result.memberLimit = (try? SessionId(from: info.groupSessionId)).flatMap {
+                            cache.groupMemberLimit(groupSessionId: $0, inputs: limitInputs)
+                        }
+                        
+                        return result
+                    }
+                }
             }
             
             updatedCache.insert(groupInfo: groupInfo.compactMap { $0 })
@@ -1007,7 +1018,7 @@ private extension ConversationDataHelper {
                     requirements.interactionIdsNeedingFetch.insert(messageViewModel.id)
                 }
             
-            case (_, .markedAsKicked, _), (_, .markedAsDestroyed, _):
+            case (_, .markedAsKicked, _), (_, .markedAsDestroyed, _), (_, .proStatus, _):
                 requirements.groupIdsNeedingFetch.insert(conversationEvent.id)
                 
             default: break

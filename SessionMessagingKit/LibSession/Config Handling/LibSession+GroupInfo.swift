@@ -153,6 +153,14 @@ internal extension LibSessionCacheType {
                 type: .updated(.description(groupDesc))
             )
         }
+        
+        /// The admins' Pro proofs live in this config but aren't stored in the database, so any change could affect the group's
+        /// member limit or Pro status
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
 
         // If we have a display picture then start downloading it
         if needsDisplayPictureUpdate, let url: String = displayPictureUrl, let key: Data = displayPictureKey {

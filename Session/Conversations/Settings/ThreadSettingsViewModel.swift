@@ -31,6 +31,9 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
     @MainActor @Published private(set) var internalState: ViewModelState
     private var observationTask: Task<Void, Never>?
     
+    /// Refreshes the group's member limit and PRO badge once its Pro status lapses, which happens without any config change
+    private var groupProStatusRefreshTask: Task<Void, Never>?
+    
     private let didTriggerSearch: () -> ()
     private var updatedName: String?
     private var updatedDescription: String?
@@ -61,9 +64,18 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
             .assign { [weak self] updatedState in
                 guard let self = self else { return }
                 
+                self.groupProStatusRefreshTask?.cancel()
+                self.groupProStatusRefreshTask = updatedState.threadInfo.groupInfo?.memberLimit?.scheduleProStatusRefresh(
+                    groupSessionId: updatedState.threadInfo.id,
+                    using: self.dependencies
+                )
                 self.state.updateTableData(updatedState.sections(viewModel: self, previousState: self.internalState))
                 self.internalState = updatedState
             }
+    }
+    
+    deinit {
+        groupProStatusRefreshTask?.cancel()
     }
     
     // MARK: - Config
@@ -414,6 +426,9 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                     viewGenerator: { SessionProBadge(size: .medium) }
                                 )
                             }(),
+                            /// A contact's badge stays part of the name's element; a group's badge shows its Pro status, which UI tests
+                            /// check on its own
+                            imageAccessibilityIdentifier: (state.threadInfo.variant == .group ? "group-settings-pro-badge" : nil),
                             onTextTap: { [weak viewModel] in
                                 guard let info: ConfirmationModal.Info = viewModel?.updateDisplayNameModal(state: state) else {
                                     return
@@ -832,6 +847,25 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                     "groupMembers".localized(),
                                     font: .Headings.H8
                                 ),
+                                description: state.threadInfo.groupInfo?.memberLimit.map { status in
+                                    SessionListScreenContent.TextInfo(
+                                        "groupMemberCount"
+                                            .put(key: "count", value: status.count.formatted())
+                                            .put(key: "limit", value: status.limit.formatted())
+                                            .localized(),
+                                        font: .Body.smallRegular,
+                                        /// Follows the bar's colours so the count changes at the same point as the rows which
+                                        /// depend on it
+                                        color: {
+                                            switch LibSession.GroupMemberLimit.capacity(total: status.count, limit: status.limit) {
+                                                case .normal: return .textPrimary
+                                                case .nearlyFull: return .warning
+                                                case .full: return .danger
+                                            }
+                                        }(),
+                                        accessibility: Accessibility(identifier: "group-member-count")
+                                    )
+                                }
                             )
                         ),
                         accessibility: Accessibility(
@@ -1718,6 +1752,13 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
         transitionToConversation: @escaping @MainActor (ConversationInfoViewModel?) -> Void,
         using dependencies: Dependencies
     ) -> UIViewController {
+        let limitInputs: LibSession.GroupMemberLimit.Inputs = LibSession.GroupMemberLimit.Inputs(using: dependencies)
+        let memberLimit: LibSession.GroupMemberLimit? = (try? SessionId(from: threadId)).flatMap { groupSessionId in
+            dependencies.mutate(cache: .libSession) { cache in
+                cache.groupMemberLimit(groupSessionId: groupSessionId, inputs: limitInputs)
+            }
+        }
+        
         return SessionTableViewController(
             viewModel: UserListViewModel(
                 title: "groupMembers".localized(),
@@ -1759,6 +1800,7 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                         transitionToConversation(maybeThreadInfo)
                     }
                 },
+                memberLimit: memberLimit.map { UserListViewModel<GroupMember>.MemberLimit(status: $0, selection: nil) },
                 using: dependencies
             )
         )

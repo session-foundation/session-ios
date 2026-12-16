@@ -109,7 +109,7 @@ final class ConversationVC: BaseVC, LibSessionRespondingViewController, UISearch
         let result: ConversationTitleView = ConversationTitleView(using: viewModel.dependencies)
         let tapGestureRecognizer = UITapGestureRecognizer(
             target: self,
-            action: #selector(handleTitleViewTapped)
+            action: #selector(handleTitleViewTapped(_:))
         )
         result.addGestureRecognizer(tapGestureRecognizer)
         

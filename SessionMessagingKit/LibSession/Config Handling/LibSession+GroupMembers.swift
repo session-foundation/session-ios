@@ -297,6 +297,37 @@ public extension LibSession {
     }
 }
 
+public extension LibSession.GroupMemberLimit {
+    /// Returns a task which tells observers of the group to re-read its status once its Pro status lapses, or `nil` if it isn't Pro
+    ///
+    /// A group stops being Pro when its last valid proof expires or its revocation takes effect, which changes no config, so a screen
+    /// showing the status has to schedule its own refresh. The caller owns the task and should cancel it when it is replaced.
+    func scheduleProStatusRefresh(
+        groupSessionId: String,
+        using dependencies: Dependencies
+    ) -> Task<Void, Never>? {
+        guard isPro, let proUntilTimestampSeconds: Int64 = proUntilTimestampSeconds else { return nil }
+        
+        /// The group is still Pro during `proUntilTimestampSeconds` itself, so the refresh waits until the second after it
+        let nowSeconds: Int64 = (dependencies.networkOffsetTimestampMs() / 1000)
+        let delaySeconds: Int64 = max(0, (proUntilTimestampSeconds + 1) - nowSeconds)
+        
+        return Task(priority: .utility) {
+            do { try await Task.sleep(for: .seconds(Int(delaySeconds))) }
+            catch { return }
+            
+            await dependencies.notify(
+                events: [
+                    ObservedEvent(
+                        key: .conversationUpdated(groupSessionId),
+                        value: ConversationEvent(id: groupSessionId, variant: .group, change: .proStatus)
+                    )
+                ]
+            )
+        }
+    }
+}
+
 public extension LibSessionCacheType {
     /// Returns the member count, member limit and Pro status of a group whose configs are loaded, or `nil` if they aren't
     func groupMemberLimit(
@@ -399,6 +430,14 @@ internal extension LibSessionCacheType {
                 type: .updated(.role(role: member.role, status: member.roleStatus))
             )
         }
+        
+        /// The member count and which admins' proofs count both come from this config, so the group's member limit or Pro status
+        /// may have changed
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
         
         // Schedule a job to process the removals
         if (try? LibSession.extractPendingRemovals(from: conf, groupSessionId: groupSessionId))?.isEmpty == false {
@@ -585,6 +624,9 @@ internal extension LibSession {
                 }
             }
         }
+        
+        /// The member count shown against the group's limit comes from this config rather than the database
+        db.addConversationEvent(id: groupSessionId.hexString, variant: .group, type: .updated(.proStatus))
     }
     
     static func updateMemberStatus(
@@ -697,6 +739,9 @@ internal extension LibSession {
                 }
             }
         }
+        
+        /// The member count shown against the group's limit comes from this config rather than the database
+        db.addConversationEvent(id: groupSessionId.hexString, variant: .group, type: .updated(.proStatus))
     }
     
     static func removeMembers(
@@ -718,6 +763,9 @@ internal extension LibSession {
                 }
             }
         }
+        
+        /// The member count shown against the group's limit comes from this config rather than the database
+        db.addConversationEvent(id: groupSessionId.hexString, variant: .group, type: .updated(.proStatus))
     }
     
     static func updatingGroupMembers<T>(

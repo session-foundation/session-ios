@@ -11,6 +11,9 @@ public struct ListItemTappableText: View {
         let font: UIFont
         let themeForegroundColor: ThemeValue
         let imageAttachment: SessionListScreenContent.TextInfo.ImageAttachment?
+        
+        /// Gives the image its own accessibility element with this identifier, as it is otherwise part of the text's element
+        let imageAccessibilityIdentifier: String?
         let onTextTap: (@MainActor @Sendable () -> Void)?
         let onImageTap: (@MainActor @Sendable () -> Void)?
         
@@ -19,6 +22,7 @@ public struct ListItemTappableText: View {
             font: UIFont,
             themeForegroundColor: ThemeValue = .textPrimary,
             imageAttachment: SessionListScreenContent.TextInfo.ImageAttachment? = nil,
+            imageAccessibilityIdentifier: String? = nil,
             onTextTap: (@MainActor @Sendable () -> Void)? = nil,
             onImageTap: (@MainActor @Sendable () -> Void)? = nil
         ) {
@@ -26,6 +30,7 @@ public struct ListItemTappableText: View {
             self.font = font
             self.themeForegroundColor = themeForegroundColor
             self.imageAttachment = imageAttachment
+            self.imageAccessibilityIdentifier = imageAccessibilityIdentifier
             self.onTextTap = onTextTap
             self.onImageTap = onImageTap
         }
@@ -37,7 +42,8 @@ public struct ListItemTappableText: View {
                 lhs.themeForegroundColor == rhs.themeForegroundColor &&
                 lhs.imageAttachment?.position == rhs.imageAttachment?.position &&
                 lhs.imageAttachment?.cacheKey == rhs.imageAttachment?.cacheKey &&
-                lhs.imageAttachment?.accessibilityLabel == rhs.imageAttachment?.accessibilityLabel
+                lhs.imageAttachment?.accessibilityLabel == rhs.imageAttachment?.accessibilityLabel &&
+                lhs.imageAccessibilityIdentifier == rhs.imageAccessibilityIdentifier
         }
         
         public func hash(into hasher: inout Hasher) {
@@ -47,6 +53,7 @@ public struct ListItemTappableText: View {
             imageAttachment?.position.hash(into: &hasher)
             imageAttachment?.cacheKey.hash(into: &hasher)
             imageAttachment?.accessibilityLabel.hash(into: &hasher)
+            imageAccessibilityIdentifier.hash(into: &hasher)
         }
         
         @MainActor public func makeAttributedString(spacing: String = " ") -> ThemedAttributedString {
@@ -102,11 +109,17 @@ public struct ListItemTappableText: View {
     
     let info: Info
     let height: CGFloat
+    let accessibility: Accessibility?
     let onAnyTap: (@MainActor() -> Void)?
     
-    public init(info: Info, height: CGFloat, onAnyTap: (() -> Void)? = nil) {
+    /// The frame of the image within the text, while it has its own accessibility element
+    @State private var imageFrame: CGRect?
+    
+    /// - Parameter accessibility: Applied to the text alone, so that it doesn't reach the image's own element (when it has one)
+    public init(info: Info, height: CGFloat, accessibility: Accessibility? = nil, onAnyTap: (() -> Void)? = nil) {
         self.info = info
         self.height = height
+        self.accessibility = accessibility
         self.onAnyTap = onAnyTap
     }
     
@@ -122,9 +135,25 @@ public struct ListItemTappableText: View {
             onImageTap: {
                 info.onImageTap?()
                 onAnyTap?()
-            }
+            },
+            onAttachmentFrameChange: (info.imageAccessibilityIdentifier == nil ? nil : { imageFrame = $0 })
         )
         .fixedSize(horizontal: false, vertical: true)
+        .accessibility(accessibility)
+        .overlay(alignment: .topLeading) {
+            if let identifier: String = info.imageAccessibilityIdentifier, let imageFrame: CGRect = imageFrame {
+                /// Nearly clear rather than clear, as a fully transparent view can be left out of the accessibility tree
+                Rectangle()
+                    .fill(Color.black.opacity(0.001))
+                    .frame(width: imageFrame.width, height: imageFrame.height)
+                    .offset(x: imageFrame.minX, y: imageFrame.minY)
+                    .allowsHitTesting(false)
+                    .accessibilityElement()
+                    .accessibilityIdentifier(identifier)
+                    .accessibilityLabel(info.imageAttachment?.accessibilityLabel ?? "")
+                    .accessibilityAddTraits(.isImage)
+            }
+        }
         .padding(.horizontal, Values.mediumSpacing)
     }
 }

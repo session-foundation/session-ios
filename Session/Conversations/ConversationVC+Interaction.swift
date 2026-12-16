@@ -27,11 +27,19 @@ extension ConversationVC:
 {
     // MARK: - Open Settings
     
-    @MainActor @objc func handleTitleViewTapped() {
+    @MainActor @objc func handleTitleViewTapped(_ gesture: UITapGestureRecognizer) {
         // Don't take the user to settings for unapproved threads
         guard !viewModel.state.threadInfo.requiresApproval else { return }
-
-        openSettingsFromTitleView()
+        
+        /// A group's PRO badge explains itself, as it does in the group's settings, rather than opening them
+        guard
+            viewModel.state.threadVariant == .group,
+            titleView.isOnProBadge(gesture.location(in: titleView))
+        else { return openSettingsFromTitleView() }
+        
+        viewModel.dependencies[singleton: .sessionProManager].showGroupActivatedCTA(
+            presenting: { [weak self] modal in self?.present(modal, animated: true) }
+        )
     }
     
     // Handle taps outside of tableview cell to dismiss keyboard

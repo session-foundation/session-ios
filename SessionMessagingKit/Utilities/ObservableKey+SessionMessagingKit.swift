@@ -364,6 +364,9 @@ public struct ConversationEvent: Hashable, CustomStringConvertible {
         
         case markedAsDestroyed
         case markedAsKicked
+        
+        /// A group's member count, member limit or Pro status may have changed; these are read from libSession so carry no value
+        case proStatus
     }
     
     public var description: String {
@@ -384,6 +387,7 @@ public struct ConversationEvent: Hashable, CustomStringConvertible {
                 
             case .markedAsDestroyed: return "markedAsDestroyed"
             case .markedAsKicked: return "markedAsKicked"
+            case .proStatus: return "proStatus"
             case .none: return "<no change>"
         }
     }
