@@ -2425,11 +2425,11 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                     return -1
                 }
                 
-                /// If we already have too many conversations pinned then we need to show the CTA modal
+                /// If we already have too many conversations pinned then the refusal needs explaining
                 guard numPinnedConversations > 0 else { return }
 
                 _ = await MainActor.run { [weak self, dependencies] in
-                    dependencies[singleton: .sessionProManager].showSessionProCTAIfNeeded(
+                    dependencies[singleton: .sessionProManager].explainProFeatureRefusal(
                         .morePinnedConvos(
                             isOverTheLimit: (numPinnedConversations > SessionPro.PinnedConversationLimit),
                             renew: (sessionProState.status == .expired)
@@ -2443,6 +2443,9 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                         },
                         presenting: { [weak self] modal in
                             self?.transitionToScreen(modal, transitionType: .present)
+                        },
+                        showToast: { [weak self] text in
+                            self?.showToast(text: text, backgroundColor: .backgroundSecondary)
                         }
                     )
                 }

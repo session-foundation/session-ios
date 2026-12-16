@@ -1110,5 +1110,97 @@ class ThreadSettingsViewModelSpec: AsyncSpec {
                 }
             }
         }
+        
+        // MARK: - a ThreadSettingsViewModel whose user's plan reads active without a usable proof
+        describe("a ThreadSettingsViewModel whose user's plan reads active without a usable proof") {
+            @TestState var mockAppContext: MockAppContext! = .create(using: dependencies)
+            @TestState var toasts: [String]! = []
+            
+            beforeEach {
+                /// Not the main app, so the manager's main app only background work (which needs a lot more stubbing) stays off
+                dependencies.set(singleton: .appContext, to: mockAppContext)
+                try await mockAppContext.when { $0.isMainApp }.thenReturn(false)
+                try await mockAppContext.when { $0.isShareExtension }.thenReturn(false)
+                dependencies[feature: .sessionProEnabled] = true
+                dependencies[feature: .mockCurrentUserSessionProBackendStatus] = .simulate(.active)
+                dependencies[feature: .mockCurrentUserSessionProProof] = .simulate(.none)
+                
+                /// Fills every free pin slot with other conversations, so pinning this one needs Pro
+                try await mockStorage.write { db in
+                    try SessionThread(
+                        id: user2Pubkey,
+                        variant: .contact,
+                        creationDateTimestamp: 0
+                    ).insert(db)
+                    
+                    try (0..<SessionPro.PinnedConversationLimit).forEach { index in
+                        try SessionThread(
+                            id: "05\(String(repeating: "\(index)", count: 64))",
+                            variant: .contact,
+                            creationDateTimestamp: 0,
+                            pinnedPriority: 1
+                        ).insert(db)
+                    }
+                }
+                
+                await expect(dependencies[singleton: .sessionProManager].currentUserIsAwaitingProof)
+                    .toEventually(beTrue(), timeout: .seconds(5))
+                
+                viewModel = await ThreadSettingsViewModel(
+                    threadInfo: ConversationInfoViewModel(
+                        thread: SessionThread(
+                            id: user2Pubkey,
+                            variant: .contact,
+                            creationDateTimestamp: 1234567890
+                        ),
+                        dataCache: ConversationDataCache(
+                            userSessionId: SessionId(.standard, hex: TestConstants.publicKey),
+                            context: ConversationDataCache.Context(
+                                source: .conversationSettings(threadId: user2Pubkey),
+                                requireFullRefresh: false,
+                                requireAuthMethodFetch: false,
+                                requiresMessageRequestCountUpdate: false,
+                                requiresPinnedConversationCountUpdate: false,
+                                requiresInitialUnreadInteractionInfo: false,
+                                requireRecentReactionEmojiUpdate: false
+                            )
+                        ),
+                        targetInteractionId: nil,
+                        searchText: nil,
+                        using: dependencies
+                    ),
+                    didTriggerSearch: {},
+                    using: dependencies
+                )
+                setupTestSubscriptions()
+                viewModel.navigatableState.showToast
+                    .receive(on: ImmediateScheduler.shared)
+                    .sink(
+                        receiveCompletion: { _ in },
+                        receiveValue: { text, _, _ in toasts.append(text.string) }
+                    )
+                    .store(in: &disposables)
+            }
+            
+            // MARK: -- shows the checking toast instead of pinning past the limit
+            it("shows the checking toast instead of pinning past the limit") {
+                let item: Item? = await expect(item(section: .content, id: .pinConversation))
+                    .toEventuallyNot(beNil())
+                    .retrieveValue()
+                await item?.onTap?()
+                
+                await expect(toasts).toEventually(equal(["checkingProStatusContinue".localized()]))
+                expect(screenTransitions).to(beEmpty())
+                
+                let pinnedPriority: Int32? = try await mockStorage.read { db in
+                    try SessionThread
+                        .filter(id: user2Pubkey)
+                        .select(.pinnedPriority)
+                        .asRequest(of: Int32.self)
+                        .fetchOne(db)
+                }
+                expect(pinnedPriority ?? 0).to(beLessThanOrEqualTo(LibSession.visiblePriority))
+            }
+        }
     }
 }
