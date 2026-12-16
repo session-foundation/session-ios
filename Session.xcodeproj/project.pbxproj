@@ -485,6 +485,7 @@
 		FD0B77B029B69A65009169BA /* TopBannerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0B77AF29B69A65009169BA /* TopBannerController.swift */; };
 		FD0B77B229B82B7A009169BA /* ArrayUtilitiesSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0B77B129B82B7A009169BA /* ArrayUtilitiesSpec.swift */; };
 		FD0C9FA52F87166300A59A4D /* SessionHeroWeb.webp in Resources */ = {isa = PBXBuildFile; fileRef = FD0C9FA42F87166300A59A4D /* SessionHeroWeb.webp */; };
+		9B9EED985E1E4547D1B9794D /* InterfoldAnnouncementCTA.webp in Resources */ = {isa = PBXBuildFile; fileRef = 1D6F6D6840308782ADDDAE10 /* InterfoldAnnouncementCTA.webp */; };
 		FD0E353C2AB9880B006A81F7 /* AppVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0E353A2AB98773006A81F7 /* AppVersion.swift */; };
 		FD0F85612EA82C8B004E0B98 /* SessionPro.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0F85602EA82C87004E0B98 /* SessionPro.swift */; };
 		FD0F85632EA82DF9004E0B98 /* SessionProAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0F85622EA82DF6004E0B98 /* SessionProAPI.swift */; };
@@ -2324,6 +2325,7 @@
 		FD0B77AF29B69A65009169BA /* TopBannerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBannerController.swift; sourceTree = "<group>"; };
 		FD0B77B129B82B7A009169BA /* ArrayUtilitiesSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrayUtilitiesSpec.swift; sourceTree = "<group>"; };
 		FD0C9FA42F87166300A59A4D /* SessionHeroWeb.webp */ = {isa = PBXFileReference; lastKnownFileType = file; path = SessionHeroWeb.webp; sourceTree = "<group>"; };
+		1D6F6D6840308782ADDDAE10 /* InterfoldAnnouncementCTA.webp */ = {isa = PBXFileReference; lastKnownFileType = file; path = InterfoldAnnouncementCTA.webp; sourceTree = "<group>"; };
 		FD0E353A2AB98773006A81F7 /* AppVersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppVersion.swift; sourceTree = "<group>"; };
 		FD0F85602EA82C87004E0B98 /* SessionPro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionPro.swift; sourceTree = "<group>"; };
 		FD0F85622EA82DF6004E0B98 /* SessionProAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionProAPI.swift; sourceTree = "<group>"; };
@@ -3679,6 +3681,7 @@
 				94CD963E2E1BABE90097754D /* HigherCharLimitCTA.webp */,
 				948615BB2ED40D38000A5666 /* GenericCTA.webp */,
 				FD0C9FA42F87166300A59A4D /* SessionHeroWeb.webp */,
+				1D6F6D6840308782ADDDAE10 /* InterfoldAnnouncementCTA.webp */,
 			);
 			path = WebPImages;
 			sourceTree = "<group>";
@@ -7100,6 +7103,7 @@
 				94CD96412E1BABE90097754D /* HigherCharLimitCTA.webp in Resources */,
 				FD360EDA2ED3E8BC0050CAF4 /* DonationsCTA.webp in Resources */,
 				FD0C9FA52F87166300A59A4D /* SessionHeroWeb.webp in Resources */,
+				9B9EED985E1E4547D1B9794D /* InterfoldAnnouncementCTA.webp in Resources */,
 				45B74A802044AAB600CD42F8 /* pulse-quiet.aifc in Resources */,
 				45B74A8B2044AAB600CD42F8 /* synth.aifc in Resources */,
 				45B74A752044AAB600CD42F8 /* synth-quiet.aifc in Resources */,
