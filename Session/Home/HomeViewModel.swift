@@ -93,6 +93,7 @@ public class HomeViewModel: NavigatableStateHolder {
         let hasSavedMessage: Bool
         let hasViewedSeed: Bool
         let hasReachedSeedBannerThreshold: Bool
+        let hasReachedAppReviewThreshold: Bool
         let hasHiddenMessageRequests: Bool
         let unreadMessageRequestThreadCount: Int
         let currentPinnedConversationCount: Int
@@ -183,6 +184,7 @@ public class HomeViewModel: NavigatableStateHolder {
                 hasSavedMessage: false,
                 hasViewedSeed: false,
                 hasReachedSeedBannerThreshold: false,
+                hasReachedAppReviewThreshold: false,
                 hasHiddenMessageRequests: false,
                 unreadMessageRequestThreadCount: 0,
                 currentPinnedConversationCount: 0,
@@ -233,6 +235,7 @@ public class HomeViewModel: NavigatableStateHolder {
         var hasSavedMessage: Bool = previousState.hasSavedMessage
         var hasViewedSeed: Bool = previousState.hasViewedSeed
         var hasReachedSeedBannerThreshold: Bool = previousState.hasReachedSeedBannerThreshold
+        var hasReachedAppReviewThreshold: Bool = previousState.hasReachedAppReviewThreshold
         var hasHiddenMessageRequests: Bool = previousState.hasHiddenMessageRequests
         var unreadMessageRequestThreadCount: Int = previousState.unreadMessageRequestThreadCount
         var currentPinnedConversationCount: Int = previousState.currentPinnedConversationCount
@@ -359,16 +362,24 @@ public class HomeViewModel: NavigatableStateHolder {
         let hasRequestedAppReview: Bool = dependencies[defaults: .standard, key: .didShowAppReviewPrompt]
         
         /// The recovery password banner waits until the user has sent a few messages, so it reaches people who have
-        /// something on this device worth protecting rather than every account the moment it is created. The app review
-        /// prompt waits for the same threshold, so it is checked even after the recovery password has been viewed. The count
-        /// only runs until the threshold is first reached; after that the persisted flag answers on its own.
+        /// something on this device worth protecting rather than every account the moment it is created. The count only
+        /// runs until the threshold is first reached; after that the persisted flag answers on its own.
         let requiresSeedBannerThresholdCheck: Bool = (
             !hasReachedSeedBannerThreshold &&
             (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation))
         )
         
+        /// The app review prompt waits for a higher number of sent messages than the recovery password banner. Reaching it
+        /// is only held for the life of this screen, so it is checked again on the first update of each new one until the
+        /// prompt has been requested.
+        let requiresAppReviewThresholdCheck: Bool = (
+            !hasRequestedAppReview &&
+            !hasReachedAppReviewThreshold &&
+            (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation))
+        )
+        
         /// Peform any database changes
-        if fetchRequirements.needsAnyFetch || requiresSeedBannerThresholdCheck {
+        if fetchRequirements.needsAnyFetch || requiresSeedBannerThresholdCheck || requiresAppReviewThresholdCheck {
             do {
                 guard dependencies[singleton: .storage].syncState.state != .suspended else {
                     throw StorageError.databaseSuspended
@@ -425,6 +436,13 @@ public class HomeViewModel: NavigatableStateHolder {
                         (try? Interaction.hasReachedSeedBannerThreshold(db)) == true
                     {
                         hasReachedSeedBannerThreshold = true
+                    }
+                    
+                    if
+                        requiresAppReviewThresholdCheck,
+                        (try? Interaction.hasReachedAppReviewThreshold(db)) == true
+                    {
+                        hasReachedAppReviewThreshold = true
                     }
                     
                     /// Fetch any required data from the cache
@@ -515,7 +533,7 @@ public class HomeViewModel: NavigatableStateHolder {
         }
         else if
             HomeViewModel.shouldRequestAppReview(
-                hasReachedSentMessageThreshold: hasReachedSeedBannerThreshold,
+                hasReachedSentMessageThreshold: hasReachedAppReviewThreshold,
                 hasRequestedAppReview: hasRequestedAppReview
             )
         {
@@ -567,6 +585,7 @@ public class HomeViewModel: NavigatableStateHolder {
             hasSavedMessage: hasSavedMessage,
             hasViewedSeed: hasViewedSeed,
             hasReachedSeedBannerThreshold: hasReachedSeedBannerThreshold,
+            hasReachedAppReviewThreshold: hasReachedAppReviewThreshold,
             hasHiddenMessageRequests: hasHiddenMessageRequests,
             unreadMessageRequestThreadCount: unreadMessageRequestThreadCount,
             currentPinnedConversationCount: currentPinnedConversationCount,
