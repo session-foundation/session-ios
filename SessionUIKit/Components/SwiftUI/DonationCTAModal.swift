@@ -13,6 +13,12 @@ public struct DonationCTAModal: View {
     
     @EnvironmentObject var host: HostWrapper
     
+    /// The height of the title and message, measured so their scroll view is only as tall as its content and scrolls only when
+    /// the content doesn't fit on screen
+    ///
+    /// The scroll view is left unbounded until the content has been measured, so that the first layout doesn't give it no height.
+    @State private var textContentHeight: CGFloat?
+    
     private let variant: DonationCTAModal.Variant
     private let dataManager: ImageDataManagerType
     
@@ -89,26 +95,35 @@ public struct DonationCTAModal: View {
                 
                 // Content
                 VStack(spacing: Values.largeSpacing) {
-                    VStack(spacing: 0) {
-                        AttributedText(variant.title)
-                            .font(.Headings.H4)
-                            .foregroundColor(themeColor: .textPrimary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.bottom, 16)
-                            .accessibility(
-                                Accessibility(identifier: "cta-heading")
-                            )
-                        
-                        AttributedText(variant.message)
-                            .font(.Body.largeRegular)
-                            .foregroundColor(themeColor: .textSecondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibility(
-                                Accessibility(identifier: "cta-body")
-                            )
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            AttributedText(variant.title)
+                                .font(.Headings.H4)
+                                .foregroundColor(themeColor: .textPrimary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.bottom, 16)
+                                .accessibility(
+                                    Accessibility(identifier: "cta-heading")
+                                )
+                            
+                            AttributedText(variant.message)
+                                .font(.Body.largeRegular)
+                                .foregroundColor(themeColor: .textSecondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibility(
+                                    Accessibility(identifier: "cta-body")
+                                )
+                        }
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: TextContentHeightKey.self, value: proxy.size.height)
+                            }
+                        )
                     }
+                    .frame(maxHeight: textContentHeight ?? .infinity)
+                    .onPreferenceChange(TextContentHeightKey.self) { textContentHeight = $0 }
                     
                     // Buttons
                     HStack(spacing: Values.smallSpacing) {
@@ -164,6 +179,16 @@ public struct DonationCTAModal: View {
             }
         }
     }
+}
+
+// MARK: - TextContentHeightKey
+
+private struct TextContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    
+    /// The largest value is kept because the scroll view's own views also report the default value, and keeping the last value
+    /// reported would discard the measurement.
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 // MARK: - Variant Content
