@@ -152,9 +152,6 @@ public class HomeViewModel: NavigatableStateHolder {
                 .setting(.hasSavedMessage),
                 .setting(.hasViewedSeed),
                 .setting(.hasHiddenMessageRequests),
-                .userDefault(.hasVisitedPathScreen),
-                .userDefault(.hasPressedDonateButton),
-                .userDefault(.hasChangedTheme),
                 .updateScreen(HomeViewModel.self),
                 .feature(.versionDeprecationWarning),
                 .feature(.versionDeprecationMinimum),
@@ -360,10 +357,6 @@ public class HomeViewModel: NavigatableStateHolder {
         )
         
         let hasRequestedAppReview: Bool = dependencies[defaults: .standard, key: .didShowAppReviewPrompt]
-        let containsAppReviewTrigger: Bool = (
-            !hasRequestedAppReview &&
-            HomeViewModel.containsAppReviewTrigger(changes)
-        )
         
         /// The recovery password banner waits until the user has sent a few messages, so it reaches people who have
         /// something on this device worth protecting rather than every account the moment it is created. The app review
@@ -371,7 +364,7 @@ public class HomeViewModel: NavigatableStateHolder {
         /// only runs until the threshold is first reached; after that the persisted flag answers on its own.
         let requiresSeedBannerThresholdCheck: Bool = (
             !hasReachedSeedBannerThreshold &&
-            (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation) || containsAppReviewTrigger)
+            (isInitialQuery || changes.contains(.anyMessageCreatedInAnyConversation))
         )
         
         /// Peform any database changes
@@ -522,7 +515,6 @@ public class HomeViewModel: NavigatableStateHolder {
         }
         else if
             HomeViewModel.shouldRequestAppReview(
-                changes,
                 hasReachedSentMessageThreshold: hasReachedSeedBannerThreshold,
                 hasRequestedAppReview: hasRequestedAppReview
             )
@@ -640,44 +632,16 @@ public class HomeViewModel: NavigatableStateHolder {
         Task { await showSessionProCTAIfNeeded() }
     }
 
-    /// Records that the user did one of the actions that can trigger the app review prompt
-    ///
-    /// This is written every time the action happens, not only the first time, because an action only counts once the user has
-    /// sent enough messages; an earlier occurrence must not use the trigger up. Once the prompt has been requested nothing more
-    /// needs recording
-    static func recordAppReviewTrigger(_ key: UserDefaults.BoolKey, using dependencies: Dependencies) {
-        guard !dependencies[defaults: .standard, key: .didShowAppReviewPrompt] else { return }
-        
-        dependencies[defaults: .standard, key: key] = true
-    }
-    
-    /// Returns whether `changes` include one of the actions that can trigger the app review prompt
-    static func containsAppReviewTrigger(_ changes: EventChangeset) -> Bool {
-        var result: Bool = false
-        
-        changes.forEachEvent(.userDefault, as: Bool.self) { event, updatedValue in
-            switch (event.key, updatedValue) {
-                case (.userDefault(.hasVisitedPathScreen), true): result = true
-                case (.userDefault(.hasPressedDonateButton), true): result = true
-                case (.userDefault(.hasChangedTheme), true): result = true
-                default: break
-            }
-        }
-        
-        return result
-    }
-    
-    /// Returns whether `changes` should lead to a request for the system app review prompt. The prompt is requested at most once
-    /// per install, and only once the user has sent enough messages to be using the app rather than trying it out
+    /// Returns whether the system app review prompt should be requested. The prompt is requested at most once per install, and only
+    /// once the user has sent enough messages to be using the app rather than trying it out. It does not depend on any particular
+    /// action, so this is checked on every update
     static func shouldRequestAppReview(
-        _ changes: EventChangeset,
         hasReachedSentMessageThreshold: Bool,
         hasRequestedAppReview: Bool
     ) -> Bool {
         return (
             !hasRequestedAppReview &&
-            hasReachedSentMessageThreshold &&
-            containsAppReviewTrigger(changes)
+            hasReachedSentMessageThreshold
         )
     }
     

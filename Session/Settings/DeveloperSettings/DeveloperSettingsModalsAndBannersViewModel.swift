@@ -555,9 +555,6 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
     
     private func resetAppReviewPrompt() {
         dependencies[defaults: .standard, key: .didShowAppReviewPrompt] = false
-        dependencies[defaults: .standard, key: .hasVisitedPathScreen] = false
-        dependencies[defaults: .standard, key: .hasPressedDonateButton] = false
-        dependencies[defaults: .standard, key: .hasChangedTheme] = false
         
         showToast(
             text: "Cleared",

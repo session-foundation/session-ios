@@ -166,9 +166,8 @@ class AppearanceViewModel: SessionTableViewModel, NavigatableStateHolder, Observ
                             trailingAccessory: .radio(
                                 isSelected: (state.theme == theme)
                             ),
-                            onTap: { [dependencies = viewModel.dependencies] in
+                            onTap: {
                                 ThemeManager.updateThemeState(theme: theme)
-                                HomeViewModel.recordAppReviewTrigger(.hasChangedTheme, using: dependencies)
                             }
                         )
                     }
