@@ -70,7 +70,8 @@ extension SwarmPollerType {
         )
         
         /// An admin's proof stored in a group expires with the proof itself, so the hourly poll which extends the group's config TTLs
-        /// also catches up any proof which was renewed while this device wasn't running (eg. on another of the user's devices)
+        /// also catches up any proof which was renewed while this device wasn't running (eg. on another of the user's devices), and
+        /// takes out one which has lapsed
         if
             outcome.sentConfigTtlExtension,
             let groupSessionId: SessionId = try? SessionId(from: destination.target),

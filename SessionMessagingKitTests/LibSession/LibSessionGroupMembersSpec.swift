@@ -947,74 +947,232 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                 @TestState var oldCredential: LibSession.AdminProCredential! = TestProof.credential()
                 @TestState var newCredential: LibSession.AdminProCredential! = TestProof.credential(expiry: 1234569990)
                 
+                func storeOwnProof(_ credential: LibSession.AdminProCredential) throws {
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: credential
+                    )
+                }
+                
+                func updates(
+                    credential: LibSession.AdminProCredential?,
+                    planReadsActive: Bool = false,
+                    planIsInGracePeriod: Bool = false,
+                    inputs: LibSession.GroupMemberLimit.Inputs = TestProof.inputs()
+                ) -> [SessionId: LibSession.AdminProProofUpdate] {
+                    return LibSession.adminProProofUpdates(
+                        groupSessionIds: [createGroupOutput.groupSessionId],
+                        credential: credential,
+                        planReadsActive: planReadsActive,
+                        planIsInGracePeriod: planIsInGracePeriod,
+                        inputs: inputs,
+                        using: dependencies
+                    )
+                }
+                
                 beforeEach {
                     try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(true)
                 }
                 
                 // MARK: ---- never adds a proof the admin hasn't stored
                 it("never adds a proof the admin hasn't stored") {
-                    expect(LibSession.adminProProofNeedsRefresh(stored: nil, current: newCredential.proof)).to(beFalse())
-                    expect(
-                        LibSession.groupsNeedingAdminProProofRefresh(
-                            groupSessionIds: [createGroupOutput.groupSessionId],
-                            credential: newCredential,
-                            using: dependencies
-                        )
-                    ).to(beEmpty())
+                    expect(updates(credential: newCredential)).to(beEmpty())
+                    expect(updates(credential: nil)).to(beEmpty())
                 }
                 
                 // MARK: ---- does nothing when the stored proof is current
                 it("does nothing when the stored proof is current") {
-                    try LibSession.setAdminProProof(
-                        in: createGroupOutput.groupState[.groupInfo]?.conf,
-                        sessionId: "05\(TestConstants.publicKey)",
-                        credential: newCredential
-                    )
+                    try storeOwnProof(newCredential)
                     
-                    expect(LibSession.adminProProofNeedsRefresh(stored: newCredential.proof, current: newCredential.proof))
-                        .to(beFalse())
+                    expect(updates(credential: newCredential)).to(beEmpty())
+                }
+                
+                // MARK: ---- replaces a stored proof with a renewed one
+                it("replaces a stored proof with a renewed one") {
+                    try storeOwnProof(oldCredential)
+                    
+                    expect(updates(credential: newCredential))
+                        .to(equal([createGroupOutput.groupSessionId: .write(newCredential)]))
+                }
+                
+                // MARK: ---- replaces an expired proof with a renewed one rather than erasing it
+                it("replaces an expired proof with a renewed one rather than erasing it") {
+                    try storeOwnProof(oldCredential)
+                    
+                    expect(updates(credential: newCredential, inputs: TestProof.inputs(now: Int64(TestProof.expiry + 1))))
+                        .to(equal([createGroupOutput.groupSessionId: .write(newCredential)]))
+                }
+                
+                // MARK: ---- doesn't replace a valid proof with one which expires no later
+                it("doesn't replace a valid proof with one which expires no later") {
+                    try storeOwnProof(newCredential)
+                    
+                    expect(updates(credential: oldCredential)).to(beEmpty())
+                }
+                
+                // MARK: ---- erases an expired proof when there is none to replace it
+                it("erases an expired proof when there is none to replace it") {
+                    try storeOwnProof(oldCredential)
+                    
+                    expect(updates(credential: nil, inputs: TestProof.inputs(now: Int64(TestProof.expiry + 1))))
+                        .to(equal([createGroupOutput.groupSessionId: .erase]))
+                }
+                
+                // MARK: ---- erases a revoked proof when there is none to replace it
+                it("erases a revoked proof when there is none to replace it") {
+                    try storeOwnProof(oldCredential)
+                    
                     expect(
-                        LibSession.groupsNeedingAdminProProofRefresh(
-                            groupSessionIds: [createGroupOutput.groupSessionId],
-                            credential: newCredential,
-                            using: dependencies
+                        updates(
+                            credential: nil,
+                            inputs: TestProof.inputs(
+                                revocations: [TestProof.revocation(tag: TestProof.tag, effectiveTimestampSeconds: 1234567890)]
+                            )
+                        )
+                    ).to(equal([createGroupOutput.groupSessionId: .erase]))
+                }
+                
+                // MARK: ---- keeps a lapsed proof while the user's plan reads active
+                it("keeps a lapsed proof while the user's plan reads active") {
+                    try storeOwnProof(oldCredential)
+                    
+                    expect(
+                        updates(
+                            credential: nil,
+                            planReadsActive: true,
+                            inputs: TestProof.inputs(now: Int64(TestProof.expiry + 1))
                         )
                     ).to(beEmpty())
                 }
                 
-                // MARK: ---- replaces a stored proof which differs
-                it("replaces a stored proof which differs") {
-                    try LibSession.setAdminProProof(
-                        in: createGroupOutput.groupState[.groupInfo]?.conf,
-                        sessionId: "05\(TestConstants.publicKey)",
-                        credential: oldCredential
+                // MARK: ---- keeps an expired proof while the user's plan is in its grace period
+                it("keeps an expired proof while the user's plan is in its grace period") {
+                    try storeOwnProof(oldCredential)
+                    
+                    let planExpiry: UInt64 = (TestProof.expiry + 10)
+                    let now: Int64 = Int64(planExpiry + 1)
+                    let planIsInGracePeriod: Bool = LibSession.proPlanIsInGracePeriod(
+                        accessExpirySeconds: planExpiry,
+                        gracePeriodSeconds: (3 * 24 * 60 * 60),
+                        nowSeconds: now
                     )
                     
+                    expect(planIsInGracePeriod).to(beTrue())
                     expect(
-                        LibSession.groupsNeedingAdminProProofRefresh(
-                            groupSessionIds: [createGroupOutput.groupSessionId],
-                            credential: newCredential,
-                            using: dependencies
+                        updates(
+                            credential: nil,
+                            planIsInGracePeriod: planIsInGracePeriod,
+                            inputs: TestProof.inputs(now: now)
                         )
-                    ).to(equal([createGroupOutput.groupSessionId]))
+                    ).to(beEmpty())
+                }
+                
+                // MARK: ---- erases an expired proof once the user's grace period is over
+                it("erases an expired proof once the user's grace period is over") {
+                    try storeOwnProof(oldCredential)
+                    
+                    let planExpiry: UInt64 = (TestProof.expiry + 10)
+                    let gracePeriod: UInt64 = (3 * 24 * 60 * 60)
+                    let now: Int64 = Int64(planExpiry + gracePeriod)
+                    let planIsInGracePeriod: Bool = LibSession.proPlanIsInGracePeriod(
+                        accessExpirySeconds: planExpiry,
+                        gracePeriodSeconds: gracePeriod,
+                        nowSeconds: now
+                    )
+                    
+                    expect(planIsInGracePeriod).to(beFalse())
+                    expect(
+                        updates(
+                            credential: nil,
+                            planIsInGracePeriod: planIsInGracePeriod,
+                            inputs: TestProof.inputs(now: now)
+                        )
+                    ).to(equal([createGroupOutput.groupSessionId: .erase]))
+                }
+                
+                // MARK: ---- has no grace period before the plan's expiry or without one
+                it("has no grace period before the plan's expiry or without one") {
+                    let planExpiry: UInt64 = (TestProof.expiry + 10)
+                    
+                    expect(
+                        LibSession.proPlanIsInGracePeriod(
+                            accessExpirySeconds: planExpiry,
+                            gracePeriodSeconds: 60,
+                            nowSeconds: Int64(planExpiry - 1)
+                        )
+                    ).to(beFalse())
+                    expect(
+                        LibSession.proPlanIsInGracePeriod(
+                            accessExpirySeconds: planExpiry,
+                            gracePeriodSeconds: 0,
+                            nowSeconds: Int64(planExpiry)
+                        )
+                    ).to(beFalse())
+                    expect(
+                        LibSession.proPlanIsInGracePeriod(
+                            accessExpirySeconds: 0,
+                            gracePeriodSeconds: 60,
+                            nowSeconds: 30
+                        )
+                    ).to(beFalse())
+                }
+                
+                // MARK: ---- keeps a valid proof when the user has none
+                it("keeps a valid proof when the user has none") {
+                    try storeOwnProof(oldCredential)
+                    
+                    expect(updates(credential: nil)).to(beEmpty())
                 }
                 
                 // MARK: ---- skips groups where the user isn't an admin
                 it("skips groups where the user isn't an admin") {
                     try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(false)
-                    try LibSession.setAdminProProof(
-                        in: createGroupOutput.groupState[.groupInfo]?.conf,
-                        sessionId: "05\(TestConstants.publicKey)",
-                        credential: oldCredential
-                    )
+                    try storeOwnProof(oldCredential)
                     
-                    expect(
-                        LibSession.groupsNeedingAdminProProofRefresh(
-                            groupSessionIds: [createGroupOutput.groupSessionId],
-                            credential: newCredential,
+                    expect(updates(credential: newCredential)).to(beEmpty())
+                    expect(updates(credential: nil, inputs: TestProof.inputs(now: Int64(TestProof.expiry + 1))))
+                        .to(beEmpty())
+                }
+                
+                // MARK: ---- erases the entry when applying an erase
+                it("erases the entry when applying an erase") {
+                    try storeOwnProof(oldCredential)
+                    
+                    try await mockStorage.write { db in
+                        LibSession.applyAdminProProofUpdates(
+                            db,
+                            updates: [createGroupOutput.groupSessionId: .erase],
                             using: dependencies
                         )
-                    ).to(beEmpty())
+                    }
+                    
+                    expect(
+                        LibSession.storedAdminProProof(
+                            in: createGroupOutput.groupState[.groupInfo]?.conf,
+                            sessionId: "05\(TestConstants.publicKey)"
+                        )
+                    ).to(beNil())
+                }
+                
+                // MARK: ---- stores the new proof when applying a write
+                it("stores the new proof when applying a write") {
+                    try storeOwnProof(oldCredential)
+                    
+                    try await mockStorage.write { db in
+                        LibSession.applyAdminProProofUpdates(
+                            db,
+                            updates: [createGroupOutput.groupSessionId: .write(newCredential)],
+                            using: dependencies
+                        )
+                    }
+                    
+                    expect(
+                        LibSession.storedAdminProProof(
+                            in: createGroupOutput.groupState[.groupInfo]?.conf,
+                            sessionId: "05\(TestConstants.publicKey)"
+                        )
+                    ).to(equal(newCredential.proof))
                 }
             }
             
