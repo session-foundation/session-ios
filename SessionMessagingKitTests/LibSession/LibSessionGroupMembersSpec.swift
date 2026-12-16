@@ -239,6 +239,201 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                     expect(members.first?.roleStatus).to(equal(.accepted))
                 }
             }
+            
+            // MARK: -- when calculating a group's member limit
+            context("when calculating a group's member limit") {
+                // MARK: ---- uses the pre-Pro limit while Session Pro is disabled
+                it("uses the pre-Pro limit while Session Pro is disabled") {
+                    let status: LibSession.GroupMemberLimit? = LibSession.groupMemberLimit(
+                        info: createGroupOutput.groupState[.groupInfo]?.conf,
+                        members: createGroupOutput.groupState[.groupMembers]?.conf,
+                        inputs: TestProof.inputs(proEnabled: false)
+                    )
+                    
+                    expect(status?.limit).to(equal(100))
+                    expect(status?.isPro).to(beFalse())
+                }
+                
+                // MARK: ---- uses the standard limit for a group without a Pro admin
+                it("uses the standard limit for a group without a Pro admin") {
+                    let status: LibSession.GroupMemberLimit? = LibSession.groupMemberLimit(
+                        info: createGroupOutput.groupState[.groupInfo]?.conf,
+                        members: createGroupOutput.groupState[.groupMembers]?.conf,
+                        inputs: TestProof.inputs()
+                    )
+                    
+                    expect(status?.limit).to(equal(50))
+                    expect(status?.isPro).to(beFalse())
+                    expect(status?.proUntilTimestampSeconds).to(beNil())
+                }
+                
+                // MARK: ---- counts the creator as a member
+                it("counts the creator as a member") {
+                    let status: LibSession.GroupMemberLimit? = LibSession.groupMemberLimit(
+                        info: createGroupOutput.groupState[.groupInfo]?.conf,
+                        members: createGroupOutput.groupState[.groupMembers]?.conf,
+                        inputs: TestProof.inputs()
+                    )
+                    
+                    expect(status?.count).to(equal(1))
+                    expect(status?.room).to(equal(49))
+                }
+                
+                // MARK: ---- verifies proofs with the Pro backend key the client is configured with
+                ///
+                /// A developer backend signs proofs with its own key, so a group upgraded with one has to be checked against that
+                it("verifies proofs with the Pro backend key the client is configured with") {
+                    dependencies[feature: .customProBackend] = Network.SessionPro.Custom(
+                        url: "http://localhost:1234",
+                        pubkey: TestProof.backend.publicKey.toHexString()
+                    )
+                    
+                    expect(LibSession.GroupMemberLimit.Inputs(using: dependencies).backendPubkey)
+                        .to(equal(TestProof.backend.publicKey))
+                }
+                
+                // MARK: ---- verifies proofs with the production Pro backend key by default
+                it("verifies proofs with the production Pro backend key by default") {
+                    expect(LibSession.GroupMemberLimit.Inputs(using: dependencies).backendPubkey)
+                        .to(equal(Array(Data(hex: Network.SessionPro.defaultEdPublicKey))))
+                }
+                
+                // MARK: ---- returns nil if the backend key is invalid
+                it("returns nil if the backend key is invalid") {
+                    let status: LibSession.GroupMemberLimit? = LibSession.groupMemberLimit(
+                        info: createGroupOutput.groupState[.groupInfo]?.conf,
+                        members: createGroupOutput.groupState[.groupMembers]?.conf,
+                        inputs: LibSession.GroupMemberLimit.Inputs(
+                            proEnabled: true,
+                            nowTimestampSeconds: 1234567890,
+                            revocations: [],
+                            backendPubkey: [1, 2, 3]
+                        )
+                    )
+                    
+                    expect(status).to(beNil())
+                }
+            }
+            
+            // MARK: -- when checking whether members can be added
+            context("when checking whether members can be added") {
+                // MARK: ---- allows additions up to the limit
+                it("allows additions up to the limit") {
+                    let status: LibSession.GroupMemberLimit = LibSession.GroupMemberLimit(
+                        count: 48,
+                        limit: 50,
+                        isPro: false,
+                        proUntilTimestampSeconds: nil
+                    )
+                    
+                    expect(status.canAdd(0)).to(beTrue())
+                    expect(status.canAdd(2)).to(beTrue())
+                    expect(status.canAdd(3)).to(beFalse())
+                }
+                
+                // MARK: ---- refuses any addition to a group over its limit
+                it("refuses any addition to a group over its limit") {
+                    let status: LibSession.GroupMemberLimit = LibSession.GroupMemberLimit(
+                        count: 127,
+                        limit: 50,
+                        isPro: false,
+                        proUntilTimestampSeconds: nil
+                    )
+                    
+                    expect(status.room).to(equal(0))
+                    expect(status.canAdd(1)).to(beFalse())
+                }
+                
+                // MARK: ---- refuses an addition which would take the group over its limit
+                it("refuses an addition which would take the group over its limit") {
+                    var change: ((LibSession.Config?) throws -> Void)?
+                    try await mockLibSessionCache
+                        .when { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
+                        .then { args in change = (args[test: 3] as? (LibSession.Config?) throws -> Void) }
+                        .thenReturn(())
+                    
+                    try await mockStorage.write { db in
+                        try LibSession.addMembers(
+                            db,
+                            groupSessionId: createGroupOutput.groupSessionId,
+                            members: (0..<100).map { index in ("05" + String(format: "%064x", index + 1), nil) },
+                            allowAccessToHistoricMessages: false,
+                            using: dependencies
+                        )
+                    }
+                    
+                    var thrownError: Error?
+                    do { try change?(createGroupOutput.groupState[.groupMembers]) } catch { thrownError = error }
+                    
+                    expect(change).toNot(beNil())
+                    expect(thrownError.map { "\($0)" }).to(equal("\(LibSessionError.groupMemberLimitReached)"))
+                }
+                
+                // MARK: ---- allows an addition which fits the limit
+                it("allows an addition which fits the limit") {
+                    var change: ((LibSession.Config?) throws -> Void)?
+                    try await mockLibSessionCache
+                        .when { try $0.performAndPushChange(.any, for: .any, sessionId: .any, change: { _ in }) }
+                        .then { args in change = (args[test: 3] as? (LibSession.Config?) throws -> Void) }
+                        .thenReturn(())
+                    
+                    try await mockStorage.write { db in
+                        try LibSession.addMembers(
+                            db,
+                            groupSessionId: createGroupOutput.groupSessionId,
+                            members: (0..<99).map { index in ("05" + String(format: "%064x", index + 1), nil) },
+                            allowAccessToHistoricMessages: false,
+                            using: dependencies
+                        )
+                    }
+                    
+                    var thrownError: Error?
+                    do { try change?(createGroupOutput.groupState[.groupMembers]) } catch { thrownError = error }
+                    
+                    expect(change).toNot(beNil())
+                    expect(thrownError).to(beNil())
+                }
+                
+                // MARK: ---- counts new ids and members marked for removal as newly counting
+                it("counts new ids and members marked for removal as newly counting") {
+                    let conf: UnsafeMutablePointer<config_object>? = createGroupOutput.groupState[.groupMembers]?.conf
+                    let existingId: String = "05\(TestConstants.publicKey)"
+                    let removedId: String = "05" + String(repeating: "1", count: 64)
+                    let newId: String = "05" + String(repeating: "2", count: 64)
+                    var cRemovedId: [CChar] = removedId.cString(using: .utf8)!
+                    var member: config_group_member = config_group_member()
+                    expect(groups_members_get_or_construct(conf, &member, &cRemovedId)).to(beTrue())
+                    groups_members_set(conf, &member)
+                    groups_members_set_removed(conf, &cRemovedId, false)
+                    
+                    expect(try LibSession.countOfNewlyCountingMembers(in: conf, memberIds: [existingId])).to(equal(0))
+                    expect(try LibSession.countOfNewlyCountingMembers(in: conf, memberIds: [newId])).to(equal(1))
+                    expect(try LibSession.countOfNewlyCountingMembers(in: conf, memberIds: [removedId])).to(equal(1))
+                    expect(try LibSession.countOfNewlyCountingMembers(in: conf, memberIds: [existingId, removedId, newId]))
+                        .to(equal(2))
+                }
+            }
+            
+            // MARK: -- when determining how full a group is
+            context("when determining how full a group is") {
+                // MARK: ---- is nearly full only in the last fifth of the limit
+                it("is nearly full only in the last fifth of the limit") {
+                    expect(LibSession.GroupMemberLimit.capacity(total: 40, limit: 50)).to(equal(.normal))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 41, limit: 50)).to(equal(.nearlyFull))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 49, limit: 50)).to(equal(.nearlyFull))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 80, limit: 100)).to(equal(.normal))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 81, limit: 100)).to(equal(.nearlyFull))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 240, limit: 300)).to(equal(.normal))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 241, limit: 300)).to(equal(.nearlyFull))
+                }
+                
+                // MARK: ---- is full at or over the limit
+                it("is full at or over the limit") {
+                    expect(LibSession.GroupMemberLimit.capacity(total: 50, limit: 50)).to(equal(.full))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 127, limit: 50)).to(equal(.full))
+                    expect(LibSession.GroupMemberLimit.capacity(total: 0, limit: 0)).to(equal(.full))
+                }
+            }
         }
     }
 }
@@ -253,6 +448,50 @@ private extension LibSession.Config {
                 .groupInfo(let conf), .groupMembers(let conf):
                 return conf
             default: return nil
+        }
+    }
+}
+
+// MARK: - TestProof
+
+/// Builds Session Pro proofs signed by a test backend key, which is passed to libSession in place of the real one
+private enum TestProof {
+    static let tag: [UInt8] = [UInt8](repeating: 3, count: 32)
+    static let expiry: UInt64 = 1234567990
+    static let backend: KeyPair = keyPair(seed: 1)
+    static let rotating: KeyPair = keyPair(seed: 2)
+    
+    static func keyPair(seed: UInt8) -> KeyPair {
+        var seedBytes: [UInt8] = [UInt8](repeating: seed, count: 32)
+        var publicKey: [UInt8] = [UInt8](repeating: 0, count: 32)
+        var secretKey: [UInt8] = [UInt8](repeating: 0, count: 64)
+        _ = session_ed25519_key_pair_seed(&seedBytes, &publicKey, &secretKey)
+        
+        return KeyPair(publicKey: publicKey, secretKey: secretKey)
+    }
+    
+    
+    static func inputs(
+        proEnabled: Bool = true,
+        now: Int64 = 1234567890,
+        revocations: [RevocationItem] = []
+    ) -> LibSession.GroupMemberLimit.Inputs {
+        return LibSession.GroupMemberLimit.Inputs(
+            proEnabled: proEnabled,
+            nowTimestampSeconds: now,
+            revocations: revocations,
+            backendPubkey: backend.publicKey
+        )
+    }
+    
+    static func revocation(tag: [UInt8], effectiveTimestampSeconds: Int64) -> RevocationItem {
+        return tag.withUnsafeBufferPointer { buffer in
+            RevocationItem(
+                session_pro_backend_pro_revocation_item(
+                    revocation_tag: buffer.baseAddress,
+                    effective_ts: effectiveTimestampSeconds
+                )
+            )
         }
     }
 }

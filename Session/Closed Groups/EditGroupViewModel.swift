@@ -415,17 +415,6 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     ) {
         let contact: TypedTableAlias<Contact> = TypedTableAlias()
         let groupMember: TypedTableAlias<GroupMember> = TypedTableAlias()
-        let currentMemberIds: Set<String> = (tableData
-            .first(where: { $0.model == .members })?
-            .elements
-            .compactMap { item -> String? in
-                switch item.id {
-                    case .member(let profileId): return profileId
-                    default: return nil
-                }
-            })
-            .defaulting(to: [])
-            .asSet()
         
         self.transitionToScreen(
             SessionTableViewController(
@@ -453,11 +442,17 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                     ),
                     onSubmit: { [weak self] in
                         .callback { viewModel, selectedMemberInfo in
-                            let updatedMemberIds: Set<String> = currentMemberIds
-                                .inserting(contentsOf: selectedMemberInfo.map { $0.profileId }.asSet())
-                            
-                            guard updatedMemberIds.count <= LibSession.sizeMaxGroupMemberCount else {
-                                throw UserListError.error("groupAddMemberMaximum".localized())
+                            /// The picker can't refuse a selection past the limit, so this is checked again against the group's
+                            /// current state in case it changed while the picker was open
+                            if
+                                let latestStatus: LibSession.GroupMemberLimit = self?.currentMemberLimit(),
+                                !latestStatus.canAdd(selectedMemberInfo.count)
+                            {
+                                throw UserListError.error(
+                                    "groupMemberLimitReached"
+                                        .put(key: "limit", value: latestStatus.limit)
+                                        .localized()
+                                )
                             }
                             
                             // Adding members is an async process and after adding members we
@@ -505,8 +500,8 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
             .asSet()
         
         // Make sure inviting another member wouldn't hit the member limit
-        guard (currentMemberIds.count + 1) <= LibSession.sizeMaxGroupMemberCount else {
-            return showError("groupAddMemberMaximum".localized())
+        if let status: LibSession.GroupMemberLimit = currentMemberLimit(), !status.canAdd(1) {
+            return showError("groupMemberLimitReached".put(key: "limit", value: status.limit).localized())
         }
         
         self.transitionToScreen(
@@ -589,6 +584,17 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
             ),
             transitionType: .present
         )
+    }
+    
+    /// Returns the group's member count, member limit and Pro status, or `nil` if the group's configs aren't loaded
+    private func currentMemberLimit() -> LibSession.GroupMemberLimit? {
+        guard let groupSessionId: SessionId = try? SessionId(from: threadId) else { return nil }
+        
+        let inputs: LibSession.GroupMemberLimit.Inputs = LibSession.GroupMemberLimit.Inputs(using: dependencies)
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            cache.groupMemberLimit(groupSessionId: groupSessionId, inputs: inputs)
+        }
     }
     
     private func addMembers(

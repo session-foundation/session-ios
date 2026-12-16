@@ -23,6 +23,7 @@ public enum LibSessionError: Error, CustomStringConvertible {
     case foundMultipleSequenceNumbersWhenPushing
     case partialMultiConfigPushFailure
     case failedToSaveValueToConfig
+    case groupMemberLimitReached
     
     case libSessionError(String)
     
@@ -138,6 +139,7 @@ public enum LibSessionError: Error, CustomStringConvertible {
             case .foundMultipleSequenceNumbersWhenPushing: return "Found multiple sequence numbers when pushing (LibSessionError.foundMultipleSequenceNumbersWhenPushing)."
             case .partialMultiConfigPushFailure: return "Failed to push up part of a multi-part config (LibSessionError.partialMultiConfigPushFailure)."
             case .failedToSaveValueToConfig: return "Failed to push save value to config (LibSessionError.failedToSaveValueToConfig)."
+            case .groupMemberLimitReached: return "Adding the members would exceed the group's member limit (LibSessionError.groupMemberLimitReached)."
             
             case .libSessionError(let error): return "\(error)"
         }

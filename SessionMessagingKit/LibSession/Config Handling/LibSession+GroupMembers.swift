@@ -6,10 +6,191 @@ import SessionUtil
 import SessionNetworkingKit
 import SessionUtilitiesKit
 
-// MARK: - Size Restrictions
+// MARK: - Member Limits
 
 public extension LibSession {
-    static var sizeMaxGroupMemberCount: Int { 100 }
+    /// The most members a group can have while Session Pro is disabled
+    static var preProGroupMemberLimit: Int { Int(SESSION_PROTOCOL_PRE_PRO_GROUP_MEMBER_LIMIT) }
+    
+    /// The most members a group can have when Session Pro is enabled and none of its admins has a valid Pro proof stored in it
+    static var standardGroupMemberLimit: Int { Int(SESSION_PROTOCOL_STANDARD_GROUP_MEMBER_LIMIT) }
+    
+    /// The most members a group can have when at least one of its admins has a valid Pro proof stored in it
+    static var proGroupMemberLimit: Int { Int(SESSION_PROTOCOL_PRO_GROUP_MEMBER_LIMIT) }
+    
+    /// The size of a group, how many members it may have and whether it is Pro, as `groups_member_limit` reports them
+    struct GroupMemberLimit: Sendable, Equatable, Hashable {
+        /// How full a group would be, used to colour member counts and progress bars
+        public enum Capacity: Sendable, Equatable {
+            /// At most 80% of the limit is taken
+            case normal
+            
+            /// More than 80% of the limit is taken but there is still room
+            case nearlyFull
+            
+            /// The group is at or over its limit
+            case full
+        }
+        
+        /// The number of members that count toward the limit, which leaves out members marked for removal
+        public let count: Int
+        
+        /// The most members the group may have; a group can be over its limit (eg. after its last Pro admin's proof expired)
+        public let limit: Int
+        
+        /// Whether at least one admin has a valid Session Pro proof stored in the group, which is never the case while Session Pro is
+        /// disabled
+        public let isPro: Bool
+        
+        /// The last unix timestamp (in seconds) at which the group is still Pro, or `nil` if it isn't Pro
+        ///
+        /// The group stops being Pro at this point without any config change, so anything showing `isPro` needs to be refreshed
+        /// once it passes
+        public let proUntilTimestampSeconds: Int64?
+        
+        /// How many more members can be added before the group reaches its limit
+        public var room: Int { max(0, limit - count) }
+        
+        public init(count: Int, limit: Int, isPro: Bool, proUntilTimestampSeconds: Int64?) {
+            self.count = count
+            self.limit = limit
+            self.isPro = isPro
+            self.proUntilTimestampSeconds = proUntilTimestampSeconds
+        }
+        
+        /// libSession always gives the status for a client with Session Pro enabled, so while it is disabled the group gets the
+        /// pre-Pro limit and is never Pro; this is the one place that decides it for every caller
+        init(_ status: groups_member_limit_status, proEnabled: Bool) {
+            guard proEnabled else {
+                self.count = Int(status.count)
+                self.limit = LibSession.preProGroupMemberLimit
+                self.isPro = false
+                self.proUntilTimestampSeconds = nil
+                return
+            }
+            
+            self.count = Int(status.count)
+            self.limit = Int(status.limit)
+            self.isPro = status.pro
+            self.proUntilTimestampSeconds = (status.pro ? status.pro_until_ts : nil)
+        }
+        
+        /// Returns whether `n` more members can be added to the group without exceeding its limit
+        ///
+        /// `n` must count every session id that will count toward the limit after the addition but doesn't now (which includes
+        /// a member marked for removal who is being added back) and leave out members who already count.
+        public func canAdd(_ n: Int) -> Bool {
+            guard n >= 0 else { return true }
+            
+            var cStatus: groups_member_limit_status = groups_member_limit_status(
+                count: count,
+                limit: limit,
+                pro: isPro,
+                pro_until_ts: (proUntilTimestampSeconds ?? 0)
+            )
+            
+            return groups_member_limit_can_add(&cStatus, n)
+        }
+        
+        /// Returns how full the group would be with `total` members
+        public static func capacity(total: Int, limit: Int) -> Capacity {
+            guard limit > 0, total < limit else { return .full }
+            
+            /// Compared in whole numbers so that, for example, 40 of 50 is still `normal` and 41 of 50 is `nearlyFull`
+            return ((total * 5) > (limit * 4) ? .nearlyFull : .normal)
+        }
+        
+        /// The inputs to `groups_member_limit` which don't come from the group's configs
+        public struct Inputs: Sendable {
+            /// Whether Session Pro is enabled in this client, which libSession leaves to the caller
+            let proEnabled: Bool
+            let nowTimestampSeconds: Int64
+            let revocations: [RevocationItem]
+            let backendPubkey: [UInt8]
+            
+            public init(
+                proEnabled: Bool,
+                nowTimestampSeconds: Int64,
+                revocations: [RevocationItem],
+                backendPubkey: [UInt8]
+            ) {
+                self.proEnabled = proEnabled
+                self.nowTimestampSeconds = nowTimestampSeconds
+                self.revocations = revocations
+                self.backendPubkey = backendPubkey
+            }
+            
+            /// Reads the inputs from the current Pro state and the network-adjusted clock
+            ///
+            /// The revocation list only affects whether the group is Pro, which nothing shows while Session Pro is disabled, so the
+            /// `sessionProManager` is only consulted when it is enabled.
+            public init(using dependencies: Dependencies) {
+                self.proEnabled = dependencies[feature: .sessionProEnabled]
+                self.nowTimestampSeconds = (dependencies.networkOffsetTimestampMs() / 1000)
+                self.revocations = (!self.proEnabled ? [] :
+                    dependencies[singleton: .sessionProManager].revocationList
+                )
+                self.backendPubkey = Array(Data(hex: Network.SessionPro.edPublicKey(using: dependencies)))
+            }
+        }
+    }
+    
+    /// Returns the group's member count, member limit and Pro status, or `nil` if libSession rejected the inputs
+    static func groupMemberLimit(
+        info: UnsafeMutablePointer<config_object>?,
+        members: UnsafeMutablePointer<config_object>?,
+        inputs: GroupMemberLimit.Inputs
+    ) -> GroupMemberLimit? {
+        guard inputs.backendPubkey.count == 32 else { return nil }
+        
+        /// libSession reads each revocation tag through a pointer, so the tags are packed into one buffer which stays alive for the
+        /// whole call
+        let revocations: [RevocationItem] = inputs.revocations.filter { $0.revocationTag.count == 32 }
+        let tagBytes: [UInt8] = revocations.flatMap { $0.revocationTag }
+        var status: groups_member_limit_status = groups_member_limit_status()
+        
+        let succeeded: Bool = tagBytes.withUnsafeBufferPointer { tagBuffer in
+            var cRevocations: [session_pro_backend_pro_revocation_item] = revocations
+                .enumerated()
+                .map { index, item in
+                    session_pro_backend_pro_revocation_item(
+                        revocation_tag: tagBuffer.baseAddress.map { $0 + (index * 32) },
+                        effective_ts: Int64(clamping: item.effectiveTimestampSeconds)
+                    )
+                }
+            
+            return inputs.backendPubkey.withUnsafeBufferPointer { pubkeyBuffer in
+                groups_member_limit(
+                    info,
+                    members,
+                    inputs.nowTimestampSeconds,
+                    &cRevocations,
+                    cRevocations.count,
+                    pubkeyBuffer.baseAddress,
+                    &status
+                )
+            }
+        }
+        
+        guard succeeded else { return nil }
+        
+        return GroupMemberLimit(status, proEnabled: inputs.proEnabled)
+    }
+}
+
+public extension LibSessionCacheType {
+    /// Returns the member count, member limit and Pro status of a group whose configs are loaded, or `nil` if they aren't
+    func groupMemberLimit(
+        groupSessionId: SessionId,
+        inputs: LibSession.GroupMemberLimit.Inputs
+    ) -> LibSession.GroupMemberLimit? {
+        guard
+            case .groupInfo(let info) = config(for: .groupInfo, sessionId: groupSessionId),
+            case .groupMembers(let members) = config(for: .groupMembers, sessionId: groupSessionId)
+        else { return nil }
+        
+        return LibSession.groupMemberLimit(info: info, members: members, inputs: inputs)
+    }
 }
 
 // MARK: - Group Members Handling
@@ -226,10 +407,30 @@ internal extension LibSession {
         allowAccessToHistoricMessages: Bool,
         using dependencies: Dependencies
     ) throws {
+        let limitInputs: GroupMemberLimit.Inputs = GroupMemberLimit.Inputs(using: dependencies)
+        
         try dependencies.mutate(cache: .libSession) { cache in
             try cache.performAndPushChange(db, for: .groupMembers, sessionId: groupSessionId) { config in
                 guard case .groupMembers(let conf) = config else {
                     throw LibSessionError.invalidConfigObject(wanted: .groupMembers, got: config)
+                }
+                
+                /// The whole addition is refused if it doesn't fit, rather than adding as many as fit
+                ///
+                /// There is no status if the group's info config isn't loaded, and the addition isn't blocked on that
+                if
+                    let status: GroupMemberLimit = cache.groupMemberLimit(
+                        groupSessionId: groupSessionId,
+                        inputs: limitInputs
+                    ),
+                    !status.canAdd(
+                        try LibSession.countOfNewlyCountingMembers(
+                            in: conf,
+                            memberIds: members.map { $0.id }.asSet()
+                        )
+                    )
+                {
+                    throw LibSessionError.groupMemberLimitReached
                 }
                 
                 try members.forEach { memberId, profile in
@@ -472,6 +673,22 @@ internal extension LibSession {
             
             return member.supplement
         }
+    }
+    
+    /// Returns how many of `memberIds` would newly count toward the group's member limit if they were added, which is every id that
+    /// isn't a member yet and every member marked for removal
+    static func countOfNewlyCountingMembers(
+        in conf: UnsafeMutablePointer<config_object>?,
+        memberIds: Set<String>
+    ) throws -> Int {
+        return try memberIds.filter { memberId in
+            var cMemberId: [CChar] = try memberId.cString(using: .utf8) ?? { throw LibSessionError.invalidCConversion }()
+            var member: config_group_member = config_group_member()
+            
+            guard groups_members_get(conf, &member, &cMemberId) else { return true }
+            
+            return groups_members_get_status(conf, &member).isRemoveStatus
+        }.count
     }
     
     static func extractMembers(

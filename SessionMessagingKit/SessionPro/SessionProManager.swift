@@ -150,6 +150,7 @@ public actor SessionProManager: SessionProManagerType {
     
     nonisolated public var currentUserCurrentRotatingKeyPair: KeyPair? { syncState.rotatingKeyPair }
     nonisolated public var currentUserCurrentProState: SessionPro.State { syncState.state }
+    nonisolated public var revocationList: [RevocationItem] { syncState.revocationList }
     nonisolated public var isSessionProEnabled: Bool { syncState.isSessionProEnabled }
     /// Whether this device may currently *use* Pro features - the **access** question, as distinct from `state.status`,
     /// which is the **display** question ("what state is the plan in", driving the settings row and the expiry CTAs).
@@ -2372,6 +2373,8 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     nonisolated var characterLimit: Int { get }
     nonisolated var currentUserCurrentRotatingKeyPair: KeyPair? { get }
     nonisolated var currentUserCurrentProState: SessionPro.State { get }
+    /// The Session Pro revocation list as last fetched, including items whose `effectiveTimestampSeconds` hasn't been reached yet
+    nonisolated var revocationList: [RevocationItem] { get }
     
     nonisolated var state: AsyncStream<SessionPro.State> { get }
     

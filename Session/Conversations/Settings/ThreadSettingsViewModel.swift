@@ -842,7 +842,7 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                 title: SessionListScreenContent.TextInfo(
                                     "groupMembers".localized(),
                                     font: .Headings.H8
-                                )
+                                ),
                             )
                         ),
                         accessibility: Accessibility(
@@ -2607,4 +2607,3 @@ private extension ConversationInfoViewModel {
         }
     }
 }
-

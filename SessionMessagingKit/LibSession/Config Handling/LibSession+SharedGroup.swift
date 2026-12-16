@@ -138,6 +138,7 @@ internal extension LibSession {
                 try LibSessionError.throwIfNeeded(groupMembersConf)
             }
         
+
         // Now that the members have been loaded we need to trigger the initial key generation for the group
         var pushResult: UnsafePointer<UInt8>? = nil
         var pushResultLen: Int = 0

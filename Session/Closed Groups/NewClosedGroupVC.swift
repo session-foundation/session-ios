@@ -441,9 +441,14 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         guard selectedProfileIds.count >= 1 else {
             return showError(title: "groupCreateErrorNoMembers".localized())
         }
-        /// Minus one because we're going to include self later
-        guard selectedProfileIds.count < (LibSession.sizeMaxGroupMemberCount - 1) else {
-            return showError(title: "groupAddMemberMaximum".localized())
+        /// Plus one because the creator is a member as well
+        let limit: Int = (dependencies[feature: .sessionProEnabled] ?
+            LibSession.standardGroupMemberLimit :
+            LibSession.preProGroupMemberLimit
+        )
+        
+        guard (selectedProfileIds.count + 1) <= limit else {
+            return showError(title: "groupMemberLimitReached".put(key: "limit", value: limit).localized())
         }
         let selectedProfiles: [(String, Profile?)] = self.selectedProfileIds.map { id in
             (id, self.contacts.first { $0.profileId == id }?.profile)

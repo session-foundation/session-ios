@@ -532,3 +532,4 @@ public extension LibSession.Cache {
         return TimeInterval(groups_info_get_attach_delete_before(conf))
     }
 }
+
