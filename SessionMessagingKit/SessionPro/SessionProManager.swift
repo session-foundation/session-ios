@@ -92,6 +92,25 @@ public enum SessionPro {
 
             return retryDelaysSeconds[index]
         }
+
+        /// The least time between a proof request the user's action forces and any earlier proof request.
+        public static let forcedRequestIntervalSeconds: TimeInterval = 60
+
+        /// Returns whether a proof request that the user's action forces, outside the renewal loop's schedule, may be
+        /// sent at `now`.
+        ///
+        /// A forced request is spaced from every earlier request, the loop's included, so repeated taps cost at most one
+        /// request a minute. It also waits out a `rate_limited` backoff, because the backend has asked for exactly that.
+        public static func forcedRequestIsAllowed(
+            now: TimeInterval,
+            lastRequestAt: TimeInterval,
+            rateLimitedRetryAt: TimeInterval
+        ) -> Bool {
+            return (
+                now >= rateLimitedRetryAt &&
+                (now - lastRequestAt) >= forcedRequestIntervalSeconds
+            )
+        }
     }
 
     /// How a verified StoreKit transaction relates to the current Session account.
@@ -268,6 +287,17 @@ public actor SessionProManager: SessionProManagerType {
         stateStream.stream
             .map { $0.status == .active }
             .asAsyncStream()
+    }
+
+    /// Whether the user's plan reads active while this device holds no usable proof, so Pro features are refused even
+    /// though the user pays for them.
+    ///
+    /// This happens for a few seconds after a purchase or after a proof lapses while the app was closed, for as long as
+    /// proof requests fail, and on a device that has no proof during the grace window, where the renewal loop never asks
+    /// for one. A gate that refuses a feature in this state must explain that the Pro status is being checked rather
+    /// than offer Pro, which is what `explainProFeatureRefusal` does.
+    nonisolated public var currentUserIsAwaitingProof: Bool {
+        isSessionProEnabled && currentUserProPlanIsActive && !currentUserHasProAccess
     }
     
     // MARK: - Initialization
@@ -1141,6 +1171,35 @@ public actor SessionProManager: SessionProManagerType {
         let nextInterval: TimeInterval = proofAcquisitionInterval(haveValidProof: haveValidProof)
         armProofRenewalWake(afterSeconds: nextInterval)
         startProofGeneration(nowUnixTimestampSeconds: nowSeconds)
+    }
+
+    /// Requests a proof now, if the plan reads active and no usable proof is held, because the user has just been refused
+    /// a Pro feature for lack of one.
+    ///
+    /// The renewal loop runs first, and when a request is due it sends that request. Otherwise a request is sent anyway,
+    /// spaced by `SessionPro.ProofAcquisition.forcedRequestIsAllowed`. The loop alone is not enough because it can wait
+    /// up to its dark backoff cap before asking again, and because `pro_renewal_target` asks for nothing on a device
+    /// with no proof once the access expiry has passed, although the backend still issues proofs during the grace window.
+    /// The outcome is applied like any other proof response, so a refusal clears the state and a success grants access.
+    public func requestProofWhileAwaitingProof() async {
+        guard dependencies[singleton: .appContext].isMainApp else { return }
+
+        await reconcileProofRenewal()
+
+        let now: TimeInterval = TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000)
+
+        guard
+            currentUserIsAwaitingProof,
+            SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                now: now,
+                lastRequestAt: lastProofRequestAt,
+                rateLimitedRetryAt: rateLimitedRetryAt
+            )
+        else { return }
+
+        Log.info(.sessionPro, "Requesting a proof because a Pro feature was refused while the plan reads active.")
+        lastProofRequestAt = now
+        startProofGeneration(nowUnixTimestampSeconds: Int64(now))
     }
 
     /// The proof-acquisition spacing for the current pass — flat while covered, linear-with-cap while dark.
@@ -2805,6 +2864,7 @@ private final class SessionProManagerSyncState {
 
 public protocol SessionProManagerType: SessionProUIManagerType {
     nonisolated var characterLimit: Int { get }
+    nonisolated var currentUserIsAwaitingProof: Bool { get }
     nonisolated var currentUserCurrentRotatingKeyPair: KeyPair? { get }
     nonisolated var currentUserCurrentProState: SessionPro.State { get }
     
@@ -2837,6 +2897,7 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     ///   - forceLoadingState: Show the spinner even when the current state isn't an error. Orthogonal to
     ///   `immediate`.
     func refreshProState(immediate: Bool, forceLoadingState: Bool) async throws
+    func requestProofWhileAwaitingProof() async
     @MainActor func requestRefund(scene: UIWindowScene) async throws
     @MainActor func cancelPro(scene: UIWindowScene) async throws
     func renewingStoreSubscription() async -> (originatingPlatform: SessionProUI.ClientPlatform, isNonOriginatingAccount: Bool)?
@@ -2855,6 +2916,39 @@ public extension SessionProManagerType {
 
     func refreshProState(forceLoadingState: Bool) async throws {
         try await refreshProState(immediate: false, forceLoadingState: forceLoadingState)
+    }
+
+    /// Explains to the user why a Pro gate refused a feature, and returns what was shown.
+    ///
+    /// Every gate that refuses a feature for lack of Pro access calls this rather than `showSessionProCTAIfNeeded`, so
+    /// that a user whose plan reads active but whose proof has not arrived is treated the same everywhere. That user is
+    /// shown a toast saying that the Pro status is being checked, using `showToast`, and a proof is requested; they are
+    /// never offered Pro, and the refusal is never silent. Every other user gets the CTA for `variant`, with the same
+    /// rules as `showSessionProCTAIfNeeded`.
+    ///
+    /// `variant` must not be one of the variants that `showSessionProCTAIfNeeded` shows to a user whose plan reads
+    /// active, because those are not offers of Pro and would be replaced by the toast here.
+    @discardableResult @MainActor func explainProFeatureRefusal(
+        _ variant: ProCTAModal.Variant,
+        onConfirm: (() -> Void)? = nil,
+        onCancel: (() -> Void)? = nil,
+        presenting: ((UIViewController) -> Void)?,
+        showToast: @escaping @MainActor (String) -> Void
+    ) -> ProCTAOutcome {
+        guard !currentUserIsAwaitingProof else {
+            showToast("checkingProStatusContinue".localized())
+            Task { await self.requestProofWhileAwaitingProof() }
+            return .checkingProStatus
+        }
+
+        return showSessionProCTAIfNeeded(
+            variant,
+            dismissType: .recursive,
+            onConfirm: onConfirm,
+            onCancel: onCancel,
+            afterClosed: nil,
+            presenting: presenting
+        )
     }
 }
 

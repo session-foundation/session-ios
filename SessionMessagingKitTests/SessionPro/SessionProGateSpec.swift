@@ -725,6 +725,158 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a forced proof request
+        describe("a forced proof request") {
+            // MARK: -- is allowed a minute after the last request
+            it("is allowed a minute after the last request") {
+                expect(SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                    now: 1_000,
+                    lastRequestAt: 940,
+                    rateLimitedRetryAt: 0
+                )).to(beTrue())
+            }
+
+            // MARK: -- is refused within a minute of the last request
+            it("is refused within a minute of the last request") {
+                expect(SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                    now: 1_000,
+                    lastRequestAt: 941,
+                    rateLimitedRetryAt: 0
+                )).to(beFalse())
+            }
+
+            // MARK: -- is allowed when no request has been sent
+            it("is allowed when no request has been sent") {
+                expect(SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                    now: 1_000,
+                    lastRequestAt: -.greatestFiniteMagnitude,
+                    rateLimitedRetryAt: 0
+                )).to(beTrue())
+            }
+
+            // MARK: -- waits out a rate limited backoff
+            it("waits out a rate limited backoff") {
+                expect(SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                    now: 1_000,
+                    lastRequestAt: 0,
+                    rateLimitedRetryAt: 1_001
+                )).to(beFalse())
+                expect(SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                    now: 1_001,
+                    lastRequestAt: 0,
+                    rateLimitedRetryAt: 1_001
+                )).to(beTrue())
+            }
+        }
+
+        // MARK: - a refused Pro feature
+        describe("a refused Pro feature") {
+            @TestState var shown: ShownRecorder! = ShownRecorder()
+
+            func refuse() async -> ProCTAOutcome {
+                return await manager.explainProFeatureRefusal(
+                    .longerMessages(renew: false),
+                    presenting: { _ in shown.record("modal") },
+                    showToast: { text in shown.record(text) }
+                )
+            }
+
+            // MARK: -- when the plan reads active and no usable proof is held
+            context("when the plan reads active and no usable proof is held") {
+                beforeEach {
+                    dependencies[feature: .mockCurrentUserSessionProBackendStatus] = .simulate(.active)
+                    dependencies[feature: .mockCurrentUserSessionProProof] = .simulate(.none)
+                    createManager(sessionProEnabled: true)
+
+                    await expect(manager.currentUserProPlanIsActive).toEventually(beTrue(), timeout: .seconds(5))
+                }
+
+                // MARK: ---- reports that it is awaiting a proof
+                it("reports that it is awaiting a proof") {
+                    expect(manager.currentUserIsAwaitingProof).to(beTrue())
+                }
+
+                // MARK: ---- shows the checking toast instead of the CTA
+                it("shows the checking toast instead of the CTA") {
+                    let outcome: ProCTAOutcome = await refuse()
+
+                    expect(outcome).to(equal(.checkingProStatus))
+                    expect(shown.values).to(equal(["checkingProStatusContinue".localized()]))
+                }
+            }
+
+            // MARK: -- when the plan reads active and a usable proof is held
+            context("when the plan reads active and a usable proof is held") {
+                beforeEach {
+                    dependencies[feature: .mockCurrentUserSessionProBackendStatus] = .simulate(.active)
+                    dependencies[feature: .mockCurrentUserSessionProProof] = .simulate(.valid)
+                    createManager(sessionProEnabled: true)
+
+                    await expect(manager.currentUserProPlanIsActive).toEventually(beTrue(), timeout: .seconds(5))
+                }
+
+                // MARK: ---- reports that it is not awaiting a proof
+                it("reports that it is not awaiting a proof") {
+                    expect(manager.currentUserIsAwaitingProof).to(beFalse())
+                }
+
+                // MARK: ---- shows nothing
+                it("shows nothing") {
+                    let outcome: ProCTAOutcome = await refuse()
+
+                    expect(outcome).to(equal(.suppressedPlanActive))
+                    expect(shown.values).to(beEmpty())
+                }
+            }
+
+            // MARK: -- when the plan does not read active
+            context("when the plan does not read active") {
+                beforeEach {
+                    dependencies[feature: .mockCurrentUserSessionProBackendStatus] = .simulate(.expired)
+                    dependencies[feature: .mockCurrentUserSessionProProof] = .simulate(.none)
+                    createManager(sessionProEnabled: true)
+
+                    await expect(manager.currentUserCurrentProState.status)
+                        .toEventually(equal(.expired), timeout: .seconds(5))
+                }
+
+                // MARK: ---- reports that it is not awaiting a proof
+                it("reports that it is not awaiting a proof") {
+                    expect(manager.currentUserIsAwaitingProof).to(beFalse())
+                }
+
+                // MARK: ---- shows the CTA
+                it("shows the CTA") {
+                    let outcome: ProCTAOutcome = await refuse()
+
+                    expect(outcome).to(equal(.shown))
+                    expect(shown.values).to(equal(["modal"]))
+                }
+            }
+
+            // MARK: -- when Session Pro is disabled
+            context("when Session Pro is disabled") {
+                beforeEach {
+                    dependencies[feature: .mockCurrentUserSessionProBackendStatus] = .simulate(.active)
+                    dependencies[feature: .mockCurrentUserSessionProProof] = .simulate(.none)
+                    createManager(sessionProEnabled: false)
+                }
+
+                // MARK: ---- reports that it is not awaiting a proof
+                it("reports that it is not awaiting a proof") {
+                    expect(manager.currentUserIsAwaitingProof).to(beFalse())
+                }
+
+                // MARK: ---- shows nothing
+                it("shows nothing") {
+                    let outcome: ProCTAOutcome = await refuse()
+
+                    expect(outcome).to(equal(.suppressedProDisabled))
+                    expect(shown.values).to(beEmpty())
+                }
+            }
+        }
+
         // MARK: - a store-less payment provider
         describe("a store-less payment provider") {
             // MARK: -- names its platform from its translation and every other field by its slug
@@ -993,4 +1145,16 @@ private final class InitialisationFlag: @unchecked Sendable {
     var hasFinished: Bool { lock.withLock { _hasFinished } }
     
     func markFinished() { lock.withLock { _hasFinished = true } }
+}
+
+// MARK: - ShownRecorder
+
+/// Records what a refused Pro feature showed: the toast's text, or "modal" for a presented CTA.
+private final class ShownRecorder: @unchecked Sendable {
+    private let lock: NSLock = NSLock()
+    private var _values: [String] = []
+
+    var values: [String] { lock.withLock { _values } }
+
+    func record(_ value: String) { lock.withLock { _values.append(value) } }
 }
