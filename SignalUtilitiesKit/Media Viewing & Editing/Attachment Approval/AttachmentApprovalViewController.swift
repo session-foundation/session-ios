@@ -700,9 +700,21 @@ public class AttachmentApprovalViewController: UIPageViewController, UIPageViewC
         self.approvalDelegate?.attachmentApprovalDidCancel(self)
     }
     
+    @MainActor private func showToastAboveInput(_ text: String) {
+        let toastController: ToastController = ToastController(
+            text: text,
+            background: .backgroundSecondary
+        )
+        toastController.presentToastView(
+            fromBottomOfView: self.view,
+            inset: (snInputView.bounds.height + Values.largeSpacing),
+            duration: .milliseconds(2500)
+        )
+    }
+    
     @MainActor func showModalForMessagesExceedingCharacterLimit() {
         let manager: SessionProManagerType = dependencies[singleton: .sessionProManager]
-        let ctaOutcome: ProCTAOutcome = manager.showSessionProCTAIfNeeded(
+        let ctaOutcome: ProCTAOutcome = manager.explainProFeatureRefusal(
             .longerMessages(renew: (manager.currentUserCurrentProState.status == .expired)),
             onConfirm: { [weak self, manager] in
                 manager.showSessionProBottomSheetIfNeeded(
@@ -719,10 +731,13 @@ public class AttachmentApprovalViewController: UIPageViewController, UIPageViewC
             },
             presenting: { [weak self] modal in
                 self?.present(modal, animated: true)
+            },
+            showToast: { [weak self] text in
+                self?.showToastAboveInput(text)
             }
         )
         
-        guard ctaOutcome != .shown else { return }
+        guard ctaOutcome != .shown, ctaOutcome != .checkingProStatus else { return }
         
         let confirmationModal: ConfirmationModal = ConfirmationModal(
             info: ConfirmationModal.Info(
@@ -756,7 +771,7 @@ extension AttachmentApprovalViewController: InputViewDelegate {
     
     public func handleCharacterLimitLabelTapped() {
         let manager: SessionProManagerType = dependencies[singleton: .sessionProManager]
-        let ctaOutcome: ProCTAOutcome = manager.showSessionProCTAIfNeeded(
+        let ctaOutcome: ProCTAOutcome = manager.explainProFeatureRefusal(
             .longerMessages(renew: (manager.currentUserCurrentProState.status == .expired)),
             onConfirm: { [weak self, manager] in
                 manager.showSessionProBottomSheetIfNeeded(
@@ -773,10 +788,13 @@ extension AttachmentApprovalViewController: InputViewDelegate {
             },
             presenting: { [weak self] modal in
                 self?.present(modal, animated: true)
+            },
+            showToast: { [weak self] text in
+                self?.showToastAboveInput(text)
             }
         )
         
-        guard ctaOutcome != .shown else { return }
+        guard ctaOutcome != .shown, ctaOutcome != .checkingProStatus else { return }
         
         let numberOfCharactersLeft: Int = manager.numberOfCharactersLeft(
             for: snInputView.text.trimmingCharacters(in: .whitespacesAndNewlines)

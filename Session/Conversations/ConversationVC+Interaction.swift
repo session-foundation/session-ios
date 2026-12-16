@@ -573,7 +573,7 @@ extension ConversationVC:
     
     @MainActor func handleCharacterLimitLabelTapped() {
         let manager: SessionProManagerType = viewModel.dependencies[singleton: .sessionProManager]
-        let ctaOutcome: ProCTAOutcome = manager.showSessionProCTAIfNeeded(
+        let ctaOutcome: ProCTAOutcome = manager.explainProFeatureRefusal(
             .longerMessages(renew: (manager.currentUserCurrentProState.status == .expired)),
             onConfirm: { [weak self, manager] in
                 manager.showSessionProBottomSheetIfNeeded(
@@ -590,10 +590,13 @@ extension ConversationVC:
             },
             presenting: { [weak self] modal in
                 self?.present(modal, animated: true)
+            },
+            showToast: { [weak self] text in
+                self?.showToastAboveInput(text)
             }
         )
         
-        guard ctaOutcome != .shown else { return }
+        guard ctaOutcome != .shown, ctaOutcome != .checkingProStatus else { return }
         
         let numberOfCharactersLeft: Int = viewModel.dependencies[singleton: .sessionProManager].numberOfCharactersLeft(
             for: snInputView.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -622,6 +625,18 @@ extension ConversationVC:
             )
         )
         present(confirmationModal, animated: true, completion: nil)
+    }
+    
+    @MainActor private func showToastAboveInput(_ text: String) {
+        let toastController: ToastController = ToastController(
+            text: text,
+            background: .backgroundSecondary
+        )
+        toastController.presentToastView(
+            fromBottomOfView: self.view,
+            inset: (snInputView.bounds.height + Values.largeSpacing),
+            duration: .milliseconds(2500)
+        )
     }
     
     @MainActor func handleAttachmentButtonTapped() {
@@ -713,7 +728,7 @@ extension ConversationVC:
     
     @MainActor func showModalForMessagesExceedingCharacterLimit() {
         let manager: SessionProManagerType = viewModel.dependencies[singleton: .sessionProManager]
-        let ctaOutcome: ProCTAOutcome = manager.showSessionProCTAIfNeeded(
+        let ctaOutcome: ProCTAOutcome = manager.explainProFeatureRefusal(
             .longerMessages(renew: (manager.currentUserCurrentProState.status == .expired)),
             onConfirm: { [weak self, manager] in
                 manager.showSessionProBottomSheetIfNeeded(
@@ -730,10 +745,13 @@ extension ConversationVC:
             },
             presenting: { [weak self] modal in
                 self?.present(modal, animated: true)
+            },
+            showToast: { [weak self] text in
+                self?.showToastAboveInput(text)
             }
         )
         
-        guard ctaOutcome != .shown else { return }
+        guard ctaOutcome != .shown, ctaOutcome != .checkingProStatus else { return }
         
         let confirmationModal: ConfirmationModal = ConfirmationModal(
             info: ConfirmationModal.Info(
