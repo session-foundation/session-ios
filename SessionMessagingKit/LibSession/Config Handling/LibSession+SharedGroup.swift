@@ -56,6 +56,7 @@ internal extension LibSession {
         displayPictureUrl: String?,
         displayPictureEncryptionKey: Data?,
         members: [(id: String, profile: Profile?)],
+        adminProCredential: AdminProCredential? = nil,
         using dependencies: Dependencies
     ) throws -> CreatedGroupInfo {
         guard
@@ -112,31 +113,50 @@ internal extension LibSession {
             let profile: Profile?
         }
         
-        try members
+        func addMember(_ memberInfo: MemberInfo) throws {
+            var member: config_group_member = config_group_member()
+            member.set(\.session_id, to: memberInfo.id)
+            member.set(\.name, to: (memberInfo.profile?.name ?? ""))
+            member.set(\.admin, to: memberInfo.isAdmin)
+            member.set(\.invited, to: (memberInfo.isAdmin ? 0 : 1))  // Admins can't be in the invited state
+            
+            if
+                let picUrl: String = memberInfo.profile?.displayPictureUrl,
+                let picKey: Data = memberInfo.profile?.displayPictureEncryptionKey,
+                !picUrl.isEmpty,
+                picKey.count == DisplayPictureManager.encryptionKeySize
+            {
+                member.set(\.profile_pic.url, to: picUrl)
+                member.set(\.profile_pic.key, to: picKey)
+            }
+            
+            groups_members_set(groupMembersConf, &member)
+            try LibSessionError.throwIfNeeded(groupMembersConf)
+        }
+        
+        let otherMembers: Set<MemberInfo> = members
             .filter { $0.id != userSessionId.hexString }
             .map { id, profile in MemberInfo(id: id, isAdmin: false, profile: profile) }
-            .appending(MemberInfo(id: userSessionId.hexString, isAdmin: true, profile: currentUserProfile))
             .asSet()
-            .forEach { memberInfo in
-                var member: config_group_member = config_group_member()
-                member.set(\.session_id, to: memberInfo.id)
-                member.set(\.name, to: (memberInfo.profile?.name ?? ""))
-                member.set(\.admin, to: memberInfo.isAdmin)
-                member.set(\.invited, to: (memberInfo.isAdmin ? 0 : 1))  // Admins can't be in the invited state
-                
-                if
-                    let picUrl: String = memberInfo.profile?.displayPictureUrl,
-                    let picKey: Data = memberInfo.profile?.displayPictureEncryptionKey,
-                    !picUrl.isEmpty,
-                    picKey.count == DisplayPictureManager.encryptionKeySize
-                {
-                    member.set(\.profile_pic.url, to: picUrl)
-                    member.set(\.profile_pic.key, to: picKey)
-                }
-                
-                groups_members_set(groupMembersConf, &member)
-                try LibSessionError.throwIfNeeded(groupMembersConf)
-            }
+        
+        /// The creator is added and their proof stored before anyone else, because a proof only counts once its owner is an admin
+        /// of the group, and the limit has to be checked before the other members are added
+        try addMember(MemberInfo(id: userSessionId.hexString, isAdmin: true, profile: currentUserProfile))
+        
+        if let credential: AdminProCredential = adminProCredential {
+            try setAdminProProof(in: groupInfoConf, sessionId: userSessionId.hexString, credential: credential)
+        }
+        
+        guard
+            let status: GroupMemberLimit = groupMemberLimit(
+                info: groupInfoConf,
+                members: groupMembersConf,
+                inputs: GroupMemberLimit.Inputs(using: dependencies)
+            ),
+            status.canAdd(otherMembers.count)
+        else { throw LibSessionError.groupMemberLimitReached }
+        
+        try otherMembers.forEach { try addMember($0) }
         
 
         // Now that the members have been loaded we need to trigger the initial key generation for the group

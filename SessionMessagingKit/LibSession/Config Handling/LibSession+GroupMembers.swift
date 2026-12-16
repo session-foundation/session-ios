@@ -136,6 +136,40 @@ public extension LibSession {
             return .overLimit(over: ((count + selectedCount) - limit), room: room)
         }
         
+        /// Returns whether a creator gets a Pro group by selecting more members than a standard group allows
+        ///
+        /// A creator whose plan reads active but whose proof isn't usable yet (eg. while it is being fetched) counts too, so the
+        /// create screen doesn't change what it offers while the proof loads; creating the Pro group still waits for the proof.
+        private static func isProCreator(proEnabled: Bool, hasUsableProof: Bool, planIsActive: Bool) -> Bool {
+            return (proEnabled && (hasUsableProof || planIsActive))
+        }
+        
+        /// Returns the status a group created now with `selectedCount` other members would have
+        ///
+        /// A creator with Session Pro who selects more members than a standard group allows gets a Pro group, because their proof
+        /// is stored in it as it is created (see `MessageSender.createGroup`).
+        public static func forNewGroup(
+            selectedCount: Int,
+            proEnabled: Bool,
+            hasUsableProof: Bool,
+            planIsActive: Bool
+        ) -> GroupMemberLimit {
+            let standardLimit: Int = (proEnabled ? LibSession.standardGroupMemberLimit : LibSession.preProGroupMemberLimit)
+            
+            /// The creator is the group's first member
+            let isPro: Bool = (
+                isProCreator(proEnabled: proEnabled, hasUsableProof: hasUsableProof, planIsActive: planIsActive) &&
+                (1 + selectedCount) > standardLimit
+            )
+            
+            return GroupMemberLimit(
+                count: 1,
+                limit: (isPro ? LibSession.proGroupMemberLimit : standardLimit),
+                isPro: isPro,
+                proUntilTimestampSeconds: nil
+            )
+        }
+        
         /// Returns whether buying or renewing Session Pro would raise this group's limit for the current user
         ///
         /// Upgrading a group needs an admin, and an upsell must never be shown to someone whose plan already reads active (even if
@@ -147,6 +181,42 @@ public extension LibSession {
                 !planIsActive &&
                 limit < LibSession.proGroupMemberLimit
             )
+        }
+        
+        /// The line of small text shown above the create button for a creator with Session Pro
+        public enum NewGroupProNote: Sendable, Equatable {
+            /// The group would be a standard one, so the creator is told that selecting more than `limit` members makes it Pro
+            case hint(limit: Int)
+            
+            /// The group would be Pro, so the creator is told that its members will see that they have Session Pro
+            case visibility
+        }
+        
+        /// Returns the note shown above the create button for a group created now with `selectedCount` other members, or `nil`
+        /// if there is none
+        ///
+        /// Only a creator who would get a Pro group past the standard limit sees a note, and only while the selection can be
+        /// created (an over-limit selection already explains itself on the disabled button).
+        public static func noteForNewGroup(
+            selectedCount: Int,
+            proEnabled: Bool,
+            hasUsableProof: Bool,
+            planIsActive: Bool
+        ) -> NewGroupProNote? {
+            guard isProCreator(proEnabled: proEnabled, hasUsableProof: hasUsableProof, planIsActive: planIsActive) else {
+                return nil
+            }
+            
+            let status: GroupMemberLimit = forNewGroup(
+                selectedCount: selectedCount,
+                proEnabled: proEnabled,
+                hasUsableProof: hasUsableProof,
+                planIsActive: planIsActive
+            )
+            
+            guard status.canAdd(selectedCount) else { return nil }
+            
+            return (status.isPro ? .visibility : .hint(limit: status.limit))
         }
         
         /// The inputs to `groups_member_limit` which don't come from the group's configs

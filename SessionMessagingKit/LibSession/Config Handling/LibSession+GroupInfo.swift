@@ -533,3 +533,71 @@ public extension LibSession.Cache {
     }
 }
 
+// MARK: - Admin Pro Proofs
+
+public extension LibSession {
+    /// The current user's Session Pro proof together with the private half of its rotating key, which is what an admin needs to
+    /// store their proof in a group
+    struct AdminProCredential: Sendable, Equatable {
+        public let proof: Network.SessionPro.ProProof
+        let rotatingSecretKey: [UInt8]
+        
+        public init?(proof: Network.SessionPro.ProProof?, rotatingKeyPair: KeyPair?) {
+            /// The group entry carries a signature by the rotating key, so a key pair which doesn't belong to the proof would store an
+            /// entry that every device rejects
+            guard
+                let proof: Network.SessionPro.ProProof = proof,
+                let rotatingKeyPair: KeyPair = rotatingKeyPair,
+                rotatingKeyPair.secretKey.count == 64,
+                rotatingKeyPair.publicKey == proof.rotatingPubkey
+            else { return nil }
+            
+            self.proof = proof
+            self.rotatingSecretKey = rotatingKeyPair.secretKey
+        }
+        
+        /// Returns the current user's credential, or `nil` unless they currently have access to Session Pro through a valid proof
+        public static func current(using dependencies: Dependencies) -> AdminProCredential? {
+            let manager: SessionProManagerType = dependencies[singleton: .sessionProManager]
+            
+            guard manager.currentUserHasProAccess else { return nil }
+            
+            return AdminProCredential(
+                proof: manager.currentUserCurrentProState.proof,
+                rotatingKeyPair: manager.currentUserCurrentRotatingKeyPair
+            )
+        }
+    }
+    
+    /// Returns the proof stored in the group's info config for `sessionId`, without verifying it
+    static func storedAdminProProof(
+        in conf: UnsafeMutablePointer<config_object>?,
+        sessionId: String
+    ) -> Network.SessionPro.ProProof? {
+        guard var cSessionId: [CChar] = sessionId.cString(using: .utf8) else { return nil }
+        
+        var entry: groups_info_admin_pro_proof = groups_info_admin_pro_proof()
+        
+        guard groups_info_get_admin_pro_proof(conf, &cSessionId, &entry) else { return nil }
+        
+        return Network.SessionPro.ProProof(entry.proof)
+    }
+    
+    /// Stores `credential` as the proof for `sessionId` in the group's info config
+    ///
+    /// libSession leaves the config unchanged when the stored entry is identical, so this doesn't cause a push in that case.
+    static func setAdminProProof(
+        in conf: UnsafeMutablePointer<config_object>?,
+        sessionId: String,
+        credential: AdminProCredential
+    ) throws {
+        var cSessionId: [CChar] = try sessionId.cString(using: .utf8) ?? { throw LibSessionError.invalidCConversion }()
+        var cProof: session_protocol_pro_proof = credential.proof.libSessionValue
+        var rotatingSecretKey: [UInt8] = credential.rotatingSecretKey
+        
+        guard groups_info_set_admin_pro_proof(conf, &cSessionId, &cProof, &rotatingSecretKey) else {
+            throw (LibSessionError(conf) ?? LibSessionError.failedToSaveValueToConfig)
+        }
+    }
+    
+}

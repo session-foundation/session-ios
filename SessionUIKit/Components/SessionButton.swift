@@ -150,6 +150,18 @@ public final class SessionButton: UIButton {
         updateInlineImageTitle()
     }
     
+    /// Returns the frame of the inline image in the coordinate space of `view`, or `nil` while the title has none
+    ///
+    /// The image is drawn as part of the title, so this is what lets something else sit on top of it (eg. an accessibility element
+    /// for the image alone, as the button is a single element).
+    public func inlineImageFrame(in view: UIView) -> CGRect? {
+        guard inlineImageTitle != nil, let titleLabel: UILabel = titleLabel else { return nil }
+        
+        layoutIfNeeded()
+        
+        return titleLabel.firstAttachmentFrame().map { titleLabel.convert($0, to: view) }
+    }
+    
     /// An attributed title ignores the title colour, so it is rebuilt whenever the title colour changes (including theme changes)
     public override func setTitleColor(_ color: UIColor?, for state: UIControl.State) {
         super.setTitleColor(color, for: state)
