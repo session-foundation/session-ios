@@ -1223,6 +1223,10 @@ public actor SessionProManager: SessionProManagerType {
         /// (and if the winning proof was an existing longer one, the rotating key matches it). It deliberately does
         /// not carry `E`/`G`/`A` any more, which is why they are written explicitly above.
         await updateWithLatestFromUserConfig()
+        
+        /// Groups this user has upgraded hold a copy of their proof, which has to follow the renewal or the group stops being Pro
+        /// when the old proof expires
+        await LibSession.refreshAdminProProofsIfNeeded(using: dependencies)
 
         /// First-ever proof: turn the pro badge on. It is off by default because being visible as a subscriber is
         /// the user's own choice, which is also why the condition is "has never held Pro" rather than "holds Pro

@@ -608,4 +608,122 @@ public extension LibSession {
         }
     }
     
+    /// Returns whether an admin's stored proof should be replaced by `current`
+    ///
+    /// Only an entry which already exists is refreshed: storing a proof shows every member that the admin has Session Pro, so the
+    /// first entry is only ever written by an explicit upgrade.
+    static func adminProProofNeedsRefresh(
+        stored: Network.SessionPro.ProProof?,
+        current: Network.SessionPro.ProProof
+    ) -> Bool {
+        guard let stored: Network.SessionPro.ProProof = stored else { return false }
+        
+        return (stored != current)
+    }
+    
+    /// Returns the groups among `groupSessionIds` where the current user is an admin and has stored a proof other than `credential`
+    static func groupsNeedingAdminProProofRefresh(
+        groupSessionIds: Set<SessionId>,
+        credential: AdminProCredential,
+        using dependencies: Dependencies
+    ) -> Set<SessionId> {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            groupSessionIds.filter { groupSessionId in
+                guard
+                    groupSessionId.prefix == .group,
+                    cache.isAdmin(groupSessionId: groupSessionId),
+                    case .groupInfo(let conf) = cache.config(for: .groupInfo, sessionId: groupSessionId)
+                else { return false }
+                
+                return adminProProofNeedsRefresh(
+                    stored: storedAdminProProof(in: conf, sessionId: userSessionId.hexString),
+                    current: credential.proof
+                )
+            }
+        }
+    }
+    
+    /// Replaces the current user's proof in each of the given groups, which should come from `groupsNeedingAdminProProofRefresh`
+    ///
+    /// This is an info config change only, so no rekey is needed.
+    static func refreshAdminProProofs(
+        _ db: ObservingDatabase,
+        groupSessionIds: Set<SessionId>,
+        credential: AdminProCredential,
+        using dependencies: Dependencies
+    ) {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        groupSessionIds.forEach { groupSessionId in
+            do {
+                try dependencies.mutate(cache: .libSession) { cache in
+                    try cache.performAndPushChange(db, for: .groupInfo, sessionId: groupSessionId) { config in
+                        guard case .groupInfo(let conf) = config else {
+                            throw LibSessionError.invalidConfigObject(wanted: .groupInfo, got: config)
+                        }
+                        
+                        try setAdminProProof(in: conf, sessionId: userSessionId.hexString, credential: credential)
+                    }
+                }
+                
+                db.addConversationEvent(
+                    id: groupSessionId.hexString,
+                    variant: .group,
+                    type: .updated(.proStatus)
+                )
+            }
+            catch {
+                Log.warn(.libSession, "Failed to refresh admin Pro proof in \(groupSessionId.hexString) due to error: \(error)")
+            }
+        }
+    }
+    
+    /// Refreshes the current user's proof in the given groups (or every group they administer if `nil`) where they have already
+    /// stored a different one
+    ///
+    /// This is called when the user's own proof is renewed, and as a catch-up when a group's config TTLs are extended, so an
+    /// upgraded group stays Pro for as long as the admin does.
+    static func refreshAdminProProofsIfNeeded(
+        groupSessionIds: Set<SessionId>? = nil,
+        using dependencies: Dependencies
+    ) async {
+        guard
+            dependencies[feature: .sessionProEnabled],
+            let credential: AdminProCredential = AdminProCredential.current(using: dependencies)
+        else { return }
+        
+        do {
+            let candidateIds: Set<SessionId> = try await {
+                if let groupSessionIds: Set<SessionId> = groupSessionIds { return groupSessionIds }
+                
+                return try await dependencies[singleton: .storage].read { db in
+                    try ClosedGroup
+                        .filter(ClosedGroup.Columns.groupIdentityPrivateKey != nil)
+                        .select(.threadId)
+                        .asRequest(of: String.self)
+                        .fetchSet(db)
+                        .compactMap { try? SessionId(from: $0) }
+                        .asSet()
+                }
+            }()
+            
+            /// Most polls have nothing to refresh, so the check happens before opening a write transaction
+            let targetIds: Set<SessionId> = groupsNeedingAdminProProofRefresh(
+                groupSessionIds: candidateIds,
+                credential: credential,
+                using: dependencies
+            )
+            
+            guard !targetIds.isEmpty else { return }
+            
+            try await dependencies[singleton: .storage].write { db in
+                refreshAdminProProofs(db, groupSessionIds: targetIds, credential: credential, using: dependencies)
+            }
+        }
+        catch {
+            Log.warn(.libSession, "Failed to refresh admin Pro proofs due to error: \(error)")
+        }
+    }
 }

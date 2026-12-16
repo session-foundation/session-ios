@@ -68,6 +68,16 @@ extension SwarmPollerType {
         let outcome: (result: PollResult<PollResponse>, detection: ConfigRecovery.DetectionReport, pollToken: ConfigRecovery.PollToken, sentConfigTtlExtension: Bool, configLeftForJob: Bool) = try await performPoll(
             forceSynchronousProcessing: forceSynchronousProcessing
         )
+        
+        /// An admin's proof stored in a group expires with the proof itself, so the hourly poll which extends the group's config TTLs
+        /// also catches up any proof which was renewed while this device wasn't running (eg. on another of the user's devices)
+        if
+            outcome.sentConfigTtlExtension,
+            let groupSessionId: SessionId = try? SessionId(from: destination.target),
+            groupSessionId.prefix == .group
+        {
+            await LibSession.refreshAdminProProofsIfNeeded(groupSessionIds: [groupSessionId], using: dependencies)
+        }
 
         /// Both consumers are handed this poll's detection explicitly rather than reading it back out of a cache
         ///

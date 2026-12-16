@@ -941,6 +941,82 @@ class LibSessionGroupMembersSpec: AsyncSpec {
                     ).to(equal(credential.proof))
                 }
             }
+            
+            // MARK: -- when refreshing an admin's proof
+            context("when refreshing an admin's proof") {
+                @TestState var oldCredential: LibSession.AdminProCredential! = TestProof.credential()
+                @TestState var newCredential: LibSession.AdminProCredential! = TestProof.credential(expiry: 1234569990)
+                
+                beforeEach {
+                    try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(true)
+                }
+                
+                // MARK: ---- never adds a proof the admin hasn't stored
+                it("never adds a proof the admin hasn't stored") {
+                    expect(LibSession.adminProProofNeedsRefresh(stored: nil, current: newCredential.proof)).to(beFalse())
+                    expect(
+                        LibSession.groupsNeedingAdminProProofRefresh(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            credential: newCredential,
+                            using: dependencies
+                        )
+                    ).to(beEmpty())
+                }
+                
+                // MARK: ---- does nothing when the stored proof is current
+                it("does nothing when the stored proof is current") {
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: newCredential
+                    )
+                    
+                    expect(LibSession.adminProProofNeedsRefresh(stored: newCredential.proof, current: newCredential.proof))
+                        .to(beFalse())
+                    expect(
+                        LibSession.groupsNeedingAdminProProofRefresh(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            credential: newCredential,
+                            using: dependencies
+                        )
+                    ).to(beEmpty())
+                }
+                
+                // MARK: ---- replaces a stored proof which differs
+                it("replaces a stored proof which differs") {
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: oldCredential
+                    )
+                    
+                    expect(
+                        LibSession.groupsNeedingAdminProProofRefresh(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            credential: newCredential,
+                            using: dependencies
+                        )
+                    ).to(equal([createGroupOutput.groupSessionId]))
+                }
+                
+                // MARK: ---- skips groups where the user isn't an admin
+                it("skips groups where the user isn't an admin") {
+                    try await mockLibSessionCache.when { $0.isAdmin(groupSessionId: .any) }.thenReturn(false)
+                    try LibSession.setAdminProProof(
+                        in: createGroupOutput.groupState[.groupInfo]?.conf,
+                        sessionId: "05\(TestConstants.publicKey)",
+                        credential: oldCredential
+                    )
+                    
+                    expect(
+                        LibSession.groupsNeedingAdminProProofRefresh(
+                            groupSessionIds: [createGroupOutput.groupSessionId],
+                            credential: newCredential,
+                            using: dependencies
+                        )
+                    ).to(beEmpty())
+                }
+            }
         }
     }
 }
