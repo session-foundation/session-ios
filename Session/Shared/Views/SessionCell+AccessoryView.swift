@@ -712,8 +712,6 @@ extension SessionCell {
                 let radioView: UIView = radioBorderView.subviews.first
             else { return }
             
-            label.pin(to: self)
-            
             label.pin(.top, to: .top, of: self)
             label.pin(.leading, to: .leading, of: self, withInset: Values.smallSpacing)
             label.pin(.trailing, to: .leading, of: radioBorderView, withInset: -Values.smallSpacing)
