@@ -96,7 +96,9 @@ public class DonationsManager {
         else { return }
         
         /// Don't show the modal if the app has been installed for less than 7 days
-        guard dependencies.dateNow.timeIntervalSince(appInstallationDate) > DonationsManager.appInstallAppearanceDelay else { return }
+        guard dependencies.dateNow.timeIntervalSince(dependencies.appInstallationDate) > DonationsManager.appInstallAppearanceDelay else {
+            return
+        }
         
         /// Ensure there are still automatic appearances remaining
         let appearanceCount: Int = dependencies[defaults: .standard, key: .donationsCTAModalAppearanceCount]
@@ -273,23 +275,12 @@ public class DonationsManager {
     
     // MARK: - Internal Functions
     
-    private var appInstallationDate: Date {
-        if dependencies.hasSet(feature: .customFirstInstallDateTime) {
-            return Date(timeIntervalSince1970: dependencies[feature: .customFirstInstallDateTime])
-        }
-        
-        let attributes: [FileAttributeKey: Any]? = try? dependencies[singleton: .fileManager]
-            .attributesOfItem(atPath: dependencies[singleton: .fileManager].documentsDirectoryPath)
-        
-        return (attributes?[.creationDate] as? Date ?? Date.distantPast)
-    }
-    
     /// Schedules the Interfold announcement if it is due and returns whether it was scheduled
     @MainActor private func scheduleInterfoldAnnouncementIfDue() -> Bool {
         guard
             DonationsManager.shouldShowInterfoldAnnouncement(
                 now: dependencies.dateNow,
-                appInstallationDate: appInstallationDate,
+                appInstallationDate: dependencies.appInstallationDate,
                 hasShown: dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement]
             )
         else { return false }

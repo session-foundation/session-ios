@@ -534,7 +534,8 @@ public class HomeViewModel: NavigatableStateHolder {
         else if
             HomeViewModel.shouldRequestAppReview(
                 hasReachedSentMessageThreshold: hasReachedAppReviewThreshold,
-                hasRequestedAppReview: hasRequestedAppReview
+                hasRequestedAppReview: hasRequestedAppReview,
+                using: dependencies
             )
         {
             hasPendingAppReviewRequest = true
@@ -651,17 +652,20 @@ public class HomeViewModel: NavigatableStateHolder {
         Task { await showSessionProCTAIfNeeded() }
     }
 
+    /// The time the app must have been installed for before the app review prompt is requested
+    static let appReviewMinimumInstallAge: TimeInterval = (7 * 24 * 60 * 60)
+    
     /// Returns whether the system app review prompt should be requested. The prompt is requested at most once per install, and only
-    /// once the user has sent enough messages to be using the app rather than trying it out. It does not depend on any particular
-    /// action, so this is checked on every update
+    /// once the user has sent enough messages and has had the app installed long enough to be using it rather than trying it out.
+    /// It does not depend on any particular action, so this is checked on every update
     static func shouldRequestAppReview(
         hasReachedSentMessageThreshold: Bool,
-        hasRequestedAppReview: Bool
+        hasRequestedAppReview: Bool,
+        using dependencies: Dependencies
     ) -> Bool {
-        return (
-            !hasRequestedAppReview &&
-            hasReachedSentMessageThreshold
-        )
+        guard !hasRequestedAppReview && hasReachedSentMessageThreshold else { return false }
+        
+        return (dependencies.dateNow.timeIntervalSince(dependencies.appInstallationDate) >= appReviewMinimumInstallAge)
     }
     
     /// Requests the system app review prompt
