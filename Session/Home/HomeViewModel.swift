@@ -643,11 +643,14 @@ public class HomeViewModel: NavigatableStateHolder {
         willShowCameraPermissionReminder()
     }
     
-    /// Starts the automatic prompts for the app returning to the foreground while Home is the front-most screen
+    /// Starts a new foreground for the automatic prompts and, if Home is the front-most screen, a new appearance of Home
     ///
-    /// Home does not get `viewDidAppear` in that case, but it counts as an appearance for the prompts. The app review prompt is
-    /// left for the next `viewDidAppear`, because it has only ever been requested when Home appears on screen
+    /// Home does not get `viewDidAppear` when the app returns to the foreground with Home on screen, but that counts as an
+    /// appearance for the prompts. The app review prompt is left for the next `viewDidAppear`, because it has only ever been
+    /// requested when Home appears on screen
     @MainActor func homeDidReturnToForeground() {
+        promptArbiter.appWillEnterForeground()
+        
         guard dependencies[singleton: .appContext].frontMostViewController is HomeVC else { return }
         
         homeDidAppear(considersAppReview: false)

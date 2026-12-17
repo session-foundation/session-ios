@@ -195,13 +195,42 @@ class HomePromptArbiterSpec: AsyncSpec {
                     await expect { await donationsEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                 }
 
-                // MARK: ---- gives the next appearance to the donations CTA
-                it("gives the next appearance to the donations CTA") {
+                // MARK: ---- gives an appearance in the next foreground to the donations CTA
+                it("gives an appearance in the next foreground to the donations CTA") {
                     await expect { await appear(proState: renewingProState()) }.to(equal(.interfoldAnnouncement))
                     try await interfoldAnnouncement(hasShown: true)
+                    await arbiter.appWillEnterForeground()
 
                     await expect { await appear(proState: renewingProState()) }.to(equal(.donationsCTA))
                     await expect { await donationsEvents.count }.toEventually(equal(1), timeout: .seconds(3))
+                }
+
+                // MARK: ---- does not give a later appearance in the same foreground to the donations CTA
+                it("does not give a later appearance in the same foreground to the donations CTA") {
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.interfoldAnnouncement))
+                    try await interfoldAnnouncement(hasShown: true)
+
+                    await expect { await appear(proState: renewingProState()) }.to(beNil())
+                    await expect { await donationsEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
+                }
+            }
+
+            // MARK: -- when the donations CTA is due again in the same foreground
+            context("when the donations CTA is due again in the same foreground") {
+                beforeEach {
+                    try await interfoldAnnouncement(hasShown: true)
+                    donationsCTADue()
+                }
+
+                // MARK: ---- does not schedule it a second time until the next foreground
+                it("does not schedule it a second time until the next foreground") {
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.donationsCTA))
+                    await expect { await donationsEvents.count }.toEventually(equal(1), timeout: .seconds(3))
+
+                    await expect { await appear(proState: renewingProState()) }.to(beNil())
+                    await arbiter.appWillEnterForeground()
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.donationsCTA))
+                    await expect { await donationsEvents.count }.toEventually(equal(2), timeout: .seconds(3))
                 }
             }
 
