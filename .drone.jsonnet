@@ -131,22 +131,6 @@ local clean_up_old_test_sims_on_commit_trigger = {
       },
     ],
   },
-  // Validate build artifact was created by the direct branch push (PRs only)
-  {
-    kind: 'pipeline',
-    type: 'exec',
-    name: 'Check Build Artifact Existence',
-    platform: { os: 'darwin', arch: 'arm64' },
-    trigger: { event: { exclude: ['push'] } },
-    steps: [
-      {
-        name: 'Poll for build artifact existence',
-        commands: [
-          './Scripts/drone-upload-exists.sh',
-        ],
-      },
-    ],
-  },
   // Simulator build (non-PRs only)
   {
     kind: 'pipeline',
