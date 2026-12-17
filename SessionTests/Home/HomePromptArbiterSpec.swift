@@ -1,6 +1,6 @@
 // Copyright © 2026 Session Technology Foundation. All rights reserved.
 
-import Foundation
+import UIKit
 import Quick
 import Nimble
 import SessionUtilitiesKit
@@ -430,6 +430,51 @@ class HomePromptArbiterSpec: AsyncSpec {
                 }
             }
 
+            // MARK: -- when checking whether Home can present a prompt
+            context("when checking whether Home can present a prompt") {
+                @TestState var mockAppContext: MockAppContext! = .create(using: dependencies)
+
+                beforeEach {
+                    dependencies.set(singleton: .appContext, to: mockAppContext)
+                }
+
+                func canPresentPrompt(frontMost viewController: UIViewController?) async throws -> Bool {
+                    try await mockAppContext.when { await $0.frontMostViewController }.thenReturn(viewController)
+
+                    return await HomePromptArbiter.canPresentPrompt(homeType: StubHomeViewController.self, using: dependencies)
+                }
+
+                // MARK: ---- can when Home is the front-most screen with nothing presented over it
+                it("can when Home is the front-most screen with nothing presented over it") {
+                    let home: StubHomeViewController = await MainActor.run { StubHomeViewController() }
+
+                    await expect { try await canPresentPrompt(frontMost: home) }.to(beTrue())
+                }
+
+                // MARK: ---- cannot when something is presented over Home
+                it("cannot when something is presented over Home") {
+                    let home: StubHomeViewController = await MainActor.run {
+                        let home: StubHomeViewController = StubHomeViewController()
+                        home.stubbedPresentedViewController = UIViewController()
+                        return home
+                    }
+
+                    await expect { try await canPresentPrompt(frontMost: home) }.to(beFalse())
+                }
+
+                // MARK: ---- cannot when another screen is in front of Home
+                it("cannot when another screen is in front of Home") {
+                    let otherScreen: UIViewController = await MainActor.run { UIViewController() }
+
+                    await expect { try await canPresentPrompt(frontMost: otherScreen) }.to(beFalse())
+                }
+
+                // MARK: ---- cannot when there is no front-most screen
+                it("cannot when there is no front-most screen") {
+                    await expect { try await canPresentPrompt(frontMost: nil) }.to(beFalse())
+                }
+            }
+
             // MARK: -- when Session Pro is disabled
             context("when Session Pro is disabled") {
                 beforeEach {
@@ -469,6 +514,15 @@ class HomePromptArbiterSpec: AsyncSpec {
             }
         }
     }
+}
+
+// MARK: - StubHomeViewController
+
+/// Stands in for `HomeVC`, which needs far more set up than these specs provide, and lets a spec say what is presented over it
+private final class StubHomeViewController: UIViewController {
+    var stubbedPresentedViewController: UIViewController?
+
+    override var presentedViewController: UIViewController? { stubbedPresentedViewController }
 }
 
 // MARK: - PromptEventCounter

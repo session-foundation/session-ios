@@ -884,10 +884,14 @@ public class HomeViewModel: NavigatableStateHolder {
                 self?.transitionToScreen(viewController)
             },
             presenting: { [weak self, dependencies] modal in
-                /// The CTA can be confirmed while another automatic prompt is open. It is then held back rather than stacked
-                /// on top, and its flags are not written, so that it is still due when that prompt closes or on the next
-                /// appearance
-                guard let self, self.promptArbiter.claim(.proExpiryCTA) else { return }
+                /// The CTA can be confirmed while another automatic prompt is open, or after another screen has been opened
+                /// over Home. It is then held back rather than shown over it, and its flags are not written, so that it is
+                /// still due when that prompt closes or on the next appearance
+                guard
+                    let self,
+                    HomePromptArbiter.canPresentPrompt(using: dependencies),
+                    self.promptArbiter.claim(.proExpiryCTA)
+                else { return }
                 
                 switch info.variant {
                     case .expiring(timeLeft: .some):

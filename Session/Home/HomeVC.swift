@@ -476,19 +476,30 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
                 emptyStateStackView.isHidden = true
         }
         
-        // If we should show the `showDonationsCTAModal` then do so
-        if state.showDonationsCTAModal {
-            viewModel.dependencies[singleton: .donationsManager].presentDonationsCTAModal(
-                in: self,
-                afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.donationsCTA) }
-            )
-        }
-        
-        if state.showInterfoldAnnouncementModal {
-            viewModel.dependencies[singleton: .donationsManager].presentInterfoldAnnouncementModal(
-                in: self,
-                afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.interfoldAnnouncement) }
-            )
+        /// The donations CTA and the Interfold announcement are presented a second after they were scheduled, and another
+        /// screen can have been opened over Home in that time. Neither is presented then, and the announcement, which is
+        /// recorded as shown when it is scheduled, is made due again. Scheduling used up this foreground's turn for either of
+        /// them, so each is decided again in a later foreground
+        if state.showDonationsCTAModal || state.showInterfoldAnnouncementModal {
+            let donationsManager: DonationsManager = viewModel.dependencies[singleton: .donationsManager]
+            let canPresentPrompt: Bool = HomePromptArbiter.canPresentPrompt(using: viewModel.dependencies)
+            
+            if state.showDonationsCTAModal && canPresentPrompt {
+                donationsManager.presentDonationsCTAModal(
+                    in: self,
+                    afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.donationsCTA) }
+                )
+            }
+            
+            if state.showInterfoldAnnouncementModal && canPresentPrompt {
+                donationsManager.presentInterfoldAnnouncementModal(
+                    in: self,
+                    afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.interfoldAnnouncement) }
+                )
+            }
+            else if state.showInterfoldAnnouncementModal {
+                donationsManager.interfoldAnnouncementWasNotPresented()
+            }
         }
         
         // If we are still loading then don't try to load the table content (it'll be empty and we

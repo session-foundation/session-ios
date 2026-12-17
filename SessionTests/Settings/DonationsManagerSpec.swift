@@ -297,6 +297,31 @@ class DonationsManagerSpec: AsyncSpec {
                     .wasCalled(exactly: 1)
             }
             
+            // MARK: -- is due again when it was scheduled but could not be presented
+            it("is due again when it was scheduled but could not be presented") {
+                try await mockUserDefaults.when { $0.removeObject(forKey: .any, using: dependencies) }.thenReturn(())
+                await expect { await manager.scheduleInterfoldAnnouncementIfDue() }.to(beTrue())
+                
+                manager.interfoldAnnouncementWasNotPresented()
+                
+                await mockUserDefaults
+                    .verify {
+                        $0.removeObject(
+                            forKey: UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue,
+                            using: dependencies
+                        )
+                    }
+                    .wasCalled(exactly: 1)
+                await mockUserDefaults
+                    .verify {
+                        $0.removeObject(
+                            forKey: UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue,
+                            using: dependencies
+                        )
+                    }
+                    .wasCalled(exactly: 1)
+            }
+            
             // MARK: -- is shown when the automatic donations CTA is disabled
             it("is shown when the automatic donations CTA is disabled") {
                 manager = DonationsManager(automaticCTAEnabled: false, using: dependencies)

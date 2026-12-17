@@ -1,6 +1,6 @@
 // Copyright © 2026 Session Technology Foundation. All rights reserved.
 
-import Foundation
+import UIKit
 import SessionMessagingKit
 import SessionUtilitiesKit
 
@@ -60,6 +60,25 @@ final class HomePromptArbiter {
     }
 
     // MARK: - Functions
+
+    /// Returns whether Home can present an automatic prompt now, which requires Home to be the front-most screen with nothing
+    /// presented over it
+    ///
+    /// A prompt presented at any other time would be shown over another screen, or would not be shown at all while still being
+    /// recorded as shown, so a prompt that finds this `false` must record nothing so that it is decided again later.
+    /// `AppContext.frontMostViewController` skips alerts, so `presentedViewController` is checked as well to catch an alert
+    /// presented over Home. `homeType` is only replaced in tests, which can't create a `HomeVC`
+    @MainActor static func canPresentPrompt(
+        homeType: UIViewController.Type = HomeVC.self,
+        using dependencies: Dependencies
+    ) -> Bool {
+        guard
+            let frontMostViewController: UIViewController = dependencies[singleton: .appContext].frontMostViewController,
+            frontMostViewController.isKind(of: homeType)
+        else { return false }
+        
+        return (frontMostViewController.presentedViewController == nil)
+    }
 
     /// Starts a new foreground of the app, in which the Interfold announcement or the donations CTA may be scheduled again
     ///

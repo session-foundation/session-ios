@@ -169,6 +169,13 @@ public class DonationsManager {
         return true
     }
     
+    /// Makes the Interfold announcement due again after `scheduleInterfoldAnnouncementIfDue` scheduled it but it could not be
+    /// presented, because it is recorded as shown when it is scheduled
+    public func interfoldAnnouncementWasNotPresented() {
+        dependencies[defaults: .standard].removeObject(forKey: .hasShownInterfoldAnnouncement, using: dependencies)
+        dependencies[defaults: .standard].removeObject(forKey: .interfoldAnnouncementShownTimestamp, using: dependencies)
+    }
+    
     @MainActor public func openDonationsUrlModal(superPresenter: UIViewController? = nil) -> ConfirmationModal? {
         guard let url: URL = URL(string: Constants.urls.donations) else { return nil }
         
