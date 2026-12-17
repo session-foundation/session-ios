@@ -1265,6 +1265,11 @@ public class ExtensionHelper: ExtensionHelperType {
         }
         
         /// Clean up empty directories
+        ///
+        /// An unread directory which only contains the message request stub is treated as empty, so removing it also removes the stub.
+        /// The stub only marks that the conversation's unread messages should count once towards the extension's unread badge, and
+        /// once those messages have been loaded a stub left behind would keep counting the conversation forever. A stub next to a
+        /// message which was kept to retry stays until that message is loaded
         conversationHashes.forEach { conversationHash in
             let configsPath: String = URL(fileURLWithPath: self.conversationsPath)
                 .appendingPathComponent(conversationHash)
@@ -1278,12 +1283,19 @@ public class ExtensionHelper: ExtensionHelperType {
                 .appendingPathComponent(conversationHash)
                 .appendingPathComponent(self.conversationUnreadDir)
                 .path
+            let messageRequestStubName: String? = messageRequestStubPath(conversationHash)
+                .map { URL(fileURLWithPath: $0).lastPathComponent }
             let paths: [String] = [configsPath, readMessagePath, unreadMessagePath]
             
             paths.forEach { path in
                 guard
                     let contents = try? dependencies[singleton: .fileManager].contentsOfDirectory(atPath: path),
-                    contents.filter({ !$0.starts(with: ".") }).isEmpty  // stringlint:ignore
+                    contents
+                        .filter({
+                            !$0.starts(with: ".") &&    // stringlint:ignore
+                            !(path == unreadMessagePath && $0 == messageRequestStubName)
+                        })
+                        .isEmpty
                 else { return }
                 
                 try? dependencies[singleton: .fileManager].removeItem(atPath: path)

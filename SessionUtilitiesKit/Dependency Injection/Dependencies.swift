@@ -41,6 +41,20 @@ public class Dependencies: FeatureStorageType {
             Date()
         )
     }
+    
+    /// The date the app was first installed, taken from the creation date of the documents directory unless the
+    /// `customFirstInstallDateTime` feature overrides it. If the creation date cannot be read this returns `Date.distantPast`,
+    /// so anything waiting for the app to have been installed for a while is not held back indefinitely
+    public var appInstallationDate: Date {
+        if hasSet(feature: .customFirstInstallDateTime) {
+            return Date(timeIntervalSince1970: self[feature: .customFirstInstallDateTime])
+        }
+        
+        let attributes: [FileAttributeKey: Any]? = try? self[singleton: .fileManager]
+            .attributesOfItem(atPath: self[singleton: .fileManager].documentsDirectoryPath)
+        
+        return (attributes?[.creationDate] as? Date ?? Date.distantPast)
+    }
     public var fixedTime: Int { 0 }
     public var forceSynchronous: Bool { false }
     

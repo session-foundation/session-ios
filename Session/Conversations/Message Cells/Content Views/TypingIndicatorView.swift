@@ -51,6 +51,7 @@ import SessionUtilitiesKit
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        animationsObservationTask?.cancel()
     }
     
     override func didMoveToWindow() {
@@ -88,25 +89,52 @@ import SessionUtilitiesKit
 
     private var isAnimating = false
     
-    /// Whether the dots may animate, captured from the caller's `Dependencies` each time the indicator is
-    /// shown.
-    ///
-    /// The restarts below — moving back on screen, returning to the foreground, a theme change — have no
-    /// `Dependencies` of their own, and CoreAnimation drops layer animations on each of those events. Without
-    /// a captured answer they would resurrect an animation the flag had disabled.
-    private var animationsEnabled: Bool = true
+    /// Held rather than a copy of the flag's value, so the restarts on moving back on screen and on returning to
+    /// the foreground read what the flag says now. CoreAnimation drops layer animations on those events, so each
+    /// is a fresh decision about whether to animate. A theme change restarts each dot with the value it last
+    /// drew with, which the flag observation below keeps current while the indicator is shown.
+    private var dependencies: Dependencies?
+    private var animationsObservationTask: Task<Void, Never>?
 
     public func startAnimation(using dependencies: Dependencies) {
-        animationsEnabled = dependencies[feature: .animationsEnabled]
+        self.dependencies = dependencies
         
+        observeAnimationsFeature(using: dependencies)
         startAnimation()
     }
 
     private func startAnimation() {
         isAnimating = true
+        
+        /// Defaults to animating: an indicator shown before any caller supplied `Dependencies` should look
+        /// like itself rather than silently freeze.
+        let animated: Bool = (dependencies.map { $0[feature: .animationsEnabled] } ?? true)
 
         for dot in dots() {
-            dot.show(animated: animationsEnabled)
+            dot.show(animated: animated)
+        }
+    }
+    
+    /// Re-render when `animationsEnabled` is toggled while the indicator is already on screen.
+    ///
+    /// Deliberately observed by the view rather than by an owning view model: every place the indicator
+    /// appears would otherwise need to know about a flag that only affects how this view draws itself, and
+    /// two of the three are cells the view model does not rebuild on a feature change.
+    private func observeAnimationsFeature(using dependencies: Dependencies) {
+        guard animationsObservationTask == nil else { return }
+        
+        animationsObservationTask = Task { [weak self, observationManager = dependencies[singleton: .observationManager]] in
+            let stream: AsyncStream<ObservedEvent> = await observationManager.observe(.feature(.animationsEnabled))
+            
+            for await _ in stream {
+                await MainActor.run {
+                    /// Only while shown — a hidden indicator picks the new value up when it is next shown,
+                    /// and re-rendering a hidden one would draw dots the caller has hidden.
+                    guard let self: TypingIndicatorView = self, self.isAnimating else { return }
+                    
+                    self.startAnimation()
+                }
+            }
         }
     }
 

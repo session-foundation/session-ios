@@ -475,6 +475,10 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
             viewModel.dependencies[singleton: .donationsManager].presentDonationsCTAModal(in: self)
         }
         
+        if state.showInterfoldAnnouncementModal {
+            viewModel.dependencies[singleton: .donationsManager].presentInterfoldAnnouncementModal(in: self)
+        }
+        
         // If we are still loading then don't try to load the table content (it'll be empty and we
         // don't want to trigger the callbacks until a successful load)
         guard state.viewState != .loading else { return }

@@ -21,6 +21,7 @@ class InteractionSeedBannerSpec: AsyncSpec {
         @TestState var dependencies: TestDependencies! = TestDependencies()
         @TestState var mockStorage: Storage! = try! Storage.createForTesting(using: dependencies)
         @TestState var mockLibSessionCache: MockLibSessionCache! = .create(using: dependencies)
+        @TestState var mockUserDefaults: MockUserDefaults! = .create(using: dependencies)
 
         beforeEach {
             dependencies.set(singleton: .storage, to: mockStorage)
@@ -30,6 +31,10 @@ class InteractionSeedBannerSpec: AsyncSpec {
             try await mockLibSessionCache.defaultInitialSetup()
             try await mockLibSessionCache.when { $0.get(.hasViewedSeed) }.thenReturn(false)
             try await mockLibSessionCache.when { $0.get(.hasReachedSeedBannerThreshold) }.thenReturn(false)
+
+            dependencies.set(defaults: .standard, to: mockUserDefaults)
+            try await mockUserDefaults.defaultInitialSetup()
+            try await mockUserDefaults.when { $0.bool(forKey: .any) }.thenReturn(false)
 
             try await mockStorage.write { db in
                 try SessionThread(id: contactId, variant: .contact, creationDateTimestamp: 0).insert(db)
@@ -89,6 +94,16 @@ class InteractionSeedBannerSpec: AsyncSpec {
             return try await mockStorage.read { db in try Interaction.hasReachedSeedBannerThreshold(db) }
         }
 
+        func hasReachedAppReviewThreshold() async throws -> Bool {
+            return try await mockStorage.read { db in try Interaction.hasReachedAppReviewThreshold(db) }
+        }
+
+        func mockHasRequestedAppReview() async throws {
+            try await mockUserDefaults
+                .when { $0.bool(forKey: UserDefaults.BoolKey.didShowAppReviewPrompt.rawValue) }
+                .thenReturn(true)
+        }
+
         // MARK: - Interaction
         describe("Interaction") {
             // MARK: -- when recording a sent message for the recovery password banner
@@ -109,16 +124,42 @@ class InteractionSeedBannerSpec: AsyncSpec {
                     await expect { try await recordedCount() }.to(beNil())
                 }
 
-                // MARK: ---- stops counting at the threshold
-                it("stops counting at the threshold") {
+                // MARK: ---- keeps counting past the banner threshold
+                it("keeps counting past the banner threshold") {
                     try await record(Interaction.seedBannerSentMessageThreshold + 2, in: .contact)
 
-                    await expect { try await recordedCount() }.to(equal(Interaction.seedBannerSentMessageThreshold))
+                    await expect { try await recordedCount() }.to(equal(Interaction.seedBannerSentMessageThreshold + 2))
                 }
 
-                // MARK: ---- does not count once the banner has been earned
-                it("does not count once the banner has been earned") {
+                // MARK: ---- stops counting at the app review threshold
+                it("stops counting at the app review threshold") {
+                    try await record(Interaction.appReviewSentMessageThreshold + 2, in: .contact)
+
+                    await expect { try await recordedCount() }.to(equal(Interaction.appReviewSentMessageThreshold))
+                }
+
+                // MARK: ---- keeps counting once the banner has been earned until the app review has been requested
+                it("keeps counting once the banner has been earned until the app review has been requested") {
                     try await mockLibSessionCache.when { $0.get(.hasReachedSeedBannerThreshold) }.thenReturn(true)
+
+                    try await record(1, in: .contact)
+
+                    await expect { try await recordedCount() }.to(equal(1))
+                }
+
+                // MARK: ---- keeps counting once the app review has been requested until the banner has been earned
+                it("keeps counting once the app review has been requested until the banner has been earned") {
+                    try await mockHasRequestedAppReview()
+
+                    try await record(1, in: .contact)
+
+                    await expect { try await recordedCount() }.to(equal(1))
+                }
+
+                // MARK: ---- does not count once the banner has been earned and the app review has been requested
+                it("does not count once the banner has been earned and the app review has been requested") {
+                    try await mockLibSessionCache.when { $0.get(.hasReachedSeedBannerThreshold) }.thenReturn(true)
+                    try await mockHasRequestedAppReview()
 
                     try await record(1, in: .contact)
 
@@ -177,6 +218,47 @@ class InteractionSeedBannerSpec: AsyncSpec {
                     try await store(2, in: contactId)
 
                     await expect { try await hasReachedThreshold() }.to(beFalse())
+                }
+            }
+
+            // MARK: -- when checking the app review threshold
+            context("when checking the app review threshold") {
+                // MARK: ---- is higher than the recovery password banner threshold
+                it("is higher than the recovery password banner threshold") {
+                    expect(Interaction.appReviewSentMessageThreshold).to(equal(10))
+                    expect(Interaction.seedBannerSentMessageThreshold).to(equal(5))
+                }
+
+                // MARK: ---- is not reached when only the banner threshold is reached
+                it("is not reached when only the banner threshold is reached") {
+                    try await record(Interaction.seedBannerSentMessageThreshold, in: .contact)
+                    try await store(Interaction.seedBannerSentMessageThreshold, in: contactId)
+
+                    await expect { try await hasReachedThreshold() }.to(beTrue())
+                    await expect { try await hasReachedAppReviewThreshold() }.to(beFalse())
+                }
+
+                // MARK: ---- is reached by recorded sends
+                it("is reached by recorded sends") {
+                    try await record(Interaction.appReviewSentMessageThreshold, in: .contact)
+
+                    await expect { try await hasReachedAppReviewThreshold() }.to(beTrue())
+                }
+
+                // MARK: ---- is reached by stored sent messages
+                it("is reached by stored sent messages") {
+                    try await store(6, in: contactId)
+                    try await store(4, in: groupId)
+
+                    await expect { try await hasReachedAppReviewThreshold() }.to(beTrue())
+                }
+
+                // MARK: ---- ignores stored community and incoming messages
+                it("ignores stored community and incoming messages") {
+                    try await store(Interaction.appReviewSentMessageThreshold, in: communityId)
+                    try await store(Interaction.appReviewSentMessageThreshold, in: contactId, variant: .standardIncoming)
+
+                    await expect { try await hasReachedAppReviewThreshold() }.to(beFalse())
                 }
             }
         }

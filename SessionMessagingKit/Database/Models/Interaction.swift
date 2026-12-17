@@ -1183,11 +1183,15 @@ public extension Interaction {
     }
 }
 
-// MARK: - Recovery Password Banner
+// MARK: - Recovery Password Banner and App Review
 
 public extension Interaction {
-    /// The number of messages the user must have sent before the recovery password banner or the app review prompt is shown
+    /// The number of messages the user must have sent before the recovery password banner is shown
     static let seedBannerSentMessageThreshold: Int = 5
+    
+    /// The number of messages the user must have sent before the app review prompt is requested. It is higher than the recovery
+    /// password banner's threshold so that the prompt is not requested at the moment the banner first appears
+    static let appReviewSentMessageThreshold: Int = 10
     
     /// Records a message the user has just sent toward the recovery password banner and the app review prompt. Community messages
     /// are excluded because the community's server keeps them, so they are not what is lost along with this device
@@ -1200,25 +1204,35 @@ public extension Interaction {
     ) {
         guard threadVariant != .community else { return }
         
-        /// Counting continues after the recovery password has been viewed because the app review prompt also waits for the
-        /// threshold. Once the threshold has been reached the persisted flag answers on its own, so nothing more needs counting
-        let isNoLongerNeeded: Bool = dependencies.mutate(cache: .libSession) { cache in
+        /// The count is needed by the recovery password banner until its threshold has been reached, and by the app review prompt
+        /// until the prompt has been requested. Once neither needs it nothing more is counted
+        let isNeededForSeedBanner: Bool = !dependencies.mutate(cache: .libSession) { cache in
             cache.get(.hasReachedSeedBannerThreshold)
         }
-        guard !isNoLongerNeeded else { return }
+        let isNeededForAppReview: Bool = !dependencies[defaults: .standard, key: .didShowAppReviewPrompt]
+        guard isNeededForSeedBanner || isNeededForAppReview else { return }
         
         let currentCount: Int = (db[.seedBannerSentMessageCount] ?? 0)
-        guard currentCount < seedBannerSentMessageThreshold else { return }
+        guard currentCount < appReviewSentMessageThreshold else { return }
         
         db[.seedBannerSentMessageCount] = (currentCount + 1)
     }
     
-    /// Whether the user has sent enough messages for the recovery password banner and the app review prompt, either by the
-    /// messages recorded as they were sent or by the messages currently stored in one-to-one conversations, groups and Note to
-    /// Self (which covers messages sent before the count was recorded). The two are never added together, so a message is never
-    /// counted twice
+    /// Whether the user has sent enough messages for the recovery password banner
     static func hasReachedSeedBannerThreshold(_ db: ObservingDatabase) throws -> Bool {
-        guard (db[.seedBannerSentMessageCount] ?? 0) < seedBannerSentMessageThreshold else { return true }
+        return try hasSentAtLeast(seedBannerSentMessageThreshold, db)
+    }
+    
+    /// Whether the user has sent enough messages for the app review prompt
+    static func hasReachedAppReviewThreshold(_ db: ObservingDatabase) throws -> Bool {
+        return try hasSentAtLeast(appReviewSentMessageThreshold, db)
+    }
+    
+    /// Whether the user has sent at least `threshold` messages, either by the messages recorded as they were sent or by the messages
+    /// currently stored in one-to-one conversations, groups and Note to Self (which covers messages sent before the count was
+    /// recorded). The two are never added together, so a message is never counted twice
+    private static func hasSentAtLeast(_ threshold: Int, _ db: ObservingDatabase) throws -> Bool {
+        guard (db[.seedBannerSentMessageCount] ?? 0) < threshold else { return true }
         
         let interaction: TypedTableAlias<Interaction> = TypedTableAlias()
         let thread: TypedTableAlias<SessionThread> = TypedTableAlias()
@@ -1232,11 +1246,11 @@ public extension Interaction {
                     \(interaction[.variant]) = \(Interaction.Variant.standardOutgoing) AND
                     \(thread[.variant]) != \(SessionThread.Variant.community)
                 )
-                LIMIT \(seedBannerSentMessageThreshold)
+                LIMIT \(threshold)
             )
         """
         
-        return ((try request.fetchOne(db) ?? 0) >= seedBannerSentMessageThreshold)
+        return ((try request.fetchOne(db) ?? 0) >= threshold)
     }
 }
 

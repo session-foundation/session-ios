@@ -24,7 +24,10 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
             dependencies.dateNow = Date(timeIntervalSince1970: 1234567890)
         }
         @TestState var mockLibSessionCache: MockLibSessionCache! = .create(using: dependencies)
-        @TestState var mockStorage: Storage! = try! Storage.createForTesting(using: dependencies)
+        @TestState var testDatabase: (storage: Storage, queue: DatabaseQueue)! = try! Storage.createForTesting(
+            using: dependencies
+        )
+        @TestState var mockStorage: Storage! = testDatabase.storage
         @TestState var encryptionKey: Data! = Data(hex: "c8e52eb1016702a663ac9a1ab5522daa128ab40762a514de271eddf598e3b8d4")
         @TestState var mockNetwork: MockNetwork! = .create(using: dependencies)
         @TestState var mockFileManager: MockFileManager! = .create(using: dependencies)
@@ -764,8 +767,8 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
                             }
                         }
                         
-                        // MARK: -------- saves the picture
-                        it("saves the picture") {
+                        // MARK: -------- saves the picture and keeps the newer timestamp
+                        it("saves the picture and keeps the newer timestamp") {
                             await mockCrypto
                                 .verify {
                                     $0.generate(.legacyDecryptedDisplayPicture(data: .any, key: .any))
@@ -796,7 +799,7 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
                                     nickname: nil,
                                     displayPictureUrl: "http://getsession.org/file/100/",
                                     displayPictureEncryptionKey: encryptionKey,
-                                    profileLastUpdated: 1234567891,
+                                    profileLastUpdated: 9999999999,
                                     blocksCommunityMessageRequests: nil,
                                     proFeatures: .none,
                                     proExpiryUnixTimestampSeconds: 0,
@@ -804,6 +807,189 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
                                 )
                             ))
                         }
+                    }
+                    
+                    // MARK: ------ without a timestamp
+                    context("without a timestamp") {
+                        beforeEach {
+                            job = try require {
+                                Job(
+                                    variant: .displayPictureDownload,
+                                    details: DisplayPictureDownloadJob.Details(
+                                        target: .profile(
+                                            id: "1234",
+                                            url: "http://getsession.org/file/100/",
+                                            encryptionKey: encryptionKey
+                                        ),
+                                        timestamp: nil
+                                    )
+                                )
+                            }.toNot(beNil())
+                        }
+                        
+                        // MARK: -------- keeps the stored timestamp
+                        it("keeps the stored timestamp") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try Profile.fetchOne(db)?.profileLastUpdated }
+                            }.to(equal(1234567890))
+                        }
+                    }
+                    
+                    // MARK: ------ whose picture changes while the download is being saved
+                    context("whose picture changes while the download is being saved") {
+                        beforeEach {
+                            try await mockCrypto
+                                .when { $0.generate(.hash(message: Array("http://getsession.org/file/200/".utf8))) }
+                                .thenReturn("NewHash".bytes)
+                            await mockImageDataManager.removeMocksFor { $0.isValidImage(at: .any) }
+                            try await mockImageDataManager
+                                .when { $0.isValidImage(at: .any) }
+                                .thenReturn { _ in
+                                    /// This runs after the download was last checked and before it is stored
+                                    try? testDatabase.queue.write { db in
+                                        try Profile.updateAll(
+                                            db,
+                                            Profile.Columns.displayPictureUrl.set(to: "http://getsession.org/file/200/"),
+                                            Profile.Columns.displayPictureEncryptionKey.set(to: Data(repeating: 1, count: 32)),
+                                            Profile.Columns.profileLastUpdated.set(to: 9999999999)
+                                        )
+                                    }
+                                    return true
+                                }
+                        }
+                        
+                        // MARK: -------- does not save the picture
+                        it("does not save the picture") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try Profile.fetchOne(db) }
+                            }.to(equal(
+                                Profile(
+                                    id: "1234",
+                                    name: "test",
+                                    nickname: nil,
+                                    displayPictureUrl: "http://getsession.org/file/200/",
+                                    displayPictureEncryptionKey: Data(repeating: 1, count: 32),
+                                    profileLastUpdated: 9999999999,
+                                    blocksCommunityMessageRequests: nil,
+                                    proFeatures: .none,
+                                    proExpiryUnixTimestampSeconds: 0,
+                                    proRevocationTagHex: nil
+                                )
+                            ))
+                        }
+                        
+                        // MARK: -------- removes the downloaded file
+                        it("removes the downloaded file") {
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/5465737448617368") }
+                                .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                            await mockImageDataManager
+                                .verify { await $0.load(.any) }
+                                .wasNotCalled(timeout: .milliseconds(100))
+                        }
+                        
+                        // MARK: -------- keeps the newer picture
+                        it("keeps the newer picture") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/4e657748617368") }
+                                .wasNotCalled(timeout: .milliseconds(100))
+                        }
+                    }
+                    
+                    // MARK: ------ whose picture changes to one with the same file while the download is being saved
+                    context("whose picture changes to one with the same file while the download is being saved") {
+                        beforeEach {
+                            await mockImageDataManager.removeMocksFor { $0.isValidImage(at: .any) }
+                            try await mockImageDataManager
+                                .when { $0.isValidImage(at: .any) }
+                                .thenReturn { _ in
+                                    /// A url which differs only in its fragment is stored at the same path
+                                    try? testDatabase.queue.write { db in
+                                        try Profile.updateAll(
+                                            db,
+                                            Profile.Columns.displayPictureUrl.set(to: "http://getsession.org/file/100/#d"),
+                                            Profile.Columns.displayPictureEncryptionKey.set(to: Data(repeating: 1, count: 32)),
+                                            Profile.Columns.profileLastUpdated.set(to: 9999999999)
+                                        )
+                                    }
+                                    return true
+                                }
+                        }
+                        
+                        // MARK: -------- does not save the picture
+                        it("does not save the picture") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try Profile.fetchOne(db)?.displayPictureUrl }
+                            }.to(equal("http://getsession.org/file/100/#d"))
+                        }
+                        
+                        // MARK: -------- keeps the file
+                        it("keeps the file") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/5465737448617368") }
+                                .wasNotCalled(timeout: .milliseconds(100))
+                        }
+                    }
+                    
+                    // MARK: ------ whose picture is removed while the download is being saved
+                    context("whose picture is removed while the download is being saved") {
+                        beforeEach {
+                            await mockImageDataManager.removeMocksFor { $0.isValidImage(at: .any) }
+                            try await mockImageDataManager
+                                .when { $0.isValidImage(at: .any) }
+                                .thenReturn { _ in
+                                    try? testDatabase.queue.write { db in
+                                        try Profile.updateAll(
+                                            db,
+                                            Profile.Columns.displayPictureUrl.set(to: nil),
+                                            Profile.Columns.displayPictureEncryptionKey.set(to: nil),
+                                            Profile.Columns.profileLastUpdated.set(to: 9999999999)
+                                        )
+                                    }
+                                    return true
+                                }
+                        }
+                        
+                        // MARK: -------- does not save the picture
+                        it("does not save the picture") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try Profile.fetchOne(db) }
+                            }.to(equal(
+                                Profile(
+                                    id: "1234",
+                                    name: "test",
+                                    nickname: nil,
+                                    displayPictureUrl: nil,
+                                    displayPictureEncryptionKey: nil,
+                                    profileLastUpdated: 9999999999,
+                                    blocksCommunityMessageRequests: nil,
+                                    proFeatures: .none,
+                                    proExpiryUnixTimestampSeconds: 0,
+                                    proRevocationTagHex: nil
+                                )
+                            ))
+                        }
+                        
+                        // MARK: -------- removes the downloaded file
+                        it("removes the downloaded file") {
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/5465737448617368") }
+                                .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                        }
+                    }
+                    
+                    // MARK: ------ keeps the downloaded file
+                    it("keeps the downloaded file") {
+                        await expect(jobResult).toEventually(equal(.success))
+                        await mockFileManager
+                            .verify { try $0.removeItem(atPath: "/test/DisplayPictures/5465737448617368") }
+                            .wasNotCalled(timeout: .milliseconds(100))
                     }
                     
                     // MARK: ------ updates the database values
@@ -981,6 +1167,86 @@ class DisplayPictureDownloadJobSpec: AsyncSpec {
                                     invited: false
                                 )
                             ))
+                        }
+                    }
+                    
+                    // MARK: ------ whose picture is current
+                    context("whose picture is current") {
+                        beforeEach {
+                            try await mockLibSessionCache
+                                .when { $0.displayPictureUrl(threadId: .any, threadVariant: .any) }
+                                .thenReturn("http://getsession.org/file/100/")
+                            _ = try await mockStorage.write { db in
+                                try ClosedGroup.updateAll(
+                                    db,
+                                    ClosedGroup.Columns.displayPictureUrl.set(to: nil),
+                                    ClosedGroup.Columns.displayPictureEncryptionKey.set(to: nil)
+                                )
+                            }
+                        }
+                        
+                        // MARK: -------- saves the picture
+                        it("saves the picture") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try ClosedGroup.fetchOne(db)?.displayPictureUrl }
+                            }.to(equal("http://getsession.org/file/100/"))
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/5465737448617368") }
+                                .wasNotCalled(timeout: .milliseconds(100))
+                        }
+                    }
+                    
+                    // MARK: ------ whose picture changes while the download is being saved
+                    context("whose picture changes while the download is being saved") {
+                        @TestState var groupPictureChanged: Bool! = false
+                        
+                        beforeEach {
+                            try await mockLibSessionCache
+                                .when { $0.displayPictureUrl(threadId: .any, threadVariant: .any) }
+                                .thenReturn { _ in
+                                    (groupPictureChanged ?
+                                        "http://getsession.org/file/200/" :
+                                        "http://getsession.org/file/100/"
+                                    )
+                                }
+                            try await mockCrypto
+                                .when { $0.generate(.hash(message: Array("http://getsession.org/file/200/".utf8))) }
+                                .thenReturn("NewHash".bytes)
+                            await mockImageDataManager.removeMocksFor { $0.isValidImage(at: .any) }
+                            try await mockImageDataManager
+                                .when { $0.isValidImage(at: .any) }
+                                .thenReturn { _ in
+                                    /// This runs after the download was last checked and before it is stored, and the newer
+                                    /// picture has already been downloaded
+                                    groupPictureChanged = true
+                                    try? testDatabase.queue.write { db in
+                                        try ClosedGroup.updateAll(
+                                            db,
+                                            ClosedGroup.Columns.displayPictureUrl.set(to: "http://getsession.org/file/200/"),
+                                            ClosedGroup.Columns.displayPictureEncryptionKey.set(to: Data(repeating: 1, count: 32))
+                                        )
+                                    }
+                                    return true
+                                }
+                        }
+                        
+                        // MARK: -------- does not save the picture
+                        it("does not save the picture") {
+                            await expect(jobResult).toEventually(equal(.success))
+                            await expect {
+                                try await mockStorage.read { db in try ClosedGroup.fetchOne(db)?.displayPictureUrl }
+                            }.to(equal("http://getsession.org/file/200/"))
+                        }
+                        
+                        // MARK: -------- removes the downloaded file and keeps the newer picture
+                        it("removes the downloaded file and keeps the newer picture") {
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/5465737448617368") }
+                                .wasCalled(exactly: 1, timeout: .milliseconds(100))
+                            await mockFileManager
+                                .verify { try $0.removeItem(atPath: "/test/DisplayPictures/4e657748617368") }
+                                .wasNotCalled(timeout: .milliseconds(100))
                         }
                     }
                     
