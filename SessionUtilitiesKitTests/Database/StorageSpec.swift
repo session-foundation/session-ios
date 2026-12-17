@@ -286,6 +286,7 @@ class StorageSpec: AsyncSpec {
             context("when suspended with a write in progress") {
                 @TestState var directory: URL! = URL(fileURLWithPath: NSTemporaryDirectory())
                     .appendingPathComponent("StorageSpec-\(UUID().uuidString)")
+                @TestState var pool: DatabasePool!
                 @TestState var storage: Storage!
                 @TestState var probe: DatabaseQueue!
                 
@@ -294,7 +295,7 @@ class StorageSpec: AsyncSpec {
                     let path: String = directory.appendingPathComponent("db.sqlite").path
                     var config: Configuration = Configuration()
                     config.observesSuspensionNotifications = true
-                    let pool: DatabasePool = try DatabasePool(path: path, configuration: config)
+                    pool = try DatabasePool(path: path, configuration: config)
                     try await pool.write { db in try db.execute(sql: "CREATE TABLE storageSpecRows (value TEXT)") }
                     
                     storage = Storage.createForTesting(writer: pool, using: dependencies)
@@ -358,16 +359,41 @@ class StorageSpec: AsyncSpec {
                     expect(count).to(equal(1))
                 }
                 
-                // MARK: ---- suspends without waiting for the write
-                it("suspends without waiting for the write") {
-                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
-                    await write.waitUntilStarted()
+                // MARK: ---- waits for a write busy with other work to release the write lock
+                ///
+                /// Callers give their background time back as soon as the suspension returns, and a write busy outside SQLite keeps the
+                /// lock until its next statement or its commit
+                it("waits for a write busy with other work to release the write lock") {
+                    let started: DispatchSemaphore = DispatchSemaphore(value: 0)
+                    let write: Task<Void, Error> = Task {
+                        try await storage.write { db in
+                            try db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('first')")
+                            started.signal()
+                            
+                            /// Work which doesn't touch the database, eg. decrypting a poll batch
+                            usleep(500_000)
+                        }
+                    }
+                    await Task.detached { started.wait() }.value
                     
                     let start: Date = Date()
                     await storage.suspendDatabaseAccess()
                     
-                    expect(Date().timeIntervalSince(start)).to(beLessThan(0.5))
-                    await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .milliseconds(250))
+                    expect(StorageSpecLock.isFree(probe)).to(beTrue())
+                    expect(Date().timeIntervalSince(start)).to(beLessThan(1.5))
+                    _ = try? await write.value
+                }
+                
+                // MARK: ---- stops waiting for a write which outlasts the limit
+                it("stops waiting for a write which outlasts the limit") {
+                    let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
+                    await write.waitUntilStarted()
+                    
+                    let start: Date = Date()
+                    await storage.suspendDatabaseAccess(waitingForWritesUpTo: 0.3)
+                    
+                    expect(Date().timeIntervalSince(start)).to(beGreaterThan(0.25))
+                    expect(Date().timeIntervalSince(start)).to(beLessThan(1))
                     await write.finish()
                 }
                 
@@ -423,7 +449,7 @@ class StorageSpec: AsyncSpec {
                 it("releases the write lock at the next statement of a write which pauses between statements") {
                     let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false, pauseAfterStart: 0.5)
                     await write.waitUntilStarted()
-                    await storage.suspendDatabaseAccess()
+                    await storage.suspendDatabaseAccess(waitingForWritesUpTo: 0)
                     
                     await expect(StorageSpecLock.isFree(probe)).toEventually(beTrue(), timeout: .seconds(1))
                     await write.finish()
@@ -456,6 +482,28 @@ class StorageSpec: AsyncSpec {
                     await write.finish()
                 }
                 
+                // MARK: ---- counts a write as running until its commit has finished
+                ///
+                /// The transaction keeps the write lock through the COMMIT GRDB runs after the write's closure returns
+                it("counts a write as running until its commit has finished") {
+                    let commit: StorageSpecSlowCommit = StorageSpecSlowCommit()
+                    pool.add(transactionObserver: commit, extent: .observerLifetime)
+                    let write: Task<Void, Error> = Task {
+                        try await storage.write { db in
+                            try db.execute(sql: "INSERT INTO storageSpecRows (value) VALUES ('first')")
+                        }
+                    }
+                    await commit.waitUntilCommitting()
+                    
+                    let start: Date = Date()
+                    storage.suspendImmediately(waitingUpTo: 0.3)
+                    let waited: TimeInterval = Date().timeIntervalSince(start)
+                    commit.finish()
+                    
+                    expect(waited).to(beGreaterThan(0.25))
+                    _ = try? await write.value
+                }
+                
                 // MARK: ---- still waits for running writes when the database was already suspended
                 ///
                 /// Backgrounding usually suspends the database before any background task expires, and the expiry is the last chance
@@ -463,7 +511,7 @@ class StorageSpec: AsyncSpec {
                 it("still waits for running writes when the database was already suspended") {
                     let write: StorageSpecLongWrite = StorageSpecLongWrite(storage: storage, inSavepoint: false)
                     await write.waitUntilStarted()
-                    await storage.suspendDatabaseAccess()
+                    await storage.suspendDatabaseAccess(waitingForWritesUpTo: 0)
                     
                     let start: Date = Date()
                     storage.suspendImmediately(waitingUpTo: 0.3)
@@ -505,6 +553,33 @@ private enum StorageSpecLock {
             return true
         }
         catch { return false }
+    }
+}
+
+// MARK: - StorageSpecSlowCommit
+
+/// Holds up the next commit in `databaseWillCommit`, which GRDB calls after the write's closure has returned and before the COMMIT,
+/// with the write lock still held
+private final class StorageSpecSlowCommit: TransactionObserver, @unchecked Sendable {
+    private let committing: DispatchSemaphore = DispatchSemaphore(value: 0)
+    private let finished: DispatchSemaphore = DispatchSemaphore(value: 0)
+    
+    func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
+    func databaseDidChange(with event: DatabaseEvent) {}
+    func databaseDidCommit(_ db: Database) {}
+    func databaseDidRollback(_ db: Database) {}
+    
+    func databaseWillCommit() throws {
+        committing.signal()
+        finished.wait()
+    }
+    
+    func waitUntilCommitting() async {
+        await Task.detached { [committing] in committing.wait() }.value
+    }
+    
+    func finish() {
+        finished.signal()
     }
 }
 
