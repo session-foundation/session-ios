@@ -235214,6 +235214,17 @@
         }
       }
     },
+    "groupMemberCount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{count} of {limit} members"
+          }
+        }
+      }
+    },
     "groupMemberInvitedHistory" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -237238,6 +237249,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "<b>{name}</b> 和 <b>{other_name}</b> 離開此群組。"
+          }
+        }
+      }
+    },
+    "groupMemberLimitOver" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%#@arg1@"
+          },
+          "substitutions" : {
+            "arg1" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "{count} Over Limit"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "{count} Over Limit"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "groupMemberLimitReached" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This group can have up to {limit} members"
           }
         }
       }
@@ -409597,6 +409652,17 @@
         }
       }
     },
+    "proCallToActionLargerGroups" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Want more than {limit} members in your groups?<br/>Grow your groups and unlock premium features with Session Pro Beta"
+          }
+        }
+      }
+    },
     "proCallToActionLongerMessages" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -418010,6 +418076,61 @@
         }
       }
     },
+    "proGroupCreate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create {icon} Group"
+          }
+        }
+      }
+    },
+    "proGroupCreateDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Members will be able to see that you have Session Pro."
+          }
+        }
+      }
+    },
+    "proGroupCreateHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select more than {limit} members to create a Pro group."
+          }
+        }
+      }
+    },
+    "proGroupRemove" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Pro"
+          }
+        }
+      }
+    },
+    "proGroupRemoveDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unless another admin has upgraded this group, it will go back to supporting up to {limit} members. No one will be removed, but no one can be added while it's over the limit. Members will no longer see that you have Session Pro."
+          }
+        }
+      }
+    },
     "proGroupsUpgraded" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -419031,6 +419152,39 @@
         }
       }
     },
+    "proGroupUpgrade" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upgrade Group"
+          }
+        }
+      }
+    },
+    "proGroupUpgradeDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upgrade this group to support up to {limit} members? Members will be able to see that you have Session Pro."
+          }
+        }
+      }
+    },
+    "proGroupUpgradeNonAdmin" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Want this group to support up to {limit} members? Ask one of the group admins to upgrade it."
+          }
+        }
+      }
+    },
     "proImportantDescription" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -419873,7 +420027,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Groups you are an admin in are automatically upgraded to support 300 members."
+            "value" : "Upgrade groups you are an admin in to support up to 300 members."
           }
         },
         "es-419" : {
@@ -420064,7 +420218,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Larger group chats (up to 300 members) are coming soon for all Pro Beta users!"
+            "value" : "Groups you upgrade can have up to 300 members while your Pro is active."
           }
         },
         "es-419" : {
@@ -431109,6 +431263,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目前只能透過我們已支援的平台，購買跟續訂 Pro 權限。 \n{pro_stores}<br/> 因為你已下載正使用 {build_variant} 的 Session，你不能在此續訂。\n<br/><br/>Session 開發人員正在努力開發其他付款方式，使用戶能在上述平台之外購買 Pro 權限。<b>Pro 未來規劃 </b> {icon}"
+          }
+        }
+      }
+    },
+    "proRenewLargerGroups" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Want more than {limit} members in your groups again?<br/>Renew your Pro access to unlock the features you’ve been missing out on."
           }
         }
       }

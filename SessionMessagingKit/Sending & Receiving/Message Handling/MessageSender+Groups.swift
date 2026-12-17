@@ -31,6 +31,17 @@ extension MessageSender {
             .sortedById(userSessionId: userSessionId)
         var displayPictureInfo: DisplayPictureManager.UploadResult?
         
+        /// Selecting more members than a standard group allows is the creator's explicit choice to use their Pro, so in that case the
+        /// group is upgraded as it is created (if they have no valid proof the creation fails the member limit check instead)
+        let adminProCredential: LibSession.AdminProCredential? = {
+            guard
+                dependencies[feature: .sessionProEnabled],
+                (sortedOtherMembers.count + 1) > LibSession.standardGroupMemberLimit
+            else { return nil }
+            
+            return LibSession.AdminProCredential.current(using: dependencies)
+        }()
+        
         if let source: ImageDataManager.DataSource = displayPicture {
             let pendingAttachment: PendingAttachment = PendingAttachment(
                 source: .media(source),
@@ -52,6 +63,7 @@ extension MessageSender {
                 displayPictureUrl: displayPictureInfo?.downloadUrl,
                 displayPictureEncryptionKey: displayPictureInfo?.encryptionKey,
                 members: members,
+                adminProCredential: adminProCredential,
                 using: dependencies
             )
             

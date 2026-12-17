@@ -16,6 +16,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     public let state: TableDataState<Section, TableItem> = TableDataState()
     public let observableState: ObservableTableSourceState<Section, TableItem> = ObservableTableSourceState()
     private let selectedIdsSubject: CurrentValueSubject<(name: String, ids: Set<String>), Never> = CurrentValueSubject(("", []))
+    private let capacitySubject: CurrentValueSubject<GroupCapacityInfo?, Never> = CurrentValueSubject(nil)
     
     private let threadId: String
     private let userSessionId: SessionId
@@ -81,6 +82,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     }
     
     let title: String = "groupEdit".localized()
+    lazy var titleCapacity: AnyPublisher<GroupCapacityInfo?, Never> = capacitySubject.eraseToAnyPublisher()
     
     lazy var observation: TargetObservation = ObservationBuilderOld
         .databaseObservation(self) { [dependencies, threadId, userSessionId] db -> State in
@@ -135,6 +137,11 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
         .compactMap { [weak self] state -> [SectionModel]? in self?.content(state) }
     
     private func content(_ state: State) -> [SectionModel] {
+        /// The member rows changing is what triggers this, and the count against the limit changes with them
+        capacitySubject.send(
+            currentMemberLimit().map { GroupCapacityInfo(total: $0.count, limit: $0.limit) }
+        )
+        
         guard state.isValid else {
             return [
                 SectionModel(
@@ -410,22 +417,15 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
     
     // MARK: - Functions
     
-    private func inviteContacts(
+    @MainActor private func inviteContacts(
         currentGroupName: String
     ) {
+        let status: LibSession.GroupMemberLimit? = currentMemberLimit()
+        
+        guard canOpenInviteScreen(status: status) else { return }
+        
         let contact: TypedTableAlias<Contact> = TypedTableAlias()
         let groupMember: TypedTableAlias<GroupMember> = TypedTableAlias()
-        let currentMemberIds: Set<String> = (tableData
-            .first(where: { $0.model == .members })?
-            .elements
-            .compactMap { item -> String? in
-                switch item.id {
-                    case .member(let profileId): return profileId
-                    default: return nil
-                }
-            })
-            .defaulting(to: [])
-            .asSet()
         
         self.transitionToScreen(
             SessionTableViewController(
@@ -453,11 +453,17 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                     ),
                     onSubmit: { [weak self] in
                         .callback { viewModel, selectedMemberInfo in
-                            let updatedMemberIds: Set<String> = currentMemberIds
-                                .inserting(contentsOf: selectedMemberInfo.map { $0.profileId }.asSet())
-                            
-                            guard updatedMemberIds.count <= LibSession.sizeMaxGroupMemberCount else {
-                                throw UserListError.error("groupAddMemberMaximum".localized())
+                            /// The picker can't refuse a selection past the limit, so this is checked again against the group's
+                            /// current state in case it changed while the picker was open
+                            if
+                                let latestStatus: LibSession.GroupMemberLimit = self?.currentMemberLimit(),
+                                !latestStatus.canAdd(selectedMemberInfo.count)
+                            {
+                                throw UserListError.error(
+                                    "groupMemberLimitReached"
+                                        .put(key: "limit", value: latestStatus.limit)
+                                        .localized()
+                                )
                             }
                             
                             // Adding members is an async process and after adding members we
@@ -470,6 +476,49 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                             self?.dismissScreen()
                         }
                     }(),
+                    memberLimit: status.map { status in
+                        UserListViewModel<Contact>.MemberLimit(
+                            status: status,
+                            selection: UserListViewModel<Contact>.Selection(
+                                canRaiseLimit: canRaiseLimit(status: status),
+                                renew: (dependencies[singleton: .sessionProManager].currentUserCurrentProState.status == .expired),
+                                onUpgrade: { [weak self, dependencies] viewModel, selectedCount, addSelection in
+                                    /// An admin with a usable proof upgrades the group and then invites the selection, anyone else is
+                                    /// offered Session Pro (or told their Pro status is still being checked)
+                                    guard
+                                        let self = self,
+                                        self.canUpgradeWithOwnPro(status: status),
+                                        let groupSessionId: SessionId = try? SessionId(from: self.threadId),
+                                        let credential: LibSession.AdminProCredential = LibSession.AdminProCredential
+                                            .current(using: dependencies)
+                                    else {
+                                        dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+                                            limit: status.limit,
+                                            presenting: { modal in
+                                                viewModel?.transitionToScreen(modal, transitionType: .present)
+                                            },
+                                            showToast: { text in viewModel?.showFooterToast(text: text) },
+                                            afterPurchaseScreenClosed: { [weak self] in
+                                                self?.continueInviteAfterPurchaseScreen(
+                                                    viewModel: viewModel,
+                                                    selectedCount: selectedCount,
+                                                    addSelection: addSelection
+                                                )
+                                            }
+                                        )
+                                        return
+                                    }
+                                    
+                                    viewModel?.confirmUpgradeGroup(
+                                        groupSessionId: groupSessionId,
+                                        credential: credential,
+                                        using: dependencies,
+                                        onUpgraded: addSelection
+                                    )
+                                }
+                            )
+                        )
+                    },
                     using: dependencies
                 )
             ),
@@ -477,7 +526,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
         )
     }
     
-    private func inviteById(currentGroupName: String) {
+    @MainActor private func inviteById(currentGroupName: String) {
         // Convenience functions to avoid duplicate code
         func showError(_ errorString: String) {
             let modal: ConfirmationModal = ConfirmationModal(
@@ -504,10 +553,7 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
             .defaulting(to: [])
             .asSet()
         
-        // Make sure inviting another member wouldn't hit the member limit
-        guard (currentMemberIds.count + 1) <= LibSession.sizeMaxGroupMemberCount else {
-            return showError("groupAddMemberMaximum".localized())
-        }
+        guard canOpenInviteScreen(status: currentMemberLimit()) else { return }
         
         self.transitionToScreen(
             ConfirmationModal(
@@ -588,6 +634,108 @@ class EditGroupViewModel: SessionTableViewModel, NavigatableStateHolder, Observa
                 )
             ),
             transitionType: .present
+        )
+    }
+    
+    /// Returns the group's member count, member limit and Pro status, or `nil` if the group's configs aren't loaded
+    private func currentMemberLimit() -> LibSession.GroupMemberLimit? {
+        guard let groupSessionId: SessionId = try? SessionId(from: threadId) else { return nil }
+        
+        let inputs: LibSession.GroupMemberLimit.Inputs = LibSession.GroupMemberLimit.Inputs(using: dependencies)
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            cache.groupMemberLimit(groupSessionId: groupSessionId, inputs: inputs)
+        }
+    }
+    
+    /// Only admins can reach the invite screens, so this only depends on the limit and the current user's Pro
+    private func canRaiseLimit(status: LibSession.GroupMemberLimit) -> Bool {
+        /// An admin with Session Pro raises the limit by upgrading the group rather than by buying Session Pro
+        guard !canUpgradeWithOwnPro(status: status) else { return true }
+        
+        return status.canRaiseLimit(
+            isAdmin: true,
+            proEnabled: dependencies[feature: .sessionProEnabled],
+            planIsActive: dependencies[singleton: .sessionProManager].currentUserProPlanIsActive
+        )
+    }
+    
+    /// Returns whether there is room to invite anyone; if not, offers Session Pro when it would raise the limit or explains the limit
+    @MainActor private func canOpenInviteScreen(status: LibSession.GroupMemberLimit?) -> Bool {
+        guard let status: LibSession.GroupMemberLimit = status, status.room == 0 else { return true }
+        
+        /// An admin with Session Pro is offered the upgrade once they've chosen who to invite
+        guard !canUpgradeWithOwnPro(status: status) else { return true }
+        
+        guard canRaiseLimit(status: status) else {
+            showToast(
+                text: "groupMemberLimitReached"
+                    .put(key: "limit", value: status.limit)
+                    .localized(),
+                backgroundColor: .toast_background
+            )
+            return false
+        }
+        
+        dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+            limit: status.limit,
+            presenting: { [weak self] modal in
+                self?.transitionToScreen(modal, transitionType: .present)
+            },
+            showToast: { [weak self] text in
+                self?.showToast(text: text, backgroundColor: .toast_background)
+            }
+        )
+        return false
+    }
+    
+    /// Carries on with the picker's selection once the purchase screen the larger-groups CTA led to closes, as the admin may have
+    /// bought Session Pro there (see `GroupMemberLimit.inviteAfterPurchaseScreen`)
+    @MainActor private func continueInviteAfterPurchaseScreen(
+        viewModel: UserListViewModel<Contact>?,
+        selectedCount: Int,
+        addSelection: @escaping @MainActor () -> Void
+    ) {
+        guard
+            let status: LibSession.GroupMemberLimit = currentMemberLimit(),
+            let groupSessionId: SessionId = try? SessionId(from: threadId)
+        else { return }
+        
+        let credential: LibSession.AdminProCredential? = LibSession.AdminProCredential.current(using: dependencies)
+        
+        switch status.inviteAfterPurchaseScreen(
+            selectedCount: selectedCount,
+            proEnabled: dependencies[feature: .sessionProEnabled],
+            hasUsableProof: (credential != nil),
+            planIsActive: dependencies[singleton: .sessionProManager].currentUserProPlanIsActive
+        ) {
+            case .none: return
+            case .invite: addSelection()
+            case .proLoading: viewModel?.showFooterToast(text: "checkingProStatusContinue".localized())
+            case .upgradeThenInvite:
+                guard let credential: LibSession.AdminProCredential = credential else { return }
+                
+                viewModel?.confirmUpgradeGroup(
+                    groupSessionId: groupSessionId,
+                    credential: credential,
+                    using: dependencies,
+                    onUpgraded: addSelection
+                )
+        }
+    }
+    
+    /// Returns whether the current user can raise the group's limit by upgrading it with their own Session Pro
+    ///
+    /// This includes a user whose plan reads active but whose proof isn't usable yet, who is offered the upgrade and told to wait if
+    /// they take it before the proof is ready.
+    private func canUpgradeWithOwnPro(status: LibSession.GroupMemberLimit) -> Bool {
+        let sessionProManager: SessionProManagerType = dependencies[singleton: .sessionProManager]
+        
+        return (
+            dependencies[feature: .sessionProEnabled] &&
+            !status.isPro &&
+            status.count < LibSession.proGroupMemberLimit &&
+            (sessionProManager.currentUserHasProAccess || sessionProManager.currentUserProPlanIsActive)
         )
     }
     

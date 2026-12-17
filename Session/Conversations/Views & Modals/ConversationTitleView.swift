@@ -200,6 +200,11 @@ final class ConversationTitleView: UIView {
         return CGSize(width: size.width, height: height)
     }
     
+    /// Returns whether a tap at `point`, in this view's coordinate space, is on the PRO badge rather than the rest of the title
+    public func isOnProBadge(_ point: CGPoint) -> Bool {
+        return titleLabel.isOnProBadge(point, in: self)
+    }
+    
     @MainActor public func update(
         with viewModel: ConversationTitleViewModel,
         navigationBar: UINavigationBar?

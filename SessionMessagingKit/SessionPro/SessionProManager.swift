@@ -150,6 +150,7 @@ public actor SessionProManager: SessionProManagerType {
     
     nonisolated public var currentUserCurrentRotatingKeyPair: KeyPair? { syncState.rotatingKeyPair }
     nonisolated public var currentUserCurrentProState: SessionPro.State { syncState.state }
+    nonisolated public var revocationList: [RevocationItem] { syncState.revocationList }
     nonisolated public var isSessionProEnabled: Bool { syncState.isSessionProEnabled }
     /// Whether this device may currently *use* Pro features - the **access** question, as distinct from `state.status`,
     /// which is the **display** question ("what state is the plan in", driving the settings row and the expiry CTAs).
@@ -461,13 +462,14 @@ public actor SessionProManager: SessionProManagerType {
         guard isSessionProEnabled else { return .suppressedProDisabled }
         
         switch variant {
-            /// The `groupLimit`, `animatedProfileImage`, and `expiring` CTA can be shown for Session Pro users as well
+            /// The `groupActivated`, `groupNonAdmin`, `animatedProfileImage`, and `expiring` CTA can be shown for Session Pro
+            /// users as well
             ///
             /// **Why the guard below must not apply to these:** it exists to stop us inviting a user to buy Pro when
-            /// their plan already reads active. These three are not that invitation - `groupLimit` asks whether the
-            /// GROUP has Pro rather than the user, and `expiring`/`animatedProfileImage` are shown *because* of the
-            /// user's own state rather than in spite of it.
-            case .groupLimit, .animatedProfileImage, .expiring: break
+            /// their plan already reads active. These are not that invitation - `groupActivated` and `groupNonAdmin` are about
+            /// whether the GROUP has Pro rather than the user, and `expiring`/`animatedProfileImage` are shown *because* of the
+            /// user's own state rather than in spite of it. `largerGroups` is an invitation to buy Pro, so it stays guarded.
+            case .groupActivated, .groupNonAdmin, .animatedProfileImage, .expiring: break
             default:
                 guard !currentUserProPlanIsActive else { return .suppressedPlanActive }
                 
@@ -1221,6 +1223,10 @@ public actor SessionProManager: SessionProManagerType {
         /// (and if the winning proof was an existing longer one, the rotating key matches it). It deliberately does
         /// not carry `E`/`G`/`A` any more, which is why they are written explicitly above.
         await updateWithLatestFromUserConfig()
+        
+        /// Groups this user has upgraded hold a copy of their proof, which has to follow the renewal or the group stops being Pro
+        /// when the old proof expires
+        await LibSession.refreshAdminProProofsIfNeeded(using: dependencies)
 
         /// First-ever proof: turn the pro badge on. It is off by default because being visible as a subscriber is
         /// the user's own choice, which is also why the condition is "has never held Pro" rather than "holds Pro
@@ -2372,6 +2378,8 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     nonisolated var characterLimit: Int { get }
     nonisolated var currentUserCurrentRotatingKeyPair: KeyPair? { get }
     nonisolated var currentUserCurrentProState: SessionPro.State { get }
+    /// The Session Pro revocation list as last fetched, including items whose `effectiveTimestampSeconds` hasn't been reached yet
+    nonisolated var revocationList: [RevocationItem] { get }
     
     nonisolated var state: AsyncStream<SessionPro.State> { get }
     
@@ -2419,6 +2427,58 @@ public extension SessionProManagerType {
 
     func refreshProState(forceLoadingState: Bool) async throws {
         try await refreshProState(immediate: false, forceLoadingState: forceLoadingState)
+    }
+}
+
+// MARK: - Group Limits
+
+public extension SessionProManagerType {
+    /// Explains a group's PRO badge
+    ///
+    /// The badge is about the group rather than the current user, so every member gets the same explanation whatever their own Pro
+    /// status.
+    @MainActor func showGroupActivatedCTA(presenting: @escaping (UIViewController) -> Void) {
+        showSessionProCTAIfNeeded(
+            .groupActivated(
+                proBadgeImage: UIView.image(
+                    for: .themedKey(SessionProBadge.Size.mini.cacheKey, themeBackgroundColor: .primary),
+                    generator: { SessionProBadge(size: .mini) }
+                )
+            ),
+            presenting: presenting
+        )
+    }
+    
+    /// Offers Session Pro to an admin whose group can't fit more members, leading to the purchase screen
+    ///
+    /// A user whose plan reads active but whose proof isn't usable yet (eg. while it is being fetched or renewed) mustn't be offered
+    /// what they already pay for, so they are told through `showToast` that their Pro status is still being checked instead. Every
+    /// larger-groups action which needs a usable proof falls back to this, so they all handle that case the same way.
+    ///
+    /// `afterPurchaseScreenClosed` is called once the purchase screen the CTA leads to closes, whether or not Session Pro was bought.
+    @MainActor func showLargerGroupsCTA(
+        limit: Int,
+        presenting: @escaping (UIViewController) -> Void,
+        showToast: @escaping @MainActor (String) -> Void,
+        afterPurchaseScreenClosed: (@MainActor () -> Void)? = nil
+    ) {
+        guard !currentUserProPlanIsActive else {
+            showToast("checkingProStatusContinue".localized())
+            return
+        }
+        
+        showSessionProCTAIfNeeded(
+            .largerGroups(limit: limit, renew: (currentUserCurrentProState.status == .expired)),
+            onConfirm: { [self] in
+                showSessionProBottomSheetIfNeeded(
+                    afterClosed: afterPurchaseScreenClosed.map { action -> (() -> Void) in
+                        { Task { @MainActor in action() } }
+                    },
+                    presenting: presenting
+                )
+            },
+            presenting: presenting
+        )
     }
 }
 

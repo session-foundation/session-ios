@@ -117,6 +117,7 @@ class ToastView: UIView {
         result.themeTextColor = .textPrimary
         result.textAlignment = .center
         result.numberOfLines = 0
+        result.accessibilityIdentifier = "toast-message"
         
         return result
     }()

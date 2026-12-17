@@ -6,10 +6,378 @@ import SessionUtil
 import SessionNetworkingKit
 import SessionUtilitiesKit
 
-// MARK: - Size Restrictions
+// MARK: - Member Limits
 
 public extension LibSession {
-    static var sizeMaxGroupMemberCount: Int { 100 }
+    /// The most members a group can have while Session Pro is disabled
+    static var preProGroupMemberLimit: Int { Int(SESSION_PROTOCOL_PRE_PRO_GROUP_MEMBER_LIMIT) }
+    
+    /// The most members a group can have when Session Pro is enabled and none of its admins has a valid Pro proof stored in it
+    static var standardGroupMemberLimit: Int { Int(SESSION_PROTOCOL_STANDARD_GROUP_MEMBER_LIMIT) }
+    
+    /// The most members a group can have when at least one of its admins has a valid Pro proof stored in it
+    static var proGroupMemberLimit: Int { Int(SESSION_PROTOCOL_PRO_GROUP_MEMBER_LIMIT) }
+    
+    /// The size of a group, how many members it may have and whether it is Pro, as `groups_member_limit` reports them
+    struct GroupMemberLimit: Sendable, Equatable, Hashable {
+        /// How full a group would be, used to colour member counts and progress bars
+        public enum Capacity: Sendable, Equatable {
+            /// At most 80% of the limit is taken
+            case normal
+            
+            /// More than 80% of the limit is taken but there is still room
+            case nearlyFull
+            
+            /// The group is at or over its limit
+            case full
+        }
+        
+        /// What the button which adds the selected contacts to a group (or creates it) should do
+        public enum AddAction: Sendable, Equatable {
+            /// Nothing is selected
+            case nothingSelected
+            
+            /// The selection fits, so the contacts can be added
+            case add
+            
+            /// The selection doesn't fit, but buying or renewing Session Pro would raise the limit enough to fit it
+            case upgrade(renew: Bool)
+            
+            /// The selection is `over` members past the limit and nothing the user can buy would make it fit; there is `room` for
+            /// that many more members
+            case overLimit(over: Int, room: Int)
+        }
+        
+        /// The number of members that count toward the limit, which leaves out members marked for removal
+        public let count: Int
+        
+        /// The most members the group may have; a group can be over its limit (eg. after its last Pro admin's proof expired)
+        public let limit: Int
+        
+        /// Whether at least one admin has a valid Session Pro proof stored in the group, which is never the case while Session Pro is
+        /// disabled
+        public let isPro: Bool
+        
+        /// The last unix timestamp (in seconds) at which the group is still Pro, or `nil` if it isn't Pro
+        ///
+        /// The group stops being Pro at this point without any config change, so anything showing `isPro` needs to be refreshed
+        /// once it passes
+        public let proUntilTimestampSeconds: Int64?
+        
+        /// How many more members can be added before the group reaches its limit
+        public var room: Int { max(0, limit - count) }
+        
+        public init(count: Int, limit: Int, isPro: Bool, proUntilTimestampSeconds: Int64?) {
+            self.count = count
+            self.limit = limit
+            self.isPro = isPro
+            self.proUntilTimestampSeconds = proUntilTimestampSeconds
+        }
+        
+        /// libSession always gives the status for a client with Session Pro enabled, so while it is disabled the group gets the
+        /// pre-Pro limit and is never Pro; this is the one place that decides it for every caller
+        init(_ status: groups_member_limit_status, proEnabled: Bool) {
+            guard proEnabled else {
+                self.count = Int(status.count)
+                self.limit = LibSession.preProGroupMemberLimit
+                self.isPro = false
+                self.proUntilTimestampSeconds = nil
+                return
+            }
+            
+            self.count = Int(status.count)
+            self.limit = Int(status.limit)
+            self.isPro = status.pro
+            self.proUntilTimestampSeconds = (status.pro ? status.pro_until_ts : nil)
+        }
+        
+        /// Returns whether `n` more members can be added to the group without exceeding its limit
+        ///
+        /// `n` must count every session id that will count toward the limit after the addition but doesn't now (which includes
+        /// a member marked for removal who is being added back) and leave out members who already count.
+        public func canAdd(_ n: Int) -> Bool {
+            guard n >= 0 else { return true }
+            
+            var cStatus: groups_member_limit_status = groups_member_limit_status(
+                count: count,
+                limit: limit,
+                pro: isPro,
+                pro_until_ts: (proUntilTimestampSeconds ?? 0)
+            )
+            
+            return groups_member_limit_can_add(&cStatus, n)
+        }
+        
+        /// Returns how full the group would be with `total` members
+        public static func capacity(total: Int, limit: Int) -> Capacity {
+            guard limit > 0, total < limit else { return .full }
+            
+            /// Compared in whole numbers so that, for example, 40 of 50 is still `normal` and 41 of 50 is `nearlyFull`
+            return ((total * 5) > (limit * 4) ? .nearlyFull : .normal)
+        }
+        
+        /// Returns what the button which adds `selectedCount` newly counting members should do
+        ///
+        /// - Parameters:
+        ///   - selectedCount: The number of selected contacts who will newly count toward the limit
+        ///   - canRaiseLimit: Whether buying or renewing Session Pro would raise this group's limit, which is only the case for an
+        ///   admin while Session Pro is enabled, the group isn't Pro and the admin's plan doesn't read active (an upsell must never be
+        ///   shown to someone who already pays for Pro)
+        ///   - renew: Whether the user's own Pro has expired, so the upsell should offer a renewal
+        public func addAction(selectedCount: Int, canRaiseLimit: Bool, renew: Bool) -> AddAction {
+            guard selectedCount > 0 else { return .nothingSelected }
+            guard !canAdd(selectedCount) else { return .add }
+            
+            /// Only offer the upsell if the Pro limit would actually fit the selection, otherwise buying Pro wouldn't help
+            if canRaiseLimit && (count + selectedCount) <= LibSession.proGroupMemberLimit {
+                return .upgrade(renew: renew)
+            }
+            
+            return .overLimit(over: ((count + selectedCount) - limit), room: room)
+        }
+        
+        /// Returns whether a creator gets a Pro group by selecting more members than a standard group allows
+        ///
+        /// A creator whose plan reads active but whose proof isn't usable yet (eg. while it is being fetched) counts too, so the
+        /// create screen doesn't change what it offers while the proof loads; creating the Pro group still waits for the proof.
+        private static func isProCreator(proEnabled: Bool, hasUsableProof: Bool, planIsActive: Bool) -> Bool {
+            return (proEnabled && (hasUsableProof || planIsActive))
+        }
+        
+        /// Returns the status a group created now with `selectedCount` other members would have
+        ///
+        /// A creator with Session Pro who selects more members than a standard group allows gets a Pro group, because their proof
+        /// is stored in it as it is created (see `MessageSender.createGroup`).
+        public static func forNewGroup(
+            selectedCount: Int,
+            proEnabled: Bool,
+            hasUsableProof: Bool,
+            planIsActive: Bool
+        ) -> GroupMemberLimit {
+            let standardLimit: Int = (proEnabled ? LibSession.standardGroupMemberLimit : LibSession.preProGroupMemberLimit)
+            
+            /// The creator is the group's first member
+            let isPro: Bool = (
+                isProCreator(proEnabled: proEnabled, hasUsableProof: hasUsableProof, planIsActive: planIsActive) &&
+                (1 + selectedCount) > standardLimit
+            )
+            
+            return GroupMemberLimit(
+                count: 1,
+                limit: (isPro ? LibSession.proGroupMemberLimit : standardLimit),
+                isPro: isPro,
+                proUntilTimestampSeconds: nil
+            )
+        }
+        
+        /// What the invite picker does with its selection once the purchase screen the larger-groups CTA led to closes
+        public enum InviteAfterPurchaseScreen: Sendable, Equatable {
+            /// The selection fits, so the contacts are added
+            case invite
+            
+            /// The admin now has a usable proof, so they are asked to confirm upgrading the group, after which the contacts are added
+            case upgradeThenInvite
+            
+            /// The admin's plan reads active but their proof isn't usable yet, so they are told their Pro status is still being
+            /// checked and the selection is kept
+            case proLoading
+        }
+        
+        /// Returns what the invite picker does with a selection of `selectedCount` contacts once the purchase screen the
+        /// larger-groups CTA led to closes, or `nil` to leave the selection as it is
+        ///
+        /// The admin may have bought Session Pro there, and the selection only got that far because it didn't fit, so with a usable
+        /// proof the group is upgraded (after the usual confirmation, as upgrading shows every member that the admin has Session
+        /// Pro) and the selection added. Only admins reach the picker, so the caller doesn't need to check for one.
+        public func inviteAfterPurchaseScreen(
+            selectedCount: Int,
+            proEnabled: Bool,
+            hasUsableProof: Bool,
+            planIsActive: Bool
+        ) -> InviteAfterPurchaseScreen? {
+            guard selectedCount > 0 else { return nil }
+            guard !canAdd(selectedCount) else { return .invite }
+            guard
+                proEnabled,
+                !isPro,
+                (count + selectedCount) <= LibSession.proGroupMemberLimit,
+                (hasUsableProof || planIsActive)
+            else { return nil }
+            
+            return (hasUsableProof ? .upgradeThenInvite : .proLoading)
+        }
+        
+        /// Returns whether buying or renewing Session Pro would raise this group's limit for the current user
+        ///
+        /// Upgrading a group needs an admin, and an upsell must never be shown to someone whose plan already reads active (even if
+        /// their proof hasn't been refreshed yet).
+        public func canRaiseLimit(isAdmin: Bool, proEnabled: Bool, planIsActive: Bool) -> Bool {
+            return (
+                isAdmin &&
+                proEnabled &&
+                !planIsActive &&
+                limit < LibSession.proGroupMemberLimit
+            )
+        }
+        
+        /// The line of small text shown above the create button for a creator with Session Pro
+        public enum NewGroupProNote: Sendable, Equatable {
+            /// The group would be a standard one, so the creator is told that selecting more than `limit` members makes it Pro
+            case hint(limit: Int)
+            
+            /// The group would be Pro, so the creator is told that its members will see that they have Session Pro
+            case visibility
+        }
+        
+        /// Returns the note shown above the create button for a group created now with `selectedCount` other members, or `nil`
+        /// if there is none
+        ///
+        /// Only a creator who would get a Pro group past the standard limit sees a note, and only while the selection can be
+        /// created (an over-limit selection already explains itself on the disabled button).
+        public static func noteForNewGroup(
+            selectedCount: Int,
+            proEnabled: Bool,
+            hasUsableProof: Bool,
+            planIsActive: Bool
+        ) -> NewGroupProNote? {
+            guard isProCreator(proEnabled: proEnabled, hasUsableProof: hasUsableProof, planIsActive: planIsActive) else {
+                return nil
+            }
+            
+            let status: GroupMemberLimit = forNewGroup(
+                selectedCount: selectedCount,
+                proEnabled: proEnabled,
+                hasUsableProof: hasUsableProof,
+                planIsActive: planIsActive
+            )
+            
+            guard status.canAdd(selectedCount) else { return nil }
+            
+            return (status.isPro ? .visibility : .hint(limit: status.limit))
+        }
+        
+        /// The inputs to `groups_member_limit` which don't come from the group's configs
+        public struct Inputs: Sendable {
+            /// Whether Session Pro is enabled in this client, which libSession leaves to the caller
+            let proEnabled: Bool
+            let nowTimestampSeconds: Int64
+            let revocations: [RevocationItem]
+            let backendPubkey: [UInt8]
+            
+            public init(
+                proEnabled: Bool,
+                nowTimestampSeconds: Int64,
+                revocations: [RevocationItem],
+                backendPubkey: [UInt8]
+            ) {
+                self.proEnabled = proEnabled
+                self.nowTimestampSeconds = nowTimestampSeconds
+                self.revocations = revocations
+                self.backendPubkey = backendPubkey
+            }
+            
+            /// Reads the inputs from the current Pro state and the network-adjusted clock
+            ///
+            /// The revocation list only affects whether the group is Pro, which nothing shows while Session Pro is disabled, so the
+            /// `sessionProManager` is only consulted when it is enabled.
+            public init(using dependencies: Dependencies) {
+                self.proEnabled = dependencies[feature: .sessionProEnabled]
+                self.nowTimestampSeconds = (dependencies.networkOffsetTimestampMs() / 1000)
+                self.revocations = (!self.proEnabled ? [] :
+                    dependencies[singleton: .sessionProManager].revocationList
+                )
+                self.backendPubkey = Array(Data(hex: Network.SessionPro.edPublicKey(using: dependencies)))
+            }
+        }
+    }
+    
+    /// Returns the group's member count, member limit and Pro status, or `nil` if libSession rejected the inputs
+    static func groupMemberLimit(
+        info: UnsafeMutablePointer<config_object>?,
+        members: UnsafeMutablePointer<config_object>?,
+        inputs: GroupMemberLimit.Inputs
+    ) -> GroupMemberLimit? {
+        guard inputs.backendPubkey.count == 32 else { return nil }
+        
+        /// libSession reads each revocation tag through a pointer, so the tags are packed into one buffer which stays alive for the
+        /// whole call
+        let revocations: [RevocationItem] = inputs.revocations.filter { $0.revocationTag.count == 32 }
+        let tagBytes: [UInt8] = revocations.flatMap { $0.revocationTag }
+        var status: groups_member_limit_status = groups_member_limit_status()
+        
+        let succeeded: Bool = tagBytes.withUnsafeBufferPointer { tagBuffer in
+            var cRevocations: [session_pro_backend_pro_revocation_item] = revocations
+                .enumerated()
+                .map { index, item in
+                    session_pro_backend_pro_revocation_item(
+                        revocation_tag: tagBuffer.baseAddress.map { $0 + (index * 32) },
+                        effective_ts: Int64(clamping: item.effectiveTimestampSeconds)
+                    )
+                }
+            
+            return inputs.backendPubkey.withUnsafeBufferPointer { pubkeyBuffer in
+                groups_member_limit(
+                    info,
+                    members,
+                    inputs.nowTimestampSeconds,
+                    &cRevocations,
+                    cRevocations.count,
+                    pubkeyBuffer.baseAddress,
+                    &status
+                )
+            }
+        }
+        
+        guard succeeded else { return nil }
+        
+        return GroupMemberLimit(status, proEnabled: inputs.proEnabled)
+    }
+}
+
+public extension LibSession.GroupMemberLimit {
+    /// Returns a task which tells observers of the group to re-read its status once its Pro status lapses, or `nil` if it isn't Pro
+    ///
+    /// A group stops being Pro when its last valid proof expires or its revocation takes effect, which changes no config, so a screen
+    /// showing the status has to schedule its own refresh. The caller owns the task and should cancel it when it is replaced.
+    func scheduleProStatusRefresh(
+        groupSessionId: String,
+        using dependencies: Dependencies
+    ) -> Task<Void, Never>? {
+        guard isPro, let proUntilTimestampSeconds: Int64 = proUntilTimestampSeconds else { return nil }
+        
+        /// The group is still Pro during `proUntilTimestampSeconds` itself, so the refresh waits until the second after it
+        let nowSeconds: Int64 = (dependencies.networkOffsetTimestampMs() / 1000)
+        let delaySeconds: Int64 = max(0, (proUntilTimestampSeconds + 1) - nowSeconds)
+        
+        return Task(priority: .utility) {
+            do { try await Task.sleep(for: .seconds(Int(delaySeconds))) }
+            catch { return }
+            
+            await dependencies.notify(
+                events: [
+                    ObservedEvent(
+                        key: .conversationUpdated(groupSessionId),
+                        value: ConversationEvent(id: groupSessionId, variant: .group, change: .proStatus)
+                    )
+                ]
+            )
+        }
+    }
+}
+
+public extension LibSessionCacheType {
+    /// Returns the member count, member limit and Pro status of a group whose configs are loaded, or `nil` if they aren't
+    func groupMemberLimit(
+        groupSessionId: SessionId,
+        inputs: LibSession.GroupMemberLimit.Inputs
+    ) -> LibSession.GroupMemberLimit? {
+        guard
+            case .groupInfo(let info) = config(for: .groupInfo, sessionId: groupSessionId),
+            case .groupMembers(let members) = config(for: .groupMembers, sessionId: groupSessionId)
+        else { return nil }
+        
+        return LibSession.groupMemberLimit(info: info, members: members, inputs: inputs)
+    }
 }
 
 // MARK: - Group Members Handling
@@ -99,6 +467,14 @@ internal extension LibSessionCacheType {
                 type: .updated(.role(role: member.role, status: member.roleStatus))
             )
         }
+        
+        /// The member count and which admins' proofs count both come from this config, so the group's member limit or Pro status
+        /// may have changed
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
         
         // Schedule a job to process the removals
         if (try? LibSession.extractPendingRemovals(from: conf, groupSessionId: groupSessionId))?.isEmpty == false {
@@ -226,10 +602,30 @@ internal extension LibSession {
         allowAccessToHistoricMessages: Bool,
         using dependencies: Dependencies
     ) throws {
+        let limitInputs: GroupMemberLimit.Inputs = GroupMemberLimit.Inputs(using: dependencies)
+        
         try dependencies.mutate(cache: .libSession) { cache in
             try cache.performAndPushChange(db, for: .groupMembers, sessionId: groupSessionId) { config in
                 guard case .groupMembers(let conf) = config else {
                     throw LibSessionError.invalidConfigObject(wanted: .groupMembers, got: config)
+                }
+                
+                /// The whole addition is refused if it doesn't fit, rather than adding as many as fit
+                ///
+                /// There is no status if the group's info config isn't loaded, and the addition isn't blocked on that
+                if
+                    let status: GroupMemberLimit = cache.groupMemberLimit(
+                        groupSessionId: groupSessionId,
+                        inputs: limitInputs
+                    ),
+                    !status.canAdd(
+                        try LibSession.countOfNewlyCountingMembers(
+                            in: conf,
+                            memberIds: members.map { $0.id }.asSet()
+                        )
+                    )
+                {
+                    throw LibSessionError.groupMemberLimitReached
                 }
                 
                 try members.forEach { memberId, profile in
@@ -265,6 +661,9 @@ internal extension LibSession {
                 }
             }
         }
+        
+        /// The member count shown against the group's limit comes from this config rather than the database
+        db.addConversationEvent(id: groupSessionId.hexString, variant: .group, type: .updated(.proStatus))
     }
     
     static func updateMemberStatus(
@@ -377,6 +776,9 @@ internal extension LibSession {
                 }
             }
         }
+        
+        /// The member count shown against the group's limit comes from this config rather than the database
+        db.addConversationEvent(id: groupSessionId.hexString, variant: .group, type: .updated(.proStatus))
     }
     
     static func removeMembers(
@@ -398,6 +800,9 @@ internal extension LibSession {
                 }
             }
         }
+        
+        /// The member count shown against the group's limit comes from this config rather than the database
+        db.addConversationEvent(id: groupSessionId.hexString, variant: .group, type: .updated(.proStatus))
     }
     
     static func updatingGroupMembers<T>(
@@ -472,6 +877,22 @@ internal extension LibSession {
             
             return member.supplement
         }
+    }
+    
+    /// Returns how many of `memberIds` would newly count toward the group's member limit if they were added, which is every id that
+    /// isn't a member yet and every member marked for removal
+    static func countOfNewlyCountingMembers(
+        in conf: UnsafeMutablePointer<config_object>?,
+        memberIds: Set<String>
+    ) throws -> Int {
+        return try memberIds.filter { memberId in
+            var cMemberId: [CChar] = try memberId.cString(using: .utf8) ?? { throw LibSessionError.invalidCConversion }()
+            var member: config_group_member = config_group_member()
+            
+            guard groups_members_get(conf, &member, &cMemberId) else { return true }
+            
+            return groups_members_get_status(conf, &member).isRemoveStatus
+        }.count
     }
     
     static func extractMembers(

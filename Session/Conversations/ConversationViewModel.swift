@@ -87,6 +87,9 @@ public class ConversationViewModel: OWSAudioPlayerDelegate, NavigatableStateHold
     @MainActor @Published private(set) var state: State
     private var observationTask: Task<Void, Never>?
     
+    /// Refreshes the group's PRO badge once its Pro status lapses, which happens without any config change
+    private var groupProStatusRefreshTask: Task<Void, Never>?
+    
     // MARK: - Initialization
     
     @MainActor init(
@@ -108,7 +111,14 @@ public class ConversationViewModel: OWSAudioPlayerDelegate, NavigatableStateHold
             .initialValue(self.state)
             .using(dependencies: dependencies)
             .query(ConversationViewModel.queryState)
-            .assign { [weak self] updatedState in self?.state = updatedState }
+            .assign { [weak self, dependencies] updatedState in
+                self?.groupProStatusRefreshTask?.cancel()
+                self?.groupProStatusRefreshTask = updatedState.threadInfo.groupInfo?.memberLimit?.scheduleProStatusRefresh(
+                    groupSessionId: updatedState.threadId,
+                    using: dependencies
+                )
+                self?.state = updatedState
+            }
     }
     
     deinit {
@@ -118,6 +128,7 @@ public class ConversationViewModel: OWSAudioPlayerDelegate, NavigatableStateHold
         }
         
         observationTask?.cancel()
+        groupProStatusRefreshTask?.cancel()
     }
     
     public enum ConversationViewModelEvent: Hashable {

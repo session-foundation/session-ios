@@ -228,19 +228,54 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
             .backgroundSecondary,
             .backgroundSecondary
         ]
-        result.set(.height, to: Values.footerGradientHeight(window: dependencies[singleton: .appContext].mainWindow))
+        fadeViewHeightConstraint = result.set(
+            .height,
+            to: Values.footerGradientHeight(window: dependencies[singleton: .appContext].mainWindow)
+        )
         
         return result
     }()
+    
+    private var fadeViewHeightConstraint: NSLayoutConstraint?
     
     private lazy var createGroupButton: SessionButton = {
         let result = SessionButton(style: .bordered, size: .large)
         result.translatesAutoresizingMaskIntoConstraints = false
         result.setTitle("create".localized(), for: .normal)
-        result.addTarget(self, action: #selector(createClosedGroup), for: .touchUpInside)
+        result.addTarget(self, action: #selector(createGroupButtonTapped), for: .touchUpInside)
         result.accessibilityIdentifier = "Create group"
         result.isAccessibilityElement = true
-        result.set(.width, to: 160)
+        /// The PRO badge and over-limit titles are longer than "Create"
+        result.set(.width, greaterThanOrEqualTo: 160)
+        
+        return result
+    }()
+    
+    /// The PRO badge is drawn in the button's title, which is a single accessibility element, so this sits over the badge to let UI
+    /// tests find it on its own
+    private lazy var proBadgeAccessibilityView: UIView = {
+        let result: UIView = UIView()
+        result.isUserInteractionEnabled = false
+        result.isAccessibilityElement = true
+        result.accessibilityIdentifier = "create-group-pro-badge"
+        result.accessibilityLabel = SessionProBadge.accessibilityLabel
+        result.accessibilityTraits = .image
+        result.isHidden = true
+        
+        return result
+    }()
+    
+    private lazy var capacityView: GroupCapacityView = GroupCapacityView()
+    
+    /// Shows a Pro creator either how to get a Pro group or, once they have selected enough for one, that its members will see
+    /// that they have Session Pro
+    private lazy var proGroupNoteLabel: UILabel = {
+        let result: UILabel = UILabel()
+        result.font = .systemFont(ofSize: Values.verySmallFontSize)
+        result.themeTextColor = .textSecondary
+        result.textAlignment = .center
+        result.numberOfLines = 0
+        result.isHidden = true
         
         return result
     }()
@@ -255,6 +290,16 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         let customTitleFontSize = Values.largeFontSize
         setNavBarTitle("groupCreate".localized(), customFontSize: customTitleFontSize)
         
+        /// The member count sits below the title, so the title (and the group name that replaces it when scrolling) is wrapped
+        /// in a stack with it
+        if let titleContainer: UIView = navigationItem.titleView {
+            let titleStackView: UIStackView = UIStackView(arrangedSubviews: [ titleContainer, capacityView ])
+            titleStackView.axis = .vertical
+            titleStackView.alignment = .center
+            titleStackView.spacing = 2
+            navigationItem.titleView = titleStackView
+        }
+        
         if !hideCloseButton {
             let closeButton = UIBarButtonItem(image: #imageLiteral(resourceName: "X"), style: .plain, target: self, action: #selector(close))
             closeButton.themeTintColor = .textPrimary
@@ -265,8 +310,24 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         
         // Set up content
         setUpViewHierarchy()
+        updateMemberLimitState()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        
+        /// The creator may have bought Session Pro from the larger-groups CTA, which raises the limit for the current selection
+        updateMemberLimitState()
+    }
+    
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        
+        proBadgeAccessibilityView.frame = (proBadgeAccessibilityView.isHidden ? nil :
+            createGroupButton.inlineImageFrame(in: view)
+        ) ?? .zero
+    }
+    
     private func setUpViewHierarchy() {
         view.addSubview(explanationLabel)
         explanationLabel.pin(.top, to: .top, of: view, withInset: Values.largeSpacing)
@@ -288,6 +349,13 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         view.addSubview(createGroupButton)
         createGroupButton.center(.horizontal, in: view)
         createGroupButton.pin(.bottom, to: .bottom, of: view.safeAreaLayoutGuide, withInset: -Values.smallSpacing)
+        
+        view.addSubview(proGroupNoteLabel)
+        proGroupNoteLabel.pin(.leading, to: .leading, of: view, withInset: Values.mediumSpacing)
+        proGroupNoteLabel.pin(.trailing, to: .trailing, of: view, withInset: -Values.mediumSpacing)
+        proGroupNoteLabel.pin(.bottom, to: .top, of: createGroupButton, withInset: -Values.smallSpacing)
+        
+        view.addSubview(proBadgeAccessibilityView)
     }
     
     // MARK: - Table View Data Source
@@ -352,6 +420,7 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         
         tableView.deselectRow(at: indexPath, animated: true)
         tableView.reloadRows(at: [indexPath], with: .none)
+        updateMemberLimitState()
     }
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -416,6 +485,153 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         dismiss(animated: true, completion: nil)
     }
     
+    /// A creator whose plan reads active but whose proof isn't usable yet still sees the Pro group, and is told to wait if they tap
+    /// create before the proof is ready
+    private func memberLimitState() -> (status: LibSession.GroupMemberLimit, action: LibSession.GroupMemberLimit.AddAction) {
+        let proEnabled: Bool = dependencies[feature: .sessionProEnabled]
+        let sessionProManager: SessionProManagerType = dependencies[singleton: .sessionProManager]
+        let status: LibSession.GroupMemberLimit = LibSession.GroupMemberLimit.forNewGroup(
+            selectedCount: selectedProfileIds.count,
+            proEnabled: proEnabled,
+            hasUsableProof: sessionProManager.currentUserHasProAccess,
+            planIsActive: sessionProManager.currentUserProPlanIsActive
+        )
+        
+        return (
+            status,
+            status.addAction(
+                selectedCount: selectedProfileIds.count,
+                canRaiseLimit: status.canRaiseLimit(
+                    isAdmin: true,
+                    proEnabled: proEnabled,
+                    planIsActive: sessionProManager.currentUserProPlanIsActive
+                ),
+                renew: (sessionProManager.currentUserCurrentProState.status == .expired)
+            )
+        )
+    }
+    
+    private func updateMemberLimitState() {
+        let state: (status: LibSession.GroupMemberLimit, action: LibSession.GroupMemberLimit.AddAction) = memberLimitState()
+        
+        capacityView.update(
+            capacity: GroupCapacityInfo(
+                total: (state.status.count + selectedProfileIds.count),
+                limit: state.status.limit
+            )
+        )
+        
+        switch state.action {
+            /// Tapping with nothing selected explains that members are needed, so the button stays enabled
+            case .nothingSelected, .add:
+                createGroupButton.setTitle(
+                    (state.status.isPro ?
+                        "proGroupCreate"
+                            .put(key: "icon", value: SessionButton.InlineImage.marker)
+                            .localized() :
+                        "create".localized()
+                    ),
+                    inlineImage: (state.status.isPro ? .proBadge() : nil)
+                )
+                createGroupButton.isEnabled = true
+                
+            case .upgrade(let renew):
+                createGroupButton.setTitle((renew ? "renew" : "upgradeTo").localized(), inlineImage: .proBadge())
+                createGroupButton.isEnabled = true
+                
+            case .overLimit(let over, _):
+                createGroupButton.setTitle(
+                    "groupMemberLimitOver"
+                        .putNumber(over)
+                        .put(key: "count", value: over)
+                        .localized(),
+                    inlineImage: nil
+                )
+                createGroupButton.isEnabled = false
+        }
+        
+        let sessionProManager: SessionProManagerType = dependencies[singleton: .sessionProManager]
+        let note: LibSession.GroupMemberLimit.NewGroupProNote? = LibSession.GroupMemberLimit.noteForNewGroup(
+            selectedCount: selectedProfileIds.count,
+            proEnabled: dependencies[feature: .sessionProEnabled],
+            hasUsableProof: sessionProManager.currentUserHasProAccess,
+            planIsActive: sessionProManager.currentUserProPlanIsActive
+        )
+        
+        switch note {
+            case .hint(let limit):
+                proGroupNoteLabel.text = "proGroupCreateHint"
+                    .put(key: "limit", value: limit)
+                    .localized()
+                proGroupNoteLabel.accessibilityIdentifier = "create-pro-group-hint"
+                
+            /// Creating a Pro group stores the creator's proof in it, which every member can see
+            case .visibility:
+                proGroupNoteLabel.text = "proGroupCreateDescription".localized()
+                proGroupNoteLabel.accessibilityIdentifier = "create-pro-group-description"
+                
+            case .none: break
+        }
+        proGroupNoteLabel.isHidden = (note == nil)
+        
+        /// Only "Create [PRO] Group" gets the badge's own element; "Upgrade to [PRO]" is an upsell rather than the group's status
+        proBadgeAccessibilityView.isHidden = {
+            switch state.action {
+                case .nothingSelected, .add: return !state.status.isPro
+                case .upgrade, .overLimit: return true
+            }
+        }()
+        view.setNeedsLayout()
+        
+        /// The fade and the list's bottom inset grow with the line so that it sits on the fade rather than over the contacts
+        let noteHeight: CGFloat = (note == nil ? 0 :
+            proGroupNoteLabel.sizeThatFits(
+                CGSize(width: (view.bounds.width - (Values.mediumSpacing * 2)), height: .greatestFiniteMagnitude)
+            ).height + Values.smallSpacing
+        )
+        let footerHeight: CGFloat = (
+            Values.footerGradientHeight(window: dependencies[singleton: .appContext].mainWindow) +
+            noteHeight
+        )
+        fadeViewHeightConstraint?.constant = footerHeight
+        tableView.contentInset.bottom = footerHeight
+    }
+    
+    @objc private func createGroupButtonTapped() {
+        let state: (status: LibSession.GroupMemberLimit, action: LibSession.GroupMemberLimit.AddAction) = memberLimitState()
+        
+        switch state.action {
+            case .nothingSelected, .add:
+                guard !state.status.isPro || LibSession.AdminProCredential.current(using: dependencies) != nil else {
+                    return showToast("checkingProStatusContinue".localized())
+                }
+                
+                createClosedGroup()
+                
+            case .upgrade:
+                dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+                    limit: state.status.limit,
+                    presenting: { [weak self] modal in self?.present(modal, animated: true) },
+                    showToast: { [weak self] text in self?.showToast(text) }
+                )
+                
+            /// The button is disabled while the selection is over the limit
+            case .overLimit: return
+        }
+    }
+    
+    private func showToast(_ text: String) {
+        let toastController: ToastController = ToastController(text: text, background: .toast_background)
+        toastController.presentToastView(
+            fromBottomOfView: view,
+            inset: (
+                view.bounds.height -
+                (proGroupNoteLabel.isHidden ? createGroupButton : proGroupNoteLabel).frame.minY +
+                Values.smallSpacing
+            )
+        )
+    }
+    
     @objc private func createClosedGroup() {
         func showError(title: String, message: String = "") {
             let modal: ConfirmationModal = ConfirmationModal(
@@ -441,9 +657,15 @@ final class NewClosedGroupVC: BaseVC, UITableViewDataSource, UITableViewDelegate
         guard selectedProfileIds.count >= 1 else {
             return showError(title: "groupCreateErrorNoMembers".localized())
         }
-        /// Minus one because we're going to include self later
-        guard selectedProfileIds.count < (LibSession.sizeMaxGroupMemberCount - 1) else {
-            return showError(title: "groupAddMemberMaximum".localized())
+        /// The button only gets here once the selection fits, but the status is checked again as the creator's Pro may have changed
+        let status: LibSession.GroupMemberLimit = memberLimitState().status
+        
+        guard status.canAdd(selectedProfileIds.count) else {
+            return showError(
+                title: "groupMemberLimitReached"
+                    .put(key: "limit", value: status.limit)
+                    .localized()
+            )
         }
         let selectedProfiles: [(String, Profile?)] = self.selectedProfileIds.map { id in
             (id, self.contacts.first { $0.profileId == id }?.profile)

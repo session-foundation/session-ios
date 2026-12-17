@@ -1308,6 +1308,9 @@ public extension LibSession {
         let invited: Bool
         let wasKickedFromGroup: Bool
         let wasGroupDestroyed: Bool
+        
+        /// The group's member count, member limit and Pro status, or `nil` if the group's configs aren't loaded
+        var memberLimit: GroupMemberLimit? = nil
 
         /// Whether this entry is what a config merge leaves of a group another of our devices erased, rather than a group we
         /// are (or were) in

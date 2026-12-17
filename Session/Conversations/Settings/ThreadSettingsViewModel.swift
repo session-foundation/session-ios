@@ -31,6 +31,9 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
     @MainActor @Published private(set) var internalState: ViewModelState
     private var observationTask: Task<Void, Never>?
     
+    /// Refreshes the group's member limit and PRO badge once its Pro status lapses, which happens without any config change
+    private var groupProStatusRefreshTask: Task<Void, Never>?
+    
     private let didTriggerSearch: () -> ()
     private var updatedName: String?
     private var updatedDescription: String?
@@ -61,9 +64,18 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
             .assign { [weak self] updatedState in
                 guard let self = self else { return }
                 
+                self.groupProStatusRefreshTask?.cancel()
+                self.groupProStatusRefreshTask = updatedState.threadInfo.groupInfo?.memberLimit?.scheduleProStatusRefresh(
+                    groupSessionId: updatedState.threadInfo.id,
+                    using: self.dependencies
+                )
                 self.state.updateTableData(updatedState.sections(viewModel: self, previousState: self.internalState))
                 self.internalState = updatedState
             }
+    }
+    
+    deinit {
+        groupProStatusRefreshTask?.cancel()
     }
     
     // MARK: - Config
@@ -131,6 +143,9 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
         case notifications
         case addToOpenGroup
         case groupMembers
+        case askAdminToUpgradeGroup
+        case upgradeGroup
+        case removeGroupPro
         case attachments
         
         case editGroup
@@ -414,6 +429,9 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                     viewGenerator: { SessionProBadge(size: .medium) }
                                 )
                             }(),
+                            /// A contact's badge stays part of the name's element; a group's badge shows its Pro status, which UI tests
+                            /// check on its own
+                            imageAccessibilityIdentifier: (state.threadInfo.variant == .group ? "group-settings-pro-badge" : nil),
                             onTextTap: { [weak viewModel] in
                                 guard let info: ConfirmationModal.Info = viewModel?.updateDisplayNameModal(state: state) else {
                                     return
@@ -422,10 +440,18 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                 viewModel?.transitionToScreen(ConfirmationModal(info: info), transitionType: .present)
                             },
                             onImageTap: { [weak viewModel, dependencies = viewModel.dependencies] in
-                                /// **The gate reads ACCESS.** Note the prompt below is NOT covered by the DISPLAY guard in
-                                /// `showSessionProCTAIfNeeded` on the group path: `.groupLimit` is on that function's exempt
-                                /// list, so a user whose plan reads active still sees it. That is correct here: the variant
-                                /// asks whether the GROUP has Pro, which is independent of the user's own plan
+                                guard state.threadInfo.variant != .group else {
+                                    dependencies[singleton: .sessionProManager].showGroupActivatedCTA(
+                                        presenting: { [weak viewModel] modal in
+                                            viewModel?.transitionToScreen(modal, transitionType: .present)
+                                        }
+                                    )
+                                    return
+                                }
+                                
+                                /// **The gate reads ACCESS.** The prompt below is covered by the DISPLAY guard in
+                                /// `showSessionProCTAIfNeeded`, so a user whose plan reads active but whose proof isn't valid yet sees
+                                /// nothing rather than an upsell
                                 guard !dependencies[singleton: .sessionProManager].currentUserHasProAccess else {
                                     guard let info: ConfirmationModal.Info = viewModel?.updateDisplayNameModal(state: state) else {
                                         return
@@ -436,31 +462,12 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                     return
                                 }
                                 
-                                let proCTAModalVariant: ProCTAModal.Variant = {
-                                    switch state.threadInfo.variant {
-                                        case .group:
-                                            return .groupLimit(
-                                                isAdmin: (state.threadInfo.groupInfo?.currentUserRole == .admin),
-                                                isSessionProActivated: (state.threadInfo.groupInfo?.isProGroup == true),
-                                                proBadgeImage: UIView.image(
-                                                    for: .themedKey(
-                                                        SessionProBadge.Size.mini.cacheKey,
-                                                        themeBackgroundColor: .primary
-                                                    ),
-                                                    generator: { SessionProBadge(size: .mini) }
-                                                )
-                                            )
-                                        default:
-                                            return .generic(
-                                                renew: dependencies[singleton: .sessionProManager]
-                                                    .currentUserCurrentProState
-                                                    .status == .expired
-                                            )
-                                    }
-                                }()
-                                
                                 dependencies[singleton: .sessionProManager].showSessionProCTAIfNeeded(
-                                    proCTAModalVariant,
+                                    .generic(
+                                        renew: dependencies[singleton: .sessionProManager]
+                                            .currentUserCurrentProState
+                                            .status == .expired
+                                    ),
                                     onConfirm: {
                                         dependencies[singleton: .sessionProManager].showSessionProBottomSheetIfNeeded(
                                             presenting: { [weak viewModel] bottomSheet in
@@ -842,13 +849,59 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                                 title: SessionListScreenContent.TextInfo(
                                     "groupMembers".localized(),
                                     font: .Headings.H8
-                                )
+                                ),
+                                description: state.threadInfo.groupInfo?.memberLimit.map { status in
+                                    SessionListScreenContent.TextInfo(
+                                        "groupMemberCount"
+                                            .put(key: "count", value: status.count.formatted())
+                                            .put(key: "limit", value: status.limit.formatted())
+                                            .localized(),
+                                        font: .Body.smallRegular,
+                                        /// Follows the bar's colours so the count changes at the same point as the rows which
+                                        /// depend on it
+                                        color: {
+                                            switch LibSession.GroupMemberLimit.capacity(total: status.count, limit: status.limit) {
+                                                case .normal: return .textPrimary
+                                                case .nearlyFull: return .warning
+                                                case .full: return .danger
+                                            }
+                                        }(),
+                                        accessibility: Accessibility(identifier: "group-member-count")
+                                    )
+                                }
                             )
                         ),
                         accessibility: Accessibility(
                             identifier: "Group members"
                         ),
                         onTap: { [weak viewModel] in viewModel?.viewMembers(state: state) }
+                    )
+                ),
+                
+                (!viewModel.canShowAskAdminToUpgradeGroup(state: state) ? nil :
+                    SessionListScreenContent.ListItemInfo(
+                        id: .askAdminToUpgradeGroup,
+                        variant: .cell(
+                            info: ListItemCell.Info(
+                                leadingAccessory: .proBadge(size: .small, themeBackgroundColor: .primary),
+                                title: SessionListScreenContent.TextInfo(
+                                    "proGroupUpgrade".localized(),
+                                    font: .Headings.H8,
+                                    color: .primary
+                                )
+                            )
+                        ),
+                        accessibility: Accessibility(
+                            identifier: "request-group-upgrade-menu-option"
+                        ),
+                        onTap: { [weak viewModel] in
+                            viewModel?.dependencies[singleton: .sessionProManager].showSessionProCTAIfNeeded(
+                                .groupNonAdmin(limit: LibSession.proGroupMemberLimit),
+                                presenting: { [weak viewModel] modal in
+                                    viewModel?.transitionToScreen(modal, transitionType: .present)
+                                }
+                            )
+                        }
                     )
                 ),
                 
@@ -889,6 +942,7 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
             adminActionsSection = SectionModel(
                 model: .adminActions,
                 elements: [
+                    viewModel.upgradeGroupItem(state: state),
                     SessionListScreenContent.ListItemInfo(
                         id: .editGroup,
                         variant: .cell(
@@ -914,7 +968,7 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                             )
                         }
                     )
-                ]
+                ].compactMap { $0 }
             )
             
             if viewModel.dependencies[feature: .updatedGroupsAllowPromotions] {
@@ -1016,6 +1070,10 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                         }
                     )
                 )
+            }
+            
+            if let removeGroupProItem: SessionListScreenContent.ListItemInfo<ListItem> = viewModel.removeGroupProItem(state: state) {
+                adminActionsSection?.elements.append(removeGroupProItem)
             }
         }
         
@@ -1729,6 +1787,13 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
         transitionToConversation: @escaping @MainActor (ConversationInfoViewModel?) -> Void,
         using dependencies: Dependencies
     ) -> UIViewController {
+        let limitInputs: LibSession.GroupMemberLimit.Inputs = LibSession.GroupMemberLimit.Inputs(using: dependencies)
+        let memberLimit: LibSession.GroupMemberLimit? = (try? SessionId(from: threadId)).flatMap { groupSessionId in
+            dependencies.mutate(cache: .libSession) { cache in
+                cache.groupMemberLimit(groupSessionId: groupSessionId, inputs: limitInputs)
+            }
+        }
+        
         return SessionTableViewController(
             viewModel: UserListViewModel(
                 title: "groupMembers".localized(),
@@ -1770,9 +1835,121 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                         transitionToConversation(maybeThreadInfo)
                     }
                 },
+                memberLimit: memberLimit.map { UserListViewModel<GroupMember>.MemberLimit(status: $0, selection: nil) },
                 using: dependencies
             )
         )
+    }
+    
+    /// Members who aren't admins can ask an admin to upgrade a group which isn't Pro once it is nearly full, which is when the limit
+    /// starts to matter to them
+    @MainActor fileprivate func canShowAskAdminToUpgradeGroup(state: ViewModelState) -> Bool {
+        guard
+            dependencies[feature: .sessionProEnabled],
+            let groupInfo: ConversationInfoViewModel.GroupInfo = state.threadInfo.groupInfo,
+            groupInfo.currentUserRole != nil,
+            groupInfo.currentUserRole != .admin,
+            let status: LibSession.GroupMemberLimit = groupInfo.memberLimit,
+            !status.isPro
+        else { return false }
+        
+        return (LibSession.GroupMemberLimit.capacity(total: status.count, limit: status.limit) != .normal)
+    }
+    
+    /// Any admin of a group which isn't Pro can upgrade it with their Session Pro (or be offered it)
+    @MainActor fileprivate func upgradeGroupItem(state: ViewModelState) -> SessionListScreenContent.ListItemInfo<ListItem>? {
+        guard
+            dependencies[feature: .sessionProEnabled],
+            state.threadInfo.groupInfo?.currentUserRole == .admin,
+            let status: LibSession.GroupMemberLimit = state.threadInfo.groupInfo?.memberLimit,
+            !status.isPro,
+            let groupSessionId: SessionId = try? SessionId(from: state.threadInfo.id)
+        else { return nil }
+        
+        return SessionListScreenContent.ListItemInfo(
+            id: .upgradeGroup,
+            variant: .cell(
+                info: ListItemCell.Info(
+                    leadingAccessory: .proBadge(size: .small, themeBackgroundColor: .primary),
+                    title: SessionListScreenContent.TextInfo(
+                        "proGroupUpgrade".localized(),
+                        font: .Headings.H8,
+                        color: .primary
+                    )
+                )
+            ),
+            accessibility: Accessibility(
+                identifier: "upgrade-group-menu-option"
+            ),
+            onTap: { [weak self] in self?.upgradeGroup(groupSessionId: groupSessionId, status: status) }
+        )
+    }
+    
+    /// An admin whose own proof makes the group Pro can stop sharing it
+    @MainActor fileprivate func removeGroupProItem(state: ViewModelState) -> SessionListScreenContent.ListItemInfo<ListItem>? {
+        guard
+            dependencies[feature: .sessionProEnabled],
+            state.threadInfo.groupInfo?.currentUserRole == .admin,
+            state.threadInfo.groupInfo?.memberLimit?.isPro == true,
+            let groupSessionId: SessionId = try? SessionId(from: state.threadInfo.id),
+            LibSession.hasOwnAdminProProof(groupSessionId: groupSessionId, using: dependencies)
+        else { return nil }
+        
+        return SessionListScreenContent.ListItemInfo(
+            id: .removeGroupPro,
+            variant: .cell(
+                info: ListItemCell.Info(
+                    leadingAccessory: .icon(.circleX, tintColor: .danger),
+                    title: SessionListScreenContent.TextInfo(
+                        "proGroupRemove".localized(),
+                        font: .Headings.H8,
+                        color: .danger
+                    )
+                )
+            ),
+            accessibility: Accessibility(
+                identifier: "remove-group-pro-menu-option"
+            ),
+            confirmationInfo: ConfirmationModal.Info(
+                title: "proGroupRemove".localized(),
+                body: .text(
+                    "proGroupRemoveDescription"
+                        .put(key: "limit", value: LibSession.standardGroupMemberLimit)
+                        .localized(),
+                    /// The explanation is long, and scrolling would hide part of what the admin is agreeing to
+                    scrollMode: .never
+                ),
+                confirmTitle: "remove".localized(),
+                confirmStyle: .danger,
+                confirmAccessibility: Accessibility(identifier: "remove-group-pro-confirm-button"),
+                cancelStyle: .alert_text
+            ),
+            onTap: { [dependencies] in
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        try await dependencies[singleton: .storage].write { db in
+                            try LibSession.eraseOwnAdminProProof(db, groupSessionId: groupSessionId, using: dependencies)
+                        }
+                    }
+                    catch {
+                        Log.error(.threadSettingsViewModel, "Failed to remove group Pro due to error: \(error)")
+                    }
+                }
+            }
+        )
+    }
+    
+    @MainActor private func upgradeGroup(groupSessionId: SessionId, status: LibSession.GroupMemberLimit) {
+        guard let credential: LibSession.AdminProCredential = LibSession.AdminProCredential.current(using: dependencies) else {
+            dependencies[singleton: .sessionProManager].showLargerGroupsCTA(
+                limit: status.limit,
+                presenting: { [weak self] modal in self?.transitionToScreen(modal, transitionType: .present) },
+                showToast: { [weak self] text in self?.showToast(text: text, backgroundColor: .toast_background) }
+            )
+            return
+        }
+        
+        confirmUpgradeGroup(groupSessionId: groupSessionId, credential: credential, using: dependencies)
     }
     
     private func viewMembers(state: ViewModelState) {
@@ -2608,3 +2785,51 @@ private extension ConversationInfoViewModel {
     }
 }
 
+// MARK: - Upgrade Group
+
+extension NavigatableStateHolder {
+    /// Stores the admin's proof in the group once they confirm, which they need to because it lets every member see that they have
+    /// Session Pro
+    @MainActor func confirmUpgradeGroup(
+        groupSessionId: SessionId,
+        credential: LibSession.AdminProCredential,
+        using dependencies: Dependencies,
+        onUpgraded: @escaping @MainActor () -> Void = {}
+    ) {
+        transitionToScreen(
+            ConfirmationModal(
+                info: ConfirmationModal.Info(
+                    title: "proGroupUpgrade".localized(),
+                    body: .text(
+                        "proGroupUpgradeDescription"
+                            .put(key: "limit", value: LibSession.proGroupMemberLimit)
+                            .localized()
+                    ),
+                    confirmTitle: "upgrade".localized(),
+                    confirmStyle: .primary,
+                    confirmAccessibility: Accessibility(identifier: "upgrade-group-confirm-button"),
+                    cancelStyle: .alert_text,
+                    onConfirm: { _ in
+                        Task.detached(priority: .userInitiated) {
+                            do {
+                                try await dependencies[singleton: .storage].write { db in
+                                    try LibSession.upgradeGroupWithAdminProProof(
+                                        db,
+                                        groupSessionId: groupSessionId,
+                                        credential: credential,
+                                        using: dependencies
+                                    )
+                                }
+                                await MainActor.run { onUpgraded() }
+                            }
+                            catch {
+                                Log.error(.libSession, "Failed to upgrade group due to error: \(error)")
+                            }
+                        }
+                    }
+                )
+            ),
+            transitionType: .present
+        )
+    }
+}

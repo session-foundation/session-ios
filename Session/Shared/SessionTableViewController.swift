@@ -391,11 +391,18 @@ class SessionTableViewController<ViewModel>: BaseVC, UITableViewDataSource, UITa
             }
             .store(in: &disposables)
         
+        viewModel.titleCapacity
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] capacity in
+                self?.titleView.update(capacity: capacity)
+            }
+            .store(in: &disposables)
+        
         viewModel.footerButtonInfo
             .receive(on: DispatchQueue.main)
             .sink { [weak self, dependencies = viewModel.dependencies] buttonInfo in
                 if let buttonInfo: SessionButton.Info = buttonInfo {
-                    self?.footerButton.setTitle(buttonInfo.title, for: .normal)
+                    self?.footerButton.setTitle(buttonInfo.title, inlineImage: buttonInfo.inlineImage)
                     self?.footerButton.style = buttonInfo.style
                     self?.footerButton.isEnabled = buttonInfo.isEnabled
                     self?.footerButton.set(.width, greaterThanOrEqualTo: buttonInfo.minWidth)

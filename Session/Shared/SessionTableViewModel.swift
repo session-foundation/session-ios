@@ -32,6 +32,9 @@ protocol SessionTableViewModel: AnyObject, SectionedTableData {
     @MainActor var footerView: AnyPublisher<UIView?, Never> { get }
     @MainActor var footerButtonInfo: AnyPublisher<SessionButton.Info?, Never> { get }
     
+    /// A group's member count against its limit, shown under the title
+    @MainActor var titleCapacity: AnyPublisher<GroupCapacityInfo?, Never> { get }
+    
     // MARK: - Functions
     
     func canEditRow(at indexPath: IndexPath) -> Bool
@@ -50,6 +53,7 @@ extension SessionTableViewModel {
     var tableData: [SectionModel] { state.tableData }
     @MainActor var footerView: AnyPublisher<UIView?, Never> { Just(nil).eraseToAnyPublisher() }
     @MainActor var footerButtonInfo: AnyPublisher<SessionButton.Info?, Never> { Just(nil).eraseToAnyPublisher() }
+    @MainActor var titleCapacity: AnyPublisher<GroupCapacityInfo?, Never> { Just(nil).eraseToAnyPublisher() }
     
     // MARK: - Functions
     

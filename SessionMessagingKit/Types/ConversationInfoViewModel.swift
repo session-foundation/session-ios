@@ -285,7 +285,7 @@ public struct ConversationInfoViewModel: PagableRecord, Sendable, Equatable, Has
                             .contains(.proBadge)
                     )
                     
-                case .group: return false   // TODO: [PRO] Determine if the group is PRO
+                case .group: return (groupInfo?.isProGroup == true)
                 case .community, .legacyGroup: return false
             }
         }()
@@ -640,6 +640,11 @@ public extension ConversationInfoViewModel {
         public let adminProfile: Profile?
         public let currentUserRole: GroupMember.Role?
         public let numAdmins: Int
+        
+        /// The group's member count, member limit and Pro status as of the last libSession fetch, or `nil` if the group's configs
+        /// aren't loaded
+        public let memberLimit: LibSession.GroupMemberLimit?
+        
         public let isProGroup: Bool
         
         init(
@@ -665,9 +670,8 @@ public extension ConversationInfoViewModel {
             self.numAdmins = dataCache.groupMembers(for: group.threadId)
                 .filter { $0.role == .admin }
                 .count
-            
-            // TODO: [PRO] Need to determine whether it's a PRO group conversation
-            self.isProGroup = false
+            self.memberLimit = dataCache.groupInfo(for: group.threadId)?.memberLimit
+            self.isProGroup = (self.memberLimit?.isPro == true)
         }
     }
 }

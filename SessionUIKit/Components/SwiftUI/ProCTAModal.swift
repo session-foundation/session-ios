@@ -10,7 +10,15 @@ public struct ProCTAModal: View {
         case longerMessages(renew: Bool)
         case animatedProfileImage(isSessionProActivated: Bool, renew: Bool)
         case morePinnedConvos(isOverTheLimit: Bool, renew: Bool)
-        case groupLimit(isAdmin: Bool, isSessionProActivated: Bool, proBadgeImage: UIImage)
+        
+        /// Explains that a group is Pro, shown to every member whatever their own Pro status
+        case groupActivated(proBadgeImage: UIImage)
+        
+        /// Tells a member who isn't an admin that an admin with Session Pro could raise the group's limit to `limit`
+        case groupNonAdmin(limit: Int)
+        
+        /// Offers Session Pro to an admin so their groups can have more than `limit` members
+        case largerGroups(limit: Int, renew: Bool)
         case expiring(timeLeft: String?)
     }
     
@@ -148,7 +156,7 @@ public struct ProCTAModal: View {
                                         )
                                 }
 
-                            case .groupLimit(_, let isSessionProActivated, _) where isSessionProActivated:
+                            case .groupActivated:
                                 HStack(spacing: Values.smallSpacing) {
                                     SessionProBadge_SwiftUI(size: .large)
                                     
@@ -205,10 +213,7 @@ public struct ProCTAModal: View {
                             }
                         }
                         
-                        if
-                            case .groupLimit(_, let isSessionProActivated, let proBadgeImage) = variant,
-                            isSessionProActivated
-                        {
+                        if case .groupActivated(let proBadgeImage) = variant {
                             (Text(variant.subtitle(sessionProUIManager: sessionProUIManager).string) + Text(" \(Image(uiImage: proBadgeImage))"))
                                 .font(.Body.largeRegular)
                                 .foregroundColor(themeColor: .textSecondary)
@@ -248,9 +253,12 @@ public struct ProCTAModal: View {
                                             .foregroundColor(themeColor: .sessionButton_text)
                                     }
                                     
+                                    /// A benefit which doesn't fit on one line (eg. "Larger group chats up to 300 members" at larger
+                                    /// text sizes) wraps rather than being truncated
                                     Text(variant.benefits[index].description)
                                         .font(.Body.largeRegular)
                                         .foregroundColor(themeColor: .textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                         .frame(
                                             maxWidth: .infinity,
                                             alignment: .leading
@@ -373,10 +381,11 @@ public extension ProCTAModal {
 public extension ProCTAModal.Variant {
     var isRenewing: Bool {
         switch self {
-            case .generic(let renew), .longerMessages(let renew), .animatedProfileImage(_, let renew), .morePinnedConvos(_, let renew):
+            case .generic(let renew), .longerMessages(let renew), .animatedProfileImage(_, let renew),
+                .morePinnedConvos(_, let renew), .largerGroups(_, let renew):
                 return renew
             
-            case .groupLimit, .expiring: return false
+            case .groupActivated, .groupNonAdmin, .expiring: return false
         }
     }
     
@@ -387,8 +396,8 @@ public extension ProCTAModal.Variant {
             case .longerMessages: return "HigherCharLimitCTA.webp"
             case .animatedProfileImage: return "AnimatedProfileCTA.webp"
             case .morePinnedConvos: return "PinnedConversationsCTA.webp"
-            case .groupLimit(false, false, _): return "GroupNonAdminCTA.webp"
-            case .groupLimit: return "GroupAdminCTA.webp"
+            case .groupNonAdmin: return "GroupNonAdminCTA.webp"
+            case .groupActivated, .largerGroups: return "GroupAdminCTA.webp"
         }
     }
     
@@ -482,19 +491,24 @@ public extension ProCTAModal.Variant {
                     .put(key: "limit", value: sessionProUIManager.pinnedConversationLimit)
                     .localizedFormatted(baseFont: Fonts.Body.largeRegular)
             
-            case .groupLimit(_, isSessionProActivated: true, _):
+            case .groupActivated:
                 return "proGroupActivatedDescription"
                     .localizedFormatted(baseFont: Fonts.Body.largeRegular)
             
-            case .groupLimit(isAdmin: true, isSessionProActivated: false, _):
-                return "proUserProfileModalCallToAction"
+            case .groupNonAdmin(let limit):
+                return "proGroupUpgradeNonAdmin"
+                    .put(key: "limit", value: limit)
+                    .localizedFormatted(baseFont: Fonts.Body.largeRegular)
+            
+            case .largerGroups(let limit, renew: true):
+                return "proRenewLargerGroups"
+                    .put(key: "limit", value: limit)
                     .localizedFormatted(baseFont: Fonts.Body.largeRegular)
                 
-            case .groupLimit(isAdmin: false, isSessionProActivated: false, _):
-                // TODO: [PRO] Localise this when we implement group pro features
-                return ThemedAttributedString(
-                    string: "Want to upgrade this group to Pro? Tell one of the group admins to upgrade to Pro"
-                )
+            case .largerGroups(let limit, renew: false):
+                return "proCallToActionLargerGroups"
+                    .put(key: "limit", value: limit)
+                    .localizedFormatted(baseFont: Fonts.Body.largeRegular)
             
             case .expiring(let timeLeft) where timeLeft?.isEmpty == false:
                 return "proExpiringSoonDescription"
@@ -514,10 +528,8 @@ public extension ProCTAModal.Variant {
             case .animatedProfileImage(isSessionProActivated: false, _): return [ .animatedProfileImage, .longerMessages, .loadsMore ]
             case .animatedProfileImage: return []
             case .morePinnedConvos: return [ .morePinnedConvos, .longerMessages, .loadsMore ]
-            case .groupLimit(isAdmin: true, isSessionProActivated: false, _):
-                return [ .largerGroups, .longerMessages, .loadsMore ]
-                
-            case .groupLimit: return []
+            case .largerGroups: return [ .largerGroups, .longerMessages, .loadsMore ]
+            case .groupActivated, .groupNonAdmin: return []
             case .expiring: return [ .longerMessages, .morePinnedConvos, .animatedProfileImage ]
         }
     }
@@ -545,7 +557,7 @@ public extension ProCTAModal.Variant {
     var onlyShowCloseButton: Bool {
         switch self {
             case .animatedProfileImage(let isSessionProActivated, _): return isSessionProActivated
-            case .groupLimit(let isAdmin, let isSessionProActivated, _): return (!isAdmin || isSessionProActivated)
+            case .groupActivated, .groupNonAdmin: return true
             default: return false
         }
     }

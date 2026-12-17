@@ -65,6 +65,28 @@ public enum GroupLeavingJob: JobExecutor {
                 return details.behaviour
             }()
             
+            /// An admin's stored proof keeps showing the group's members that they have Session Pro, so it is erased before they
+            /// leave or delete the group; leaving mustn't fail because of it, so an error is ignored
+            let erasedAdminProProof: Bool = {
+                guard isAdminUser else { return false }
+                
+                let groupSessionId: SessionId = SessionId(.group, hex: threadId)
+                
+                return dependencies.mutate(cache: .libSession) { cache in
+                    var result: Bool = false
+                    try? cache.withCustomBehaviour(.skipAutomaticConfigSync, for: groupSessionId) {
+                        result = try LibSession.eraseOwnAdminProProof(
+                            db,
+                            groupSessionId: groupSessionId,
+                            in: cache,
+                            userSessionId: userSessionId
+                        )
+                    }
+                    
+                    return result
+                }
+            }()
+            
             switch (finalBehaviour, isAdminUser, (isAdminUser && numAdminUsers == 1)) {
                 case (.leave, _, false):
                     let disappearingConfig: DisappearingMessagesConfiguration? = try? DisappearingMessagesConfiguration.fetchOne(db, id: threadId)
@@ -75,7 +97,7 @@ public enum GroupLeavingJob: JobExecutor {
                     /// even in this invalid state
                     let authMethod: AuthenticationMethod = try Authentication.with(swarmPublicKey: threadId, using: dependencies)
                     
-                    return .sendLeaveMessage(authMethod, disappearingConfig)
+                    return .sendLeaveMessage(authMethod, disappearingConfig, syncConfigFirst: erasedAdminProProof)
                     
                 case (.delete, true, _), (.leave, true, true):
                     let groupSessionId: SessionId = SessionId(.group, hex: threadId)
@@ -97,7 +119,13 @@ public enum GroupLeavingJob: JobExecutor {
         
         do {
             switch requestType {
-                case .sendLeaveMessage(let authMethod, let disappearingConfig):
+                case .sendLeaveMessage(let authMethod, let disappearingConfig, let syncConfigFirst):
+                    /// The erased proof has to reach the swarm while the user can still push to it, but leaving doesn't depend on it
+                    if syncConfigFirst {
+                        try? await ConfigurationSyncJob.run(swarmPublicKey: threadId, using: dependencies)
+                        try Task.checkCancellation()
+                    }
+                    
                     /// Don't expire the `GroupUpdateMemberLeftMessage` as that's not a UI-based
                     /// message (it's an instruction for admin devices)
                     try await MessageSender.sendBatch(
@@ -207,7 +235,7 @@ extension GroupLeavingJob {
 
 private extension GroupLeavingJob {
     enum RequestType {
-        case sendLeaveMessage(AuthenticationMethod, DisappearingMessagesConfiguration?)
+        case sendLeaveMessage(AuthenticationMethod, DisappearingMessagesConfiguration?, syncConfigFirst: Bool)
         case configSync
     }
 }

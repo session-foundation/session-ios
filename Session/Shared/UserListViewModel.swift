@@ -27,6 +27,7 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
     private let footerAccessibility: Accessibility?
     private let onTapAction: OnTapAction
     private let onSubmitAction: OnSubmitAction
+    private let memberLimit: MemberLimit?
     
     // MARK: - Initialization
     
@@ -41,6 +42,7 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
         footerAccessibility: Accessibility? = nil,
         onTap: OnTapAction = .radio,
         onSubmit: OnSubmitAction = .none,
+        memberLimit: MemberLimit? = nil,
         using dependencies: Dependencies
     ) {
         self.dependencies = dependencies
@@ -55,6 +57,7 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
         self.footerAccessibility = footerAccessibility
         self.onTapAction = onTap
         self.onSubmitAction = onSubmit
+        self.memberLimit = memberLimit
     }
     
     // MARK: - Config
@@ -75,6 +78,42 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
         case radio
         case conditionalAction(action: (WithProfile<T>) -> OnTapAction)
         case custom(trailingAccessory: (WithProfile<T>) -> SessionCell.Accessory, onTap: (UserListViewModel<T>?, WithProfile<T>) -> Void)
+    }
+    
+    /// The member limit of the group the list belongs to, shown under the title
+    public struct MemberLimit {
+        public let status: LibSession.GroupMemberLimit
+        
+        /// How a selection of contacts to add to the group is limited, or `nil` if the list doesn't add anyone
+        public let selection: Selection?
+        
+        public init(status: LibSession.GroupMemberLimit, selection: Selection?) {
+            self.status = status
+            self.selection = selection
+        }
+    }
+    
+    public struct Selection {
+        public let canRaiseLimit: Bool
+        public let renew: Bool
+        
+        /// Called when the selection of `selectedCount` contacts only fits once the limit is raised; once the limit is raised, the
+        /// handler calls `addSelection` to carry on adding the selected contacts
+        public let onUpgrade: @MainActor (
+            _ viewModel: UserListViewModel<T>?,
+            _ selectedCount: Int,
+            _ addSelection: @escaping @MainActor () -> Void
+        ) -> Void
+        
+        public init(
+            canRaiseLimit: Bool,
+            renew: Bool,
+            onUpgrade: @MainActor @escaping (UserListViewModel<T>?, Int, @escaping @MainActor () -> Void) -> Void
+        ) {
+            self.canRaiseLimit = canRaiseLimit
+            self.renew = renew
+            self.onUpgrade = onUpgrade
+        }
     }
     
     public enum OnSubmitAction {
@@ -214,22 +253,80 @@ class UserListViewModel<T: ProfileAssociated & FetchableRecord>: SessionTableVie
             ]
         }
     
+    lazy var titleCapacity: AnyPublisher<GroupCapacityInfo?, Never> = selectedUsersSubject
+        .map { [memberLimit] selectedUsers -> GroupCapacityInfo? in
+            guard let memberLimit: MemberLimit = memberLimit else { return nil }
+            
+            /// The picker only lists contacts who aren't members yet, so each selected contact will newly count toward the limit
+            return GroupCapacityInfo(
+                total: (memberLimit.status.count + (memberLimit.selection == nil ? 0 : selectedUsers.count)),
+                limit: memberLimit.status.limit
+            )
+        }
+        .eraseToAnyPublisher()
+    
     lazy var footerButtonInfo: AnyPublisher<SessionButton.Info?, Never> = selectedUsersSubject
         .prepend([])
-        .map { [weak self, dependencies, footerTitle, footerAccessibility] selectedUsers -> SessionButton.Info? in
+        .map { [weak self, footerTitle, footerAccessibility, memberLimit] selectedUsers -> SessionButton.Info? in
             guard self?.onSubmitAction.hasAction == true, let title: String = footerTitle else { return nil }
             
-            return SessionButton.Info(
+            let submitInfo: SessionButton.Info = SessionButton.Info(
                 style: .bordered,
                 title: title,
                 isEnabled: !selectedUsers.isEmpty,
                 accessibility: footerAccessibility,
                 onTap: { self?.submit(with: selectedUsers) }
             )
+            
+            guard
+                let status: LibSession.GroupMemberLimit = memberLimit?.status,
+                let selection: Selection = memberLimit?.selection
+            else { return submitInfo }
+            
+            switch status.addAction(
+                selectedCount: selectedUsers.count,
+                canRaiseLimit: selection.canRaiseLimit,
+                renew: selection.renew
+            ) {
+                case .nothingSelected, .add: return submitInfo
+                    
+                case .upgrade(let renew):
+                    return SessionButton.Info(
+                        style: .bordered,
+                        title: (renew ? "renew" : "upgradeTo").localized(),
+                        inlineImage: .proBadge(),
+                        isEnabled: true,
+                        accessibility: footerAccessibility,
+                        onTap: {
+                            selection.onUpgrade(self, selectedUsers.count, { self?.submit(with: selectedUsers) })
+                        }
+                    )
+                    
+                case .overLimit(let over, _):
+                    return SessionButton.Info(
+                        style: .bordered,
+                        title: "groupMemberLimitOver"
+                            .putNumber(over)
+                            .put(key: "count", value: over)
+                            .localized(),
+                        isEnabled: false,
+                        accessibility: footerAccessibility,
+                        onTap: {}
+                    )
+            }
         }
         .eraseToAnyPublisher()
     
     // MARK: - Functions
+    
+    /// Shows a toast above the footer button, which a toast in the default position would cover
+    @MainActor func showFooterToast(text: String) {
+        showToast(
+            text: text,
+            backgroundColor: .toast_background,
+            inset: Values.footerGradientHeight(window: dependencies[singleton: .appContext].mainWindow)
+        )
+    }
     
     @MainActor private func submit(with selectedUsers: Set<WithProfile<T>>) {
         switch onSubmitAction {

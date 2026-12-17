@@ -153,6 +153,14 @@ internal extension LibSessionCacheType {
                 type: .updated(.description(groupDesc))
             )
         }
+        
+        /// The admins' Pro proofs live in this config but aren't stored in the database, so any change could affect the group's
+        /// member limit or Pro status
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
 
         // If we have a display picture then start downloading it
         if needsDisplayPictureUpdate, let url: String = displayPictureUrl, let key: Data = displayPictureKey {
@@ -530,5 +538,418 @@ public extension LibSession.Cache {
         guard case .groupInfo(let conf) = config(for: .groupInfo, sessionId: groupSessionId) else { return nil }
         
         return TimeInterval(groups_info_get_attach_delete_before(conf))
+    }
+}
+
+// MARK: - Admin Pro Proofs
+
+public extension LibSession {
+    /// The current user's Session Pro proof together with the private half of its rotating key, which is what an admin needs to
+    /// store their proof in a group
+    struct AdminProCredential: Sendable, Equatable {
+        public let proof: Network.SessionPro.ProProof
+        let rotatingSecretKey: [UInt8]
+        
+        public init?(proof: Network.SessionPro.ProProof?, rotatingKeyPair: KeyPair?) {
+            /// The group entry carries a signature by the rotating key, so a key pair which doesn't belong to the proof would store an
+            /// entry that every device rejects
+            guard
+                let proof: Network.SessionPro.ProProof = proof,
+                let rotatingKeyPair: KeyPair = rotatingKeyPair,
+                rotatingKeyPair.secretKey.count == 64,
+                rotatingKeyPair.publicKey == proof.rotatingPubkey
+            else { return nil }
+            
+            self.proof = proof
+            self.rotatingSecretKey = rotatingKeyPair.secretKey
+        }
+        
+        /// Returns the current user's credential, or `nil` unless they currently have access to Session Pro through a valid proof
+        public static func current(using dependencies: Dependencies) -> AdminProCredential? {
+            let manager: SessionProManagerType = dependencies[singleton: .sessionProManager]
+            
+            guard manager.currentUserHasProAccess else { return nil }
+            
+            return AdminProCredential(
+                proof: manager.currentUserCurrentProState.proof,
+                rotatingKeyPair: manager.currentUserCurrentRotatingKeyPair
+            )
+        }
+    }
+    
+    /// Returns the proof stored in the group's info config for `sessionId`, without verifying it
+    static func storedAdminProProof(
+        in conf: UnsafeMutablePointer<config_object>?,
+        sessionId: String
+    ) -> Network.SessionPro.ProProof? {
+        guard var cSessionId: [CChar] = sessionId.cString(using: .utf8) else { return nil }
+        
+        var entry: groups_info_admin_pro_proof = groups_info_admin_pro_proof()
+        
+        guard groups_info_get_admin_pro_proof(conf, &cSessionId, &entry) else { return nil }
+        
+        return Network.SessionPro.ProProof(entry.proof)
+    }
+    
+    /// Stores `credential` as the proof for `sessionId` in the group's info config
+    ///
+    /// libSession leaves the config unchanged when the stored entry is identical, so this doesn't cause a push in that case.
+    static func setAdminProProof(
+        in conf: UnsafeMutablePointer<config_object>?,
+        sessionId: String,
+        credential: AdminProCredential
+    ) throws {
+        var cSessionId: [CChar] = try sessionId.cString(using: .utf8) ?? { throw LibSessionError.invalidCConversion }()
+        var cProof: session_protocol_pro_proof = credential.proof.libSessionValue
+        var rotatingSecretKey: [UInt8] = credential.rotatingSecretKey
+        
+        guard groups_info_set_admin_pro_proof(conf, &cSessionId, &cProof, &rotatingSecretKey) else {
+            throw (LibSessionError(conf) ?? LibSessionError.failedToSaveValueToConfig)
+        }
+    }
+    
+    /// Upgrades a group by storing the current user's proof in it, which raises its member limit while the proof stays valid
+    static func upgradeGroupWithAdminProProof(
+        _ db: ObservingDatabase,
+        groupSessionId: SessionId,
+        credential: AdminProCredential,
+        using dependencies: Dependencies
+    ) throws {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        try dependencies.mutate(cache: .libSession) { cache in
+            try cache.performAndPushChange(db, for: .groupInfo, sessionId: groupSessionId) { config in
+                guard case .groupInfo(let conf) = config else {
+                    throw LibSessionError.invalidConfigObject(wanted: .groupInfo, got: config)
+                }
+                
+                try setAdminProProof(in: conf, sessionId: userSessionId.hexString, credential: credential)
+            }
+        }
+        
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
+    }
+    
+    static func eraseOwnAdminProProof(
+        _ db: ObservingDatabase,
+        groupSessionId: SessionId,
+        using dependencies: Dependencies
+    ) throws {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        try dependencies.mutate(cache: .libSession) { cache in
+            try eraseOwnAdminProProof(db, groupSessionId: groupSessionId, in: cache, userSessionId: userSessionId)
+        }
+    }
+    
+    /// Returns whether the current user has a proof of their own stored in the group, valid or not
+    static func hasOwnAdminProProof(groupSessionId: SessionId, using dependencies: Dependencies) -> Bool {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            guard case .groupInfo(let conf) = cache.config(for: .groupInfo, sessionId: groupSessionId) else { return false }
+            
+            return (storedAdminProProof(in: conf, sessionId: userSessionId.hexString) != nil)
+        }
+    }
+    
+    /// What to do with the proof entry the current user stored in a group they have upgraded
+    enum AdminProProofUpdate: Sendable, Equatable {
+        /// Replace the entry with this credential's proof
+        case write(AdminProCredential)
+        
+        /// Erase the entry
+        case erase
+    }
+    
+    /// Returns what to do with the entry the current user stored in a group, or `nil` to leave it as it is
+    ///
+    /// Only an entry which already exists is touched: storing a proof shows every member that the admin has Session Pro, so the
+    /// first entry is only ever written by an explicit upgrade.
+    ///
+    /// - `write`: `current` replaces the entry once the stored proof has lapsed (expired or revoked), or when `current` expires
+    ///   later, as after a renewal. A valid entry isn't replaced by a proof which expires no later: the hourly catch-up sees the same
+    ///   proof every time, and a device which hasn't synced a renewal yet holds an older one.
+    /// - `erase`: the stored proof has lapsed and there is no usable proof to put in its place. It no longer makes the group Pro,
+    ///   but it still shows every member that the admin had Session Pro. While the user's plan reads active the renewed proof is
+    ///   on its way, and the refresh which follows it writes it here, so the entry is kept for it. It is also kept during the plan's
+    ///   grace period, as Pro features stay on until the grace period ends.
+    static func adminProProofUpdate(
+        stored: Network.SessionPro.ProProof?,
+        storedIsValid: Bool,
+        current: AdminProCredential?,
+        planReadsActive: Bool,
+        planIsInGracePeriod: Bool
+    ) -> AdminProProofUpdate? {
+        guard let stored: Network.SessionPro.ProProof = stored else { return nil }
+        
+        if
+            let current: AdminProCredential = current,
+            current.proof != stored,
+            (!storedIsValid || current.proof.expiryUnixTimestampSeconds > stored.expiryUnixTimestampSeconds)
+        {
+            return .write(current)
+        }
+        
+        return (storedIsValid || planReadsActive || planIsInGracePeriod ? nil : .erase)
+    }
+    
+    /// Returns whether the user's plan is in its grace period: past its access expiry, but before its coverage ends at the expiry plus
+    /// the grace period
+    ///
+    /// The plan status is inferred from the user config until the Pro backend is asked, and that reads expired from the access expiry
+    /// onwards, so the grace period has to be checked on its own.
+    static func proPlanIsInGracePeriod(
+        accessExpirySeconds: UInt64,
+        gracePeriodSeconds: UInt64,
+        nowSeconds: Int64
+    ) -> Bool {
+        guard accessExpirySeconds > 0, nowSeconds >= 0 else { return false }
+        
+        let coverageEndSeconds: UInt64 = SessionPro.coverageEndSeconds(
+            expirySeconds: accessExpirySeconds,
+            gracePeriodSeconds: gracePeriodSeconds
+        )
+        
+        return (UInt64(nowSeconds) >= accessExpirySeconds && UInt64(nowSeconds) < coverageEndSeconds)
+    }
+    
+    /// Returns what to do with the current user's entry in each of the given groups where they are an admin and it needs changing
+    static func adminProProofUpdates(
+        groupSessionIds: Set<SessionId>,
+        credential: AdminProCredential?,
+        planReadsActive: Bool,
+        planIsInGracePeriod: Bool,
+        inputs: GroupMemberLimit.Inputs,
+        using dependencies: Dependencies
+    ) -> [SessionId: AdminProProofUpdate] {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            groupSessionIds.reduce(into: [:]) { result, groupSessionId in
+                guard
+                    groupSessionId.prefix == .group,
+                    cache.isAdmin(groupSessionId: groupSessionId),
+                    case .groupInfo(let conf) = cache.config(for: .groupInfo, sessionId: groupSessionId)
+                else { return }
+                
+                let stored: Network.SessionPro.ProProof? = storedAdminProProof(in: conf, sessionId: userSessionId.hexString)
+                
+                result[groupSessionId] = adminProProofUpdate(
+                    stored: stored,
+                    storedIsValid: (stored.map { isAdminProProofValid($0, inputs: inputs) } ?? false),
+                    current: credential,
+                    planReadsActive: planReadsActive,
+                    planIsInGracePeriod: planIsInGracePeriod
+                )
+            }
+        }
+    }
+    
+    /// Applies updates which should come from `adminProProofUpdates`
+    ///
+    /// These are info config changes only, so no rekey is needed.
+    static func applyAdminProProofUpdates(
+        _ db: ObservingDatabase,
+        updates: [SessionId: AdminProProofUpdate],
+        using dependencies: Dependencies
+    ) {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        updates.forEach { groupSessionId, update in
+            do {
+                try dependencies.mutate(cache: .libSession) { cache in
+                    switch update {
+                        case .erase:
+                            try eraseOwnAdminProProof(db, groupSessionId: groupSessionId, in: cache, userSessionId: userSessionId)
+                            
+                        case .write(let credential):
+                            try cache.performAndPushChange(db, for: .groupInfo, sessionId: groupSessionId) { config in
+                                guard case .groupInfo(let conf) = config else {
+                                    throw LibSessionError.invalidConfigObject(wanted: .groupInfo, got: config)
+                                }
+                                
+                                try setAdminProProof(in: conf, sessionId: userSessionId.hexString, credential: credential)
+                            }
+                            
+                            db.addConversationEvent(
+                                id: groupSessionId.hexString,
+                                variant: .group,
+                                type: .updated(.proStatus)
+                            )
+                    }
+                }
+            }
+            catch {
+                Log.warn(.libSession, "Failed to update admin Pro proof in \(groupSessionId.hexString) due to error: \(error)")
+            }
+        }
+    }
+    
+    /// Erases the current user's proof from the group so that members no longer see that they have Session Pro, returning whether
+    /// one was stored
+    ///
+    /// The group stays Pro if another admin's proof is stored, and no member is removed if it goes back over its limit.
+    @discardableResult static func eraseOwnAdminProProof(
+        _ db: ObservingDatabase,
+        groupSessionId: SessionId,
+        in cache: LibSessionCacheType,
+        userSessionId: SessionId
+    ) throws -> Bool {
+        /// Checked first so that a group without an entry doesn't get a push for nothing
+        guard
+            case .groupInfo(let currentConf) = cache.config(for: .groupInfo, sessionId: groupSessionId),
+            storedAdminProProof(in: currentConf, sessionId: userSessionId.hexString) != nil
+        else { return false }
+        
+        try cache.performAndPushChange(db, for: .groupInfo, sessionId: groupSessionId) { config in
+            guard case .groupInfo(let conf) = config else {
+                throw LibSessionError.invalidConfigObject(wanted: .groupInfo, got: config)
+            }
+            
+            var cSessionId: [CChar] = try userSessionId.hexString.cString(using: .utf8) ?? {
+                throw LibSessionError.invalidCConversion
+            }()
+            
+            guard groups_info_erase_admin_pro_proof(conf, &cSessionId) else {
+                throw (LibSessionError(conf) ?? LibSessionError.failedToSaveValueToConfig)
+            }
+        }
+        
+        db.addConversationEvent(
+            id: groupSessionId.hexString,
+            variant: .group,
+            type: .updated(.proStatus)
+        )
+        return true
+    }
+    
+    /// Keeps the current user's proof entry current in the given groups (or every group they administer if `nil`)
+    ///
+    /// This is called when the user's own proof is renewed, and as a catch-up when a group's config TTLs are extended, so an
+    /// upgraded group stays Pro for as long as the admin does and an entry which has lapsed doesn't stay behind (see
+    /// `adminProProofUpdate` for the rules).
+    static func refreshAdminProProofsIfNeeded(
+        groupSessionIds: Set<SessionId>? = nil,
+        using dependencies: Dependencies
+    ) async {
+        guard dependencies[feature: .sessionProEnabled] else { return }
+        
+        let credential: AdminProCredential? = AdminProCredential.current(using: dependencies)
+        let planReadsActive: Bool = dependencies[singleton: .sessionProManager].currentUserProPlanIsActive
+        let inputs: GroupMemberLimit.Inputs = GroupMemberLimit.Inputs(using: dependencies)
+        
+        /// The access expiry and grace period are read from the user config, rather than from the Pro state, because the Pro state
+        /// only has them once the Pro backend has been asked since launch
+        let (accessExpirySeconds, gracePeriodSeconds): (UInt64, UInt64) = dependencies.mutate(cache: .libSession) {
+            ($0.proAccessExpiryTimestampSeconds, $0.proGracePeriodSeconds)
+        }
+        let planIsInGracePeriod: Bool = proPlanIsInGracePeriod(
+            accessExpirySeconds: accessExpirySeconds,
+            gracePeriodSeconds: gracePeriodSeconds,
+            nowSeconds: inputs.nowTimestampSeconds
+        )
+        
+        do {
+            let candidateIds: Set<SessionId> = try await {
+                if let groupSessionIds: Set<SessionId> = groupSessionIds { return groupSessionIds }
+                
+                return try await dependencies[singleton: .storage].read { db in
+                    try ClosedGroup
+                        .filter(ClosedGroup.Columns.groupIdentityPrivateKey != nil)
+                        .select(.threadId)
+                        .asRequest(of: String.self)
+                        .fetchSet(db)
+                        .compactMap { try? SessionId(from: $0) }
+                        .asSet()
+                }
+            }()
+            
+            /// Most polls have nothing to change, so the check happens before opening a write transaction
+            let updates: [SessionId: AdminProProofUpdate] = adminProProofUpdates(
+                groupSessionIds: candidateIds,
+                credential: credential,
+                planReadsActive: planReadsActive,
+                planIsInGracePeriod: planIsInGracePeriod,
+                inputs: inputs,
+                using: dependencies
+            )
+            
+            guard !updates.isEmpty else { return }
+            
+            try await dependencies[singleton: .storage].write { db in
+                applyAdminProProofUpdates(db, updates: updates, using: dependencies)
+            }
+        }
+        catch {
+            Log.warn(.libSession, "Failed to refresh admin Pro proofs due to error: \(error)")
+        }
+    }
+    
+    /// Returns whether `proof` currently makes a group Pro: it is signed by the backend, hasn't expired and hasn't been revoked
+    ///
+    /// The binding signature isn't checked because this is only used for proofs the current user stored themselves.
+    static func isAdminProProofValid(
+        _ proof: Network.SessionPro.ProProof,
+        inputs: GroupMemberLimit.Inputs
+    ) -> Bool {
+        guard
+            inputs.proEnabled,
+            inputs.backendPubkey.count == 32,
+            Int64(clamping: proof.expiryUnixTimestampSeconds) >= inputs.nowTimestampSeconds
+        else { return false }
+        
+        var cProof: session_protocol_pro_proof = proof.libSessionValue
+        var backendPubkey: [UInt8] = inputs.backendPubkey
+        let status: SESSION_PROTOCOL_PRO_STATUS = session_protocol_pro_proof_status(
+            &cProof,
+            &backendPubkey,
+            backendPubkey.count,
+            inputs.nowTimestampSeconds,
+            nil
+        )
+        
+        guard status == SESSION_PROTOCOL_PRO_STATUS_VALID else { return false }
+        
+        /// A revocation applies from its effective time, matching how libSession treats it when working out the member limit
+        return !inputs.revocations.contains { item in
+            item.revocationTag == proof.revocationTag &&
+            Int64(clamping: item.effectiveTimestampSeconds) <= inputs.nowTimestampSeconds
+        }
+    }
+    
+    /// Returns how many of the given groups the current user is upgrading: they are still an admin and their own proof stored in the
+    /// group is still valid
+    ///
+    /// A stored proof which has expired or been revoked no longer makes the group Pro, so that group isn't counted even though its
+    /// entry is still there.
+    static func numberOfGroupsUpgradedByCurrentUser(
+        groupSessionIds: Set<SessionId>,
+        inputs: GroupMemberLimit.Inputs,
+        using dependencies: Dependencies
+    ) -> Int {
+        let userSessionId: SessionId = dependencies[cache: .general].sessionId
+        
+        return dependencies.mutate(cache: .libSession) { cache in
+            groupSessionIds
+                .filter { groupSessionId in
+                    guard
+                        groupSessionId.prefix == .group,
+                        cache.isAdmin(groupSessionId: groupSessionId),
+                        case .groupInfo(let conf) = cache.config(for: .groupInfo, sessionId: groupSessionId),
+                        let proof: Network.SessionPro.ProProof = storedAdminProProof(
+                            in: conf,
+                            sessionId: userSessionId.hexString
+                        )
+                    else { return false }
+                    
+                    return isAdminProProofValid(proof, inputs: inputs)
+                }
+                .count
+        }
     }
 }
