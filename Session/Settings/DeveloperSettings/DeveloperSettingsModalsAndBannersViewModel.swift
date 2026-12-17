@@ -44,12 +44,14 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
     // MARK: - Config
     
     public enum Section: SessionListScreenContent.ListSection {
+        case interfoldAnnouncement
         case donations
         case appReview
         case versionDeprecation
         
         public var title: String? {
             switch self {
+                case .interfoldAnnouncement: return "Interfold Announcement"
                 case .donations: return "Donations"
                 case .appReview: return "App Review"
                 case .versionDeprecation: return "Version Deprecation"
@@ -58,6 +60,7 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         
         public var style: SessionListScreenContent.ListSectionStyle {
             switch self {
+                case .interfoldAnnouncement: return .titleRoundedContent
                 case .donations: return .titleRoundedContent
                 case .appReview: return .titleRoundedContent
                 case .versionDeprecation: return .titleRoundedContent
@@ -71,6 +74,9 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
     }
     
     public enum ListItem: Hashable, Differentiable, CaseIterable {
+        case showInterfoldAnnouncementModal
+        case resetInterfoldAnnouncement
+        
         case showDonationsCTAModal
         case donationsCTAModalAppearanceCount
         case donationsCTAModalLastAppearanceTimestamp
@@ -90,6 +96,8 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         
         public var differenceIdentifier: String {
             switch self {
+                case .showInterfoldAnnouncementModal: return "showInterfoldAnnouncementModal"
+                case .resetInterfoldAnnouncement: return "resetInterfoldAnnouncement"
                 case .showDonationsCTAModal: return "showDonationsCTAModal"
                 case .donationsCTAModalAppearanceCount: return "donationsCTAModalAppearanceCount"
                 case .donationsCTAModalLastAppearanceTimestamp: return "donationsCTAModalLastAppearanceTimestamp"
@@ -109,7 +117,9 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         
         public static var allCases: [ListItem] {
             var result: [ListItem] = []
-            switch ListItem.showDonationsCTAModal {
+            switch ListItem.showInterfoldAnnouncementModal {
+                case .showInterfoldAnnouncementModal: result.append(.showInterfoldAnnouncementModal); fallthrough
+                case .resetInterfoldAnnouncement: result.append(.resetInterfoldAnnouncement); fallthrough
                 case .showDonationsCTAModal: result.append(.showDonationsCTAModal); fallthrough
                 case .donationsCTAModalAppearanceCount: result.append(.donationsCTAModalAppearanceCount); fallthrough
                 case .donationsCTAModalLastAppearanceTimestamp: result.append(.donationsCTAModalLastAppearanceTimestamp); fallthrough
@@ -198,6 +208,47 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
         previousState: State,
         viewModel: DeveloperSettingsModalsAndBannersViewModel
     ) -> [SectionModel] {
+        let interfoldAnnouncement: SectionModel = SectionModel(
+            model: .interfoldAnnouncement,
+            elements: [
+                SessionListScreenContent.ListItemInfo(
+                    id: .showInterfoldAnnouncementModal,
+                    variant: .cell(
+                        info: ListItemCell.Info(
+                            title: SessionListScreenContent.TextInfo("Show Interfold Announcement", font: .Body.largeBold),
+                            description: .htmlTagged("""
+                            Forcibly show the Interfold announcement modal.
+
+                            <b>Note:</b> This doesn't record the announcement as shown.
+                            """),
+                            trailingAccessory: .icon(.squareArrowOutUpRight)
+                        )
+                    ),
+                    onTap: { [dependencies = viewModel.dependencies] in
+                        guard let frontMostViewController: UIViewController = dependencies[singleton: .appContext].frontMostViewController else {
+                            return
+                        }
+
+                        dependencies[singleton: .donationsManager].presentInterfoldAnnouncementModal(in: frontMostViewController)
+                    }
+                ),
+                SessionListScreenContent.ListItemInfo(
+                    id: .resetInterfoldAnnouncement,
+                    variant: .cell(
+                        info: ListItemCell.Info(
+                            title: SessionListScreenContent.TextInfo("Reset Interfold Announcement", font: .Body.largeBold),
+                            description: .htmlTagged("""
+                            Clears the record of the Interfold announcement having been shown, so it shows again on the next conversation list appearance if the app was installed more than 7 days ago (see "Custom First Install Date/Time") and it is before 2027-01-16 UTC.
+                            """),
+                            trailingAccessory: .highlightingBackgroundLabel(title: "Reset")
+                        )
+                    ),
+                    onTap: { [weak viewModel] in
+                        viewModel?.resetInterfoldAnnouncement()
+                    }
+                )
+            ]
+        )
         let donations: SectionModel = SectionModel(
             model: .donations,
             elements: [
@@ -460,7 +511,7 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
             ]
         )
         
-        return [donations, appReview, versionDeprecation]
+        return [interfoldAnnouncement, donations, appReview, versionDeprecation]
     }
     
     // MARK: - Functions
@@ -468,7 +519,7 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
     public static func disableDeveloperMode(using dependencies: Dependencies) {
         ListItem.allCases.forEach { item in
             switch item {
-                case .showDonationsCTAModal, .resetAppReviewPrompt:
+                case .showInterfoldAnnouncementModal, .resetInterfoldAnnouncement, .showDonationsCTAModal, .resetAppReviewPrompt:
                     break   /// These are actions rather than values stored as "features" so no need to do anything
                     
                 case .donationsUrlOpenCount, .donationsUrlCopyCount, .donationsCTAModalAppearanceCount,
@@ -491,6 +542,15 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
                     dependencies.reset(feature: .versionDeprecationMinimum)
             }
         }
+    }
+    
+    private func resetInterfoldAnnouncement() {
+        dependencies[defaults: .standard].removeObject(forKey: .hasShownInterfoldAnnouncement, using: dependencies)
+        
+        showToast(
+            text: "Cleared",
+            backgroundColor: .backgroundSecondary
+        )
     }
     
     private func resetAppReviewPrompt() {

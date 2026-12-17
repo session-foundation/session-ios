@@ -29,6 +29,17 @@ public class DonationsManager {
     /// reset date in `UserDefaults` to avoid subsequent requests unless this date is moved further into the future
     private static let donationTriggersResetDate: Date = Date(timeIntervalSince1970: 1783296000)
     private static let appInstallAppearanceDelay: TimeInterval = (7 * 24 * 60 * 60) /// 7 days
+    
+    /// The Interfold announcement is only shown once the app has been installed for longer than this
+    static let interfoldAnnouncementMinimumInstallAge: TimeInterval = (7 * 24 * 60 * 60) /// 7 days
+    
+    /// The Interfold announcement is never shown at or after this date (2027-01-16 00:00:00 UTC), so that it isn't shown long
+    /// after the news it carries
+    static let interfoldAnnouncementEndDate: Date = Date(timeIntervalSince1970: 1800057600)
+    
+    /// The page that the Interfold announcement's "Read More" button opens
+    static let interfoldAnnouncementUrl: String = "https://getsession.org/blog/session-is-joining-the-interfold-ecosystem"
+    
     private static let appearanceDelays: [TimeInterval] = [
         0,                   /// Immediate
         (3 * 24 * 60 * 60),  /// 3 days after the first appearance
@@ -74,6 +85,8 @@ public class DonationsManager {
     // MARK: - Functions
     
     @MainActor public func conversationListDidAppear() {
+        /// The Interfold announcement takes priority over the donations CTA, which waits for a later appearance if both are due
+        guard !scheduleInterfoldAnnouncementIfDue() else { return }
         guard automaticCTAEnabled else { return }
         
         /// If the user has opened or copied the donations url then we shouldn't show the CTA modal again
@@ -83,17 +96,6 @@ public class DonationsManager {
         else { return }
         
         /// Don't show the modal if the app has been installed for less than 7 days
-        let appInstallationDate: Date = {
-            if dependencies.hasSet(feature: .customFirstInstallDateTime) {
-                return Date(timeIntervalSince1970: dependencies[feature: .customFirstInstallDateTime])
-            }
-            
-            let attributes: [FileAttributeKey: Any]? = try? dependencies[singleton: .fileManager]
-                .attributesOfItem(atPath: dependencies[singleton: .fileManager].documentsDirectoryPath)
-            
-            return (attributes?[.creationDate] as? Date ?? Date.distantPast)
-        }()
-        
         guard dependencies.dateNow.timeIntervalSince(appInstallationDate) > DonationsManager.appInstallAppearanceDelay else { return }
         
         /// Ensure there are still automatic appearances remaining
@@ -157,6 +159,8 @@ public class DonationsManager {
                             
                             presenter?.presentedViewController?.present(modal, animated: true)
                             
+                        case .interfoldAnnouncement: break
+                            
                         case .appeal, .ongoingAppeal:
                             guard let url: URL = URL(string: Constants.urls.donations) else { return }
                             
@@ -177,8 +181,67 @@ public class DonationsManager {
         dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp] = dependencies.dateNow.timeIntervalSince1970
     }
     
+    @MainActor public func presentInterfoldAnnouncementModal(in presenter: UIViewController) {
+        var readMorePressed: Bool = false
+        
+        presenter.present(
+            ModalHostingViewController(
+                modal: DonationCTAModal(
+                    variant: .interfoldAnnouncement,
+                    dataManager: dependencies[singleton: .imageDataManager],
+                    dismissType: .single,
+                    donatePressed: { readMorePressed = true },
+                    /// The open url confirmation is presented from `presenter` once the announcement has been dismissed, because
+                    /// the announcement dismisses itself, and anything presented over it, straight after `donatePressed` is called
+                    skipPressed: { [weak presenter] in
+                        guard
+                            readMorePressed,
+                            let presenter: UIViewController = presenter,
+                            let url: URL = URL(string: DonationsManager.interfoldAnnouncementUrl)
+                        else { return }
+                        
+                        presenter.present(
+                            ConfirmationModal(
+                                info: .openUrl(
+                                    url,
+                                    hasCloseButton: true,
+                                    onConfirm: { modal in
+                                        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                                        modal.dismiss(animated: true)
+                                    },
+                                    onCancel: { modal in
+                                        UIPasteboard.general.string = url.absoluteString
+                                        modal.dismiss(animated: true)
+                                    }
+                                )
+                            ),
+                            animated: true
+                        )
+                    }
+                )
+            ),
+            animated: true
+        )
+    }
+    
+    /// Returns whether the Interfold announcement should be shown on this appearance of the conversation list
+    ///
+    /// The announcement is shown at most once, only once the app has been installed for longer than
+    /// `interfoldAnnouncementMinimumInstallAge`, and only before `interfoldAnnouncementEndDate`
+    static func shouldShowInterfoldAnnouncement(
+        now: Date,
+        appInstallationDate: Date,
+        hasShown: Bool
+    ) -> Bool {
+        guard !hasShown else { return false }
+        guard now < interfoldAnnouncementEndDate else { return false }
+        
+        return (now.timeIntervalSince(appInstallationDate) > interfoldAnnouncementMinimumInstallAge)
+    }
+    
     public func cachedState() -> [String: Any] {
         return [
+            UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue: dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement],
             UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue: dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp],
             UserDefaults.IntKey.donationsUrlOpenCount.rawValue: dependencies[defaults: .standard, key: .donationsUrlOpenCount],
             UserDefaults.IntKey.donationsUrlCopyCount.rawValue: dependencies[defaults: .standard, key: .donationsUrlCopyCount],
@@ -187,6 +250,10 @@ public class DonationsManager {
     }
     
     public func restoreState(_ state: [String: Any]) {
+        if let value: Bool = state[UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue] as? Bool {
+            dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement] = value
+        }
+        
         if let value: Double = state[UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue] as? Double {
             dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp] = value
         }
@@ -206,6 +273,38 @@ public class DonationsManager {
     
     // MARK: - Internal Functions
     
+    private var appInstallationDate: Date {
+        if dependencies.hasSet(feature: .customFirstInstallDateTime) {
+            return Date(timeIntervalSince1970: dependencies[feature: .customFirstInstallDateTime])
+        }
+        
+        let attributes: [FileAttributeKey: Any]? = try? dependencies[singleton: .fileManager]
+            .attributesOfItem(atPath: dependencies[singleton: .fileManager].documentsDirectoryPath)
+        
+        return (attributes?[.creationDate] as? Date ?? Date.distantPast)
+    }
+    
+    /// Schedules the Interfold announcement if it is due and returns whether it was scheduled
+    @MainActor private func scheduleInterfoldAnnouncementIfDue() -> Bool {
+        guard
+            DonationsManager.shouldShowInterfoldAnnouncement(
+                now: dependencies.dateNow,
+                appInstallationDate: appInstallationDate,
+                hasShown: dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement]
+            )
+        else { return false }
+        
+        /// The announcement is recorded as shown when it is scheduled rather than when it is presented, so that another
+        /// appearance of the conversation list during the delay below can't schedule it a second time
+        dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement] = true
+        
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in
+            dependencies.notifyAsync(key: .showInterfoldAnnouncementModal)
+        }
+        
+        return true
+    }
+    
     @objc func applicationWillEnterForeground(_ notification: Notification) {
         DispatchQueue.main.async { [weak self, dependencies] in
             /// If the front-most view controller is the conversation list then it won't actually trigger `conversationListDidAppear`
@@ -218,6 +317,11 @@ public class DonationsManager {
 }
 
 // MARK: - UserDefaults
+
+// stringlint:disable_contents
+public extension UserDefaults.BoolKey {
+    static let hasShownInterfoldAnnouncement: UserDefaults.BoolKey = "hasShownInterfoldAnnouncement"
+}
 
 // stringlint:disable_contents
 public extension UserDefaults.DoubleKey {
@@ -237,9 +341,11 @@ public extension UserDefaults.IntKey {
 // stringlint:disable_contents
 public extension ObservableKey {
     static let showDonationsCTAModal: ObservableKey = ObservableKey("showDonationsCTAModal", .showDonationsCTAModal)
+    static let showInterfoldAnnouncementModal: ObservableKey = ObservableKey("showInterfoldAnnouncementModal", .showInterfoldAnnouncementModal)
 }
 
 // stringlint:disable_contents
 public extension GenericObservableKey {
     static let showDonationsCTAModal: GenericObservableKey = "showDonationsCTAModal"
+    static let showInterfoldAnnouncementModal: GenericObservableKey = "showInterfoldAnnouncementModal"
 }

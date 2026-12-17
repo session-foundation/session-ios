@@ -40,7 +40,10 @@ public struct Modal_SwiftUI<Content>: View where Content: View {
                         maxWidth: UIDevice.current.isIPad ? Values.iPadModalWidth : .infinity
                     )
                     .padding(.horizontal, UIDevice.current.isIPad ? 0 : Values.veryLargeSpacing)
-                    
+                    /// The modal is laid out before the spacers so that content which can shrink, such as a scroll view, is offered the
+                    /// full height of the screen rather than an equal share with each spacer
+                    .layoutPriority(1)
+
                     Spacer()
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
