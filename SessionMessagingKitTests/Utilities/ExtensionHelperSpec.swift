@@ -3125,6 +3125,142 @@ class ExtensionHelperSpec: AsyncSpec {
                         expect(existingFiles.contains(dedupePath)).to(beTrue())
                     }
                 }
+
+                // MARK: ---- for a message request
+                context("for a message request") {
+                    @TestState var stubPath: String! = "/test/extensionCache/conversations/010203/unread/030405"
+                    @TestState var messagePath: String! = "/test/extensionCache/conversations/010203/unread/020304"
+                    @TestState var existingFiles: FileSet! = FileSet()
+
+                    func saveMessageRequestMessage(hash: String) throws {
+                        try extensionHelper.saveMessage(
+                            Network.StorageServer.Message(
+                                snode: nil,
+                                publicKey: "05\(TestConstants.publicKey)",
+                                namespace: .default,
+                                rawMessage: Network.StorageServer.GetMessagesResponse.RawMessage(
+                                    base64EncodedDataString: "TestData",
+                                    expirationMs: nil,
+                                    hash: hash,
+                                    timestampMs: 1234567890
+                                )
+                            ),
+                            threadId: "05\(TestConstants.publicKey)",
+                            isUnread: true,
+                            isMessageRequest: true
+                        )
+                    }
+
+                    beforeEach {
+                        try await mockFileManager
+                            .when { try $0.contentsOfDirectory(atPath: .any) }
+                            .thenReturn { [existingFiles = existingFiles!] args in
+                                existingFiles.contentsOfDirectory(args.first as? String)
+                            }
+                        try await mockFileManager
+                            .when { $0.fileExists(atPath: .any) }
+                            .thenReturn { [existingFiles = existingFiles!] args in
+                                existingFiles.contains(args.first as? String)
+                            }
+                        try await mockFileManager
+                            .when { try $0.removeItem(atPath: .any) }
+                            .then { [existingFiles = existingFiles!] args in existingFiles.remove(args.first as? String) }
+                            .thenReturn(())
+                        try await mockFileManager
+                            .when {
+                                _ = try $0.replaceItem(
+                                    atPath: .any,
+                                    withItemAtPath: .any,
+                                    backupItemName: .any,
+                                    options: .any
+                                )
+                            }
+                            .then { [existingFiles = existingFiles!] args in existingFiles.insert(args.first as? String) }
+                            .thenReturn(nil)
+                        try await mockFileManager
+                            .when { try $0.attributesOfItem(atPath: .any) }
+                            .thenReturn([FileAttributeKey.creationDate: Date(timeIntervalSince1970: 1234567900)])
+                        try await mockCrypto
+                            .when { $0.generate(.hash(message: Array("UnreadMessageSalt-TestHash".utf8))) }
+                            .thenReturn([2, 3, 4])
+                        try await mockCrypto
+                            .when { $0.generate(.hash(message: [1, 2, 3] + Array("messageRequest".utf8))) }
+                            .thenReturn([3, 4, 5])
+                        try await mockCrypto
+                            .when { $0.generate(.hash(message: Array("DedupeRecordSalt-TestHash2".utf8))) }
+                            .thenReturn([5, 6, 7])
+                    }
+
+                    // MARK: ------ stops counting the conversation once its messages are loaded
+                    it("stops counting the conversation once its messages are loaded") {
+                        /// No dedupe record is written for the message, which matches the state once the app has cleared the
+                        /// conversation's dedupe records, so only the stub decides whether the conversation is counted
+                        try saveMessageRequestMessage(hash: "TestHash")
+                        expect(existingFiles.contains(stubPath)).to(beTrue())
+                        expect(existingFiles.contains(messagePath)).to(beTrue())
+
+                        await expect { try await extensionHelper.loadMessages() }.toNot(throwError())
+
+                        let interactions: [Interaction] = try await mockStorage.read { try Interaction.fetchAll($0) }
+                        expect(interactions.map { $0.body }).to(equal(["Test"]))
+                        expect(existingFiles.contains(messagePath)).to(beFalse())
+                        expect(existingFiles.contains(stubPath)).to(beFalse())
+                        expect(extensionHelper.unreadMessageCount()).to(equal(0))
+                    }
+
+                    // MARK: ------ keeps the stub while a message is kept to retry
+                    it("keeps the stub while a message is kept to retry") {
+                        try await mockCrypto
+                            .when {
+                                try $0.generate(
+                                    .decodedMessage(
+                                        encodedMessage: Array<UInt8>.any,
+                                        origin: .swarm(
+                                            publicKey: .any,
+                                            namespace: .default,
+                                            serverHash: .any,
+                                            serverTimestampMs: .any,
+                                            serverExpirationTimestamp: .any
+                                        )
+                                    )
+                                )
+                            }
+                            .thenThrow(CryptoError.missingUserSecretKey)
+                        try saveMessageRequestMessage(hash: "TestHash")
+
+                        await expect { try await extensionHelper.loadMessages() }.toNot(throwError())
+
+                        expect(existingFiles.contains(messagePath)).to(beTrue())
+                        expect(existingFiles.contains(stubPath)).to(beTrue())
+                    }
+
+                    // MARK: ------ counts a message request which arrives after the load
+                    it("counts a message request which arrives after the load") {
+                        try saveMessageRequestMessage(hash: "TestHash")
+                        await expect { try await extensionHelper.loadMessages() }.toNot(throwError())
+                        expect(extensionHelper.unreadMessageCount()).to(equal(0))
+
+                        try extensionHelper.createDedupeRecord(
+                            threadId: "05\(TestConstants.publicKey)",
+                            uniqueIdentifier: "TestHash2"
+                        )
+                        try saveMessageRequestMessage(hash: "TestHash2")
+
+                        expect(existingFiles.contains(stubPath)).to(beTrue())
+                        expect(extensionHelper.unreadMessageCount()).to(equal(1))
+                    }
+
+                    // MARK: ------ removes a stub left without any messages
+                    it("removes a stub left without any messages") {
+                        existingFiles.insert(stubPath)
+                        expect(extensionHelper.unreadMessageCount()).to(equal(1))
+
+                        await expect { try await extensionHelper.loadMessages() }.toNot(throwError())
+
+                        expect(existingFiles.contains(stubPath)).to(beFalse())
+                        expect(extensionHelper.unreadMessageCount()).to(equal(0))
+                    }
+                }
             }
         }
     }
@@ -3133,11 +3269,40 @@ class ExtensionHelperSpec: AsyncSpec {
 // MARK: - FileSet
 
 /// Models which files exist, for a `MockFileManager` whose `fileExists` has to answer differently after a `removeItem`
+///
+/// Directories aren't stored: a directory exists while it contains a file, and removing it removes everything inside it, as
+/// `FileManager.removeItem` does
 private final class FileSet: @unchecked Sendable {
     private let lock: NSLock = NSLock()
     private var paths: Set<String> = []
-    
-    func insert(_ path: String) { lock.withLock { _ = paths.insert(path) } }
-    func remove(_ path: String?) { lock.withLock { _ = path.map { paths.remove($0) } } }
-    func contains(_ path: String?) -> Bool { lock.withLock { path.map { paths.contains($0) } ?? false } }
+
+    func insert(_ path: String?) { lock.withLock { _ = path.map { paths.insert($0) } } }
+
+    func remove(_ path: String?) {
+        lock.withLock {
+            guard let path: String = path else { return }
+
+            paths = paths.filter { $0 != path && !$0.hasPrefix("\(path)/") }
+        }
+    }
+
+    func contains(_ path: String?) -> Bool {
+        lock.withLock {
+            guard let path: String = path else { return false }
+
+            return paths.contains { $0 == path || $0.hasPrefix("\(path)/") }
+        }
+    }
+
+    func contentsOfDirectory(_ path: String?) -> [String] {
+        lock.withLock {
+            guard let path: String = path else { return [] }
+
+            return Set(paths.compactMap { filePath -> String? in
+                guard filePath.hasPrefix("\(path)/") else { return nil }
+
+                return filePath.dropFirst(path.count + 1).split(separator: "/").first.map { String($0) }
+            }).sorted()
+        }
+    }
 }

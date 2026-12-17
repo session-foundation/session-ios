@@ -824,6 +824,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 try Interaction.fetchAppBadgeUnreadCount(db, using: dependencies)
             }
         }
+        catch is CancellationError {
+            /// A cancellation isn't logged as an error because it is expected. `SceneDelegate.scheduleLoadMessages` cancels its
+            /// earlier run whenever it starts a new one, and the new run updates the badge itself
+            return
+        }
         catch {
             Log.error("Failed to update app badge count: \(error)")
             return
