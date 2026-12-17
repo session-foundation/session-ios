@@ -70,6 +70,7 @@ public enum DisplayPictureDownloadJob: JobExecutor {
                         db,
                         details: details,
                         downloadUrl: downloadUrl,
+                        downloadedFilePath: nil,
                         using: dependencies
                     )
                 }
@@ -186,13 +187,6 @@ public enum DisplayPictureDownloadJob: JobExecutor {
                 throw AttachmentError.invalidData
             }
             
-            /// Kick off a task to load the image into the cache (assuming we want to render it soon)
-            Task.detached(priority: .userInitiated) { [dependencies] in
-                await dependencies[singleton: .imageDataManager].load(
-                    .url(URL(fileURLWithPath: filePath))
-                )
-            }
-            
             /// Remove the old display picture (since we are replacing it)
             let existingProfileUrl: String? = try? await dependencies[singleton: .storage].read { db in
                 switch details.target {
@@ -229,12 +223,24 @@ public enum DisplayPictureDownloadJob: JobExecutor {
             
             /// Store the updated information in the database (this will generally result in the UI refreshing as it'll observe
             /// the `downloadUrl` changing)
-            try await dependencies[singleton: .storage].write { db in
+            let didWriteChanges: Bool = try await dependencies[singleton: .storage].write { db in
                 try writeChanges(
                     db,
                     details: details,
                     downloadUrl: downloadUrl,
+                    downloadedFilePath: filePath,
                     using: dependencies
+                )
+            }
+            
+            /// If a newer picture was stored while this one was being saved then this one was discarded. The picture read above
+            /// as the one being replaced is then that newer picture, so it must not be removed.
+            guard didWriteChanges else { return .success }
+            
+            /// Kick off a task to load the image into the cache (assuming we want to render it soon)
+            Task.detached(priority: .userInitiated) { [dependencies] in
+                await dependencies[singleton: .imageDataManager].load(
+                    .url(URL(fileURLWithPath: filePath))
                 )
             }
             try Task.checkCancellation()
@@ -268,23 +274,64 @@ public enum DisplayPictureDownloadJob: JobExecutor {
         }
     }
 
-    private static func writeChanges(
+    /// Stores the downloaded picture, or discards it when a newer picture was stored after the download was last checked.
+    ///
+    /// The download is checked before and after it runs, but decrypting and saving the file happen after that and outside this
+    /// write. A newer picture stored in the meantime (and possibly already downloaded) would otherwise be replaced by this older
+    /// one, so the same check is repeated inside this write where nothing can change between the check and the update.
+    ///
+    /// - Parameter downloadedFilePath: The file this job wrote, which is removed if the picture is discarded. This is `nil` when
+    ///   the file was already on disk, since something else may be using it.
+    /// - Returns: `false` if the picture was discarded.
+    @discardableResult private static func writeChanges(
         _ db: ObservingDatabase,
         details: Details,
         downloadUrl: String?,
+        downloadedFilePath: String?,
         using dependencies: Dependencies
-    ) throws {
+    ) throws -> Bool {
         switch details.target {
             case .profile(let id, let url, let encryptionKey):
-                _ = try? Profile
-                    .filter(id: id)
-                    .updateAllAndConfig(
+                let latestProfile: Profile? = (
+                    dependencies.mutate(cache: .libSession) { $0.profile(contactId: id) } ??
+                    (try? Profile.fetchOne(db, id: id))
+                )
+                
+                guard details.isValidUpdate(latestProfile: latestProfile) else {
+                    /// The same picture can be stored for more than one profile, such as the blinded and unblinded ids of one user
+                    let otherProfileUsesFile: Bool = (
+                        (try? Profile.filter(Profile.Columns.displayPictureUrl == url).isNotEmpty(db)) ?? true
+                    )
+                    
+                    removeDiscardedFile(
                         db,
-                        Profile.Columns.displayPictureUrl.set(to: url),
-                        Profile.Columns.displayPictureEncryptionKey.set(to: encryptionKey),
-                        Profile.Columns.profileLastUpdated.set(to: details.timestamp),
+                        filePath: downloadedFilePath,
+                        urlsInUse: [latestProfile?.displayPictureUrl, (otherProfileUsesFile ? url : nil)],
                         using: dependencies
                     )
+                    return false
+                }
+                
+                /// The job's timestamp can be missing (some downloads are scheduled without one), and it can be older than the
+                /// stored one when a later update kept the same picture. The stored timestamp is only ever raised, because the
+                /// contacts config pushes it to linked devices, which use it to decide whether a profile update is newer.
+                let storedTimestamp: TimeInterval? = try? Profile
+                    .filter(id: id)
+                    .select(.profileLastUpdated)
+                    .asRequest(of: TimeInterval.self)
+                    .fetchOne(db)
+                var assignments: [ConfigColumnAssignment] = [
+                    Profile.Columns.displayPictureUrl.set(to: url),
+                    Profile.Columns.displayPictureEncryptionKey.set(to: encryptionKey)
+                ]
+                
+                if let timestamp: TimeInterval = details.timestamp, timestamp > (storedTimestamp ?? 0) {
+                    assignments.append(Profile.Columns.profileLastUpdated.set(to: timestamp))
+                }
+                
+                _ = try? Profile
+                    .filter(id: id)
+                    .updateAllAndConfig(db, assignments, using: dependencies)
                 
                 db.addProfileEvent(id: id, change: .displayPictureUrl(url))
                 db.addConversationEvent(
@@ -293,7 +340,37 @@ public enum DisplayPictureDownloadJob: JobExecutor {
                     type: .updated(.displayPictureUrl(url))
                 )
                 
+                /// The picture this one replaced was only kept on disk to show until this download finished.
+                db.afterCommit {
+                    dependencies[singleton: .displayPictureManager].removeReplacedProfilePicture(
+                        profileId: id,
+                        currentUrl: url
+                    )
+                }
+                
             case .group(let id, let url, let encryptionKey):
+                /// The group's picture is only stored in the database once it has been downloaded, so the config is what says
+                /// which picture is current. For an admin, storing an older picture here would also push it to the group.
+                let latestUrl: String? = dependencies.mutate(cache: .libSession) { cache in
+                    cache.displayPictureUrl(threadId: id, threadVariant: .group)
+                }
+                
+                guard url == latestUrl else {
+                    let storedUrl: String? = try? ClosedGroup
+                        .filter(id: id)
+                        .select(.displayPictureUrl)
+                        .asRequest(of: String.self)
+                        .fetchOne(db)
+                    
+                    removeDiscardedFile(
+                        db,
+                        filePath: downloadedFilePath,
+                        urlsInUse: [latestUrl, storedUrl],
+                        using: dependencies
+                    )
+                    return false
+                }
+                
                 _ = try? ClosedGroup
                     .filter(id: id)
                     .updateAllAndConfig(
@@ -321,6 +398,27 @@ public enum DisplayPictureDownloadJob: JobExecutor {
                     variant: .community,
                     type: .updated(.displayPictureUrl(downloadUrl))
                 )
+        }
+        
+        return true
+    }
+    
+    /// Removes the file of a discarded download once the write has committed, unless a stored picture still uses it. Urls which
+    /// differ only in their query or fragment share a file, so the paths are compared rather than the urls.
+    private static func removeDiscardedFile(
+        _ db: ObservingDatabase,
+        filePath: String?,
+        urlsInUse: [String?],
+        using dependencies: Dependencies
+    ) {
+        let displayPictureManager: DisplayPictureManager = dependencies[singleton: .displayPictureManager]
+        let pathsInUse: Set<String> = Set(urlsInUse.compactMap { try? displayPictureManager.path(for: $0) })
+            .union(displayPictureManager.replacedProfilePicturePaths())
+        
+        guard let filePath, !pathsInUse.contains(filePath) else { return }
+        
+        db.afterCommit {
+            try? dependencies[singleton: .fileManager].removeItem(atPath: filePath)
         }
     }
 }
@@ -447,9 +545,30 @@ extension DisplayPictureDownloadJob {
         
         // MARK: - Functions
         
+        /// Returns whether a profile picture download should still be stored, given the latest known state of the profile.
+        fileprivate func isValidUpdate(latestProfile: Profile?) -> Bool {
+            guard
+                case .profile(_, let url, let encryptionKey) = target,
+                let latestProfile: Profile = latestProfile
+            else { return false }
+            
+            /// If the data matches what is stored in the database then we should be fine to consider it valid (it may be that
+            /// we are re-downloading a profile due to some invalid state)
+            let dataMatches: Bool = (
+                encryptionKey == latestProfile.displayPictureEncryptionKey &&
+                url == latestProfile.displayPictureUrl
+            )
+            let updateStatus: Profile.UpdateStatus = Profile.UpdateStatus(
+                updateTimestamp: timestamp,
+                cachedProfile: latestProfile
+            )
+            
+            return (dataMatches || updateStatus == .shouldUpdate || updateStatus == .matchesCurrent)
+        }
+        
         fileprivate func ensureValidUpdate(using dependencies: Dependencies) async throws {
             switch self.target {
-                case .profile(let id, let url, let encryptionKey):
+                case .profile(let id, _, _):
                     /// We should consider `libSession` the source-of-truth for profile data for contacts so try to retrieve the profile data from
                     /// there before falling back to the one fetched from the database
                     let maybeLatestProfile: Profile? = try? await {
@@ -462,22 +581,7 @@ extension DisplayPictureDownloadJob {
                         }
                     }()
                     
-                    guard let latestProfile: Profile = maybeLatestProfile else {
-                        throw AttachmentError.downloadNoLongerValid
-                    }
-                    
-                    /// If the data matches what is stored in the database then we should be fine to consider it valid (it may be that
-                    /// we are re-downloading a profile due to some invalid state)
-                    let dataMatches: Bool = (
-                        encryptionKey == latestProfile.displayPictureEncryptionKey &&
-                        url == latestProfile.displayPictureUrl
-                    )
-                    let updateStatus: Profile.UpdateStatus = Profile.UpdateStatus(
-                        updateTimestamp: timestamp,
-                        cachedProfile: latestProfile
-                    )
-                    
-                    guard dataMatches || updateStatus == .shouldUpdate || updateStatus == .matchesCurrent else {
+                    guard isValidUpdate(latestProfile: maybeLatestProfile) else {
                         throw AttachmentError.downloadNoLongerValid
                     }
                     
