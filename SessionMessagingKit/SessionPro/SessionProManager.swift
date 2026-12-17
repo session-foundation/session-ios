@@ -630,6 +630,68 @@ public actor SessionProManager: SessionProManagerType {
         presenting?(sessionProBottomSheet)
     }
     
+    /// Returns the expiring or expired CTA that `state` calls for at `dateNow`, or `nil` if neither is due.
+    ///
+    /// This does not check whether a `get_pro_status` has confirmed `state`. `sessionProExpiringCTAInfo()` adds that check
+    /// before presenting anything, while prompts that must not appear beside the CTA call this directly, because a CTA that
+    /// the local state calls for may still be shown on this launch once a fetch confirms it.
+    public static func expiringCTAVariant(
+        for state: SessionPro.State,
+        at dateNow: Date,
+        hasShownExpiringCTA: Bool,
+        hasShownExpiredCTA: Bool
+    ) -> ProCTAModal.Variant? {
+        /// Time remaining until the renewal falls due — positive before `E`, negative after it.
+        let expiryInSeconds: TimeInterval = (state.accessExpiryTimestampSeconds
+            .map { Date(timeIntervalSince1970: Double($0)).timeIntervalSince(dateNow) } ?? 0)
+
+        /// Time elapsed since coverage ended — negative while still covered, positive once lapsed.
+        ///
+        /// Signed `TimeInterval`: `E + G` can sit ahead of `now` on clock skew or a config from another device, and an
+        /// unsigned subtraction underflows to a huge positive that satisfies any upper bound. `nil` when no coverage end
+        /// is known, since an account can report `.expired` with no expiry once history is pruned.
+        let secondsSinceCoverageEnd: TimeInterval? = state.coverageEndTimestampSeconds
+            .flatMap { coverageEnd in
+                guard coverageEnd > 0 else { return nil }
+
+                return dateNow.timeIntervalSince(Date(timeIntervalSince1970: Double(coverageEnd)))
+            }
+        
+        switch (state.status, state.autoRenewing, state.refundingStatus) {
+            // Fail closed: an unrecognised backend status behaves like `.never` (no CTA, no Pro).
+            case (.never, _, _), (.unknown, _, _), (.active, _, .refunding), (.active, true, .notRefunding): return nil
+            case (.active, false, .notRefunding):
+                /// Anchored at `E`: "your payment is due soon" is about the payment date, not about how long we keep serving.
+                ///
+                /// One-sided, so it also admits a negative interval — an `.active` account past `E`. Unreachable, but by an
+                /// invariant elsewhere: `G` is 0 when not auto-renewing, so that would mean the backend serving past `E + 0`.
+                guard
+                    expiryInSeconds <= TimeInterval(SessionPro.StatusRefresh.expiringCTAWindowSeconds),
+                    !hasShownExpiringCTA
+                else { return nil }
+                
+                return .expiring(
+                    timeLeft: expiryInSeconds.formatted(
+                        format: .long,
+                        allowedUnits: [ .day, .hour, .minute ]
+                    )
+                )
+                
+            case (.expired, _, _):
+                /// Measured from coverage end, so the window is the same length whatever the store's grace is.
+                ///
+                /// Upper bound only: the backend forces `Expired` on revocation, so a refunded account reports `Expired` with
+                /// its coverage end still ahead and a negative interval here.
+                guard
+                    let secondsSinceCoverageEnd: TimeInterval = secondsSinceCoverageEnd,
+                    secondsSinceCoverageEnd < TimeInterval(SessionPro.StatusRefresh.expiredCTAWindowSeconds),
+                    !hasShownExpiredCTA
+                else { return nil }
+                
+                return .expiring(timeLeft: nil)
+        }
+    }
+    
     public func sessionProExpiringCTAInfo() async -> (variant: ProCTAModal.Variant, paymentFlow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow, planInfo: [SessionProPaymentScreenContent.SessionProPlanInfo])? {
         
         // Note: We have to make sure the initial pro status loading is finished, otherwise the pro status info and plan info
@@ -646,57 +708,15 @@ public actor SessionProManager: SessionProManagerType {
         /// (foreground reconcile) re-triggers the CTA if the subscription genuinely lapsed.
         guard state.loadingState == .success else { return nil }
         let dateNow: Date = await dependencies.networkOffsetDateNow()
-
-        /// Time remaining until the renewal falls due — positive before `E`, negative after it.
-        let expiryInSeconds: TimeInterval = (state.accessExpiryTimestampSeconds
-            .map { Date(timeIntervalSince1970: Double($0)).timeIntervalSince(dateNow) } ?? 0)
-
-        /// Time elapsed since coverage ended — negative while still covered, positive once lapsed.
-        ///
-        /// Signed `TimeInterval`: `E + G` can sit ahead of `now` on clock skew or a config from another device, and an
-        /// unsigned subtraction underflows to a huge positive that satisfies any upper bound. `nil` when no coverage end
-        /// is known, since an account can report `.expired` with no expiry once history is pruned.
-        let secondsSinceCoverageEnd: TimeInterval? = state.coverageEndTimestampSeconds
-            .flatMap { coverageEnd in
-                guard coverageEnd > 0 else { return nil }
-
-                return dateNow.timeIntervalSince(Date(timeIntervalSince1970: Double(coverageEnd)))
-            }
-        let variant: ProCTAModal.Variant
         
-        switch (state.status, state.autoRenewing, state.refundingStatus) {
-            // Fail closed: an unrecognised backend status behaves like `.never` (no CTA, no Pro).
-            case (.never, _, _), (.unknown, _, _), (.active, _, .refunding), (.active, true, .notRefunding): return nil
-            case (.active, false, .notRefunding):
-                /// Anchored at `E`: "your payment is due soon" is about the payment date, not about how long we keep serving.
-                ///
-                /// One-sided, so it also admits a negative interval — an `.active` account past `E`. Unreachable, but by an
-                /// invariant elsewhere: `G` is 0 when not auto-renewing, so that would mean the backend serving past `E + 0`.
-                guard
-                    expiryInSeconds <= TimeInterval(SessionPro.StatusRefresh.expiringCTAWindowSeconds),
-                    !dependencies[defaults: .standard, key: .hasShownProExpiringCTA]
-                else { return nil }
-                
-                variant = .expiring(
-                    timeLeft: expiryInSeconds.formatted(
-                        format: .long,
-                        allowedUnits: [ .day, .hour, .minute ]
-                    )
-                )
-                
-            case (.expired, _, _):
-                /// Measured from coverage end, so the window is the same length whatever the store's grace is.
-                ///
-                /// Upper bound only: the backend forces `Expired` on revocation, so a refunded account reports `Expired` with
-                /// its coverage end still ahead and a negative interval here.
-                guard
-                    let secondsSinceCoverageEnd: TimeInterval = secondsSinceCoverageEnd,
-                    secondsSinceCoverageEnd < TimeInterval(SessionPro.StatusRefresh.expiredCTAWindowSeconds),
-                    !dependencies[defaults: .standard, key: .hasShownProExpiredCTA]
-                else { return nil }
-                
-                variant = .expiring(timeLeft: nil)
-        }
+        guard
+            let variant: ProCTAModal.Variant = SessionProManager.expiringCTAVariant(
+                for: state,
+                at: dateNow,
+                hasShownExpiringCTA: dependencies[defaults: .standard, key: .hasShownProExpiringCTA],
+                hasShownExpiredCTA: dependencies[defaults: .standard, key: .hasShownProExpiredCTA]
+            )
+        else { return nil }
         
         let nowMs: UInt64 = await dependencies.networkOffsetTimestampMs()
         let paymentFlow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow = SessionProPaymentScreenContent.SessionProPlanPaymentFlow(

@@ -220,6 +220,9 @@ public extension UserDefaults.DoubleKey {
     
     /// The timestamp when we last successfully checked for an app update
     static let lastAppUpdateCheck: UserDefaults.DoubleKey = "lastAppUpdateCheck"
+
+    /// The timestamp when the conversation list last presented the Pro expiring or expired CTA
+    static let proExpiryCTALastShownTimestamp: UserDefaults.DoubleKey = "proExpiryCTALastShownTimestamp"
 }
 
 public extension UserDefaults.IntKey {
