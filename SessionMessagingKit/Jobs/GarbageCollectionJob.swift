@@ -498,6 +498,7 @@ public enum GarbageCollectionJob: JobExecutor {
             let orphanedFilePaths: Set<String> = allDisplayPictureFilePaths
                 .subtracting(fileInfo.displayPictureFilePaths)
                 .subtracting(defaultCommunityDisplayPictures)
+                .subtracting(dependencies[singleton: .displayPictureManager].replacedProfilePicturePaths())
             try Task.checkCancellation()
             
             orphanedFilePaths.forEach { path in

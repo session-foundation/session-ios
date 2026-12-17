@@ -1247,7 +1247,6 @@ class SettingsViewModel: SessionListScreenContent.ViewModelType, NavigationItemS
         }
         
         self.transitionToScreen(modal, transitionType: .present)
-        HomeViewModel.recordAppReviewTrigger(.hasPressedDonateButton, using: dependencies)
     }
     
     private func openTokenUrl() {

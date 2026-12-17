@@ -106,9 +106,10 @@ public extension ProfilePictureView.Info {
             case (_, _, _, .legacyGroup), (_, _, _, .group):
                 let source: ImageDataManager.DataSource = {
                     guard
-                        let path: String = try? dependencies[singleton: .displayPictureManager]
-                            .path(for: profile?.displayPictureUrl),
-                        dependencies[singleton: .fileManager].fileExists(atPath: path)
+                        let path: String = dependencies[singleton: .displayPictureManager].displayPath(
+                            profileId: (profile?.id ?? publicKey),
+                            url: profile?.displayPictureUrl
+                        )
                     else {
                         return .placeholderIcon(
                             seed: (profile?.id ?? publicKey),
@@ -134,9 +135,10 @@ public extension ProfilePictureView.Info {
                         .map { other in
                             let source: ImageDataManager.DataSource = {
                                 guard
-                                    let path: String = try? dependencies[singleton: .displayPictureManager]
-                                        .path(for: other.displayPictureUrl),
-                                    dependencies[singleton: .fileManager].fileExists(atPath: path)
+                                    let path: String = dependencies[singleton: .displayPictureManager].displayPath(
+                                        profileId: other.id,
+                                        url: other.displayPictureUrl
+                                    )
                                 else {
                                     return .placeholderIcon(
                                         seed: other.id,
@@ -174,9 +176,10 @@ public extension ProfilePictureView.Info {
             case (_, _, _, .contact):
                 let source: ImageDataManager.DataSource = {
                     guard
-                        let path: String = try? dependencies[singleton: .displayPictureManager]
-                            .path(for: profile?.displayPictureUrl),
-                        dependencies[singleton: .fileManager].fileExists(atPath: path)
+                        let path: String = dependencies[singleton: .displayPictureManager].displayPath(
+                            profileId: (profile?.id ?? publicKey),
+                            url: profile?.displayPictureUrl
+                        )
                     else {
                         return .placeholderIcon(
                             seed: publicKey,

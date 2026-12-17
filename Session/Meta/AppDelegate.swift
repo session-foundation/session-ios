@@ -237,17 +237,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         }
     }
 
-    /// Run the background poll, giving up on it after `timeLimit` or as soon as the calling task is cancelled (which is how the
-    /// `BGAppRefreshTask` expiry reaches it)
+    /// Wait for the background poll, giving up on it after `timeLimit` or as soon as the calling task is cancelled (which is how the
+    /// `BGAppRefreshTask` expiry reaches it, and that cancels the poll)
     ///
     /// The poll runs in its own task because cancelling it doesn't make requests which are already in flight return, so racing it
     /// in a task group would still wait for them. Being unstructured, that task doesn't inherit cancellation, so it's passed on
     /// explicitly
     ///
+    /// A poll which runs out of time is left running for the caller to cancel once it has suspended the database: a cancelled write
+    /// throws `CancellationError` instead of being rolled back by the suspension, so it would keep the write lock until it returned
+    /// (see `SessionBackgroundTask.begin`)
+    ///
     /// - Returns: whether the poll received valid messages (`false` if it ran out of time or was cancelled)
-    fileprivate static func poll(timeLimit: TimeInterval, using dependencies: Dependencies) async -> Bool {
-        let pollTask: Task<Bool, Never> = Task { await BackgroundPoller().poll(using: dependencies) }
-        
+    fileprivate static func waitForPoll(_ pollTask: Task<Bool, Never>, timeLimit: TimeInterval) async -> Bool {
         /// Cancelling this ends its sleep early, so cancelling it is also how the wait is cut short
         let timeoutTask: Task<Void, Never> = Task {
             try? await Task.sleep(nanoseconds: UInt64(timeLimit * 1_000_000_000))
@@ -278,7 +280,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 case true: Log.warn(.backgroundPoller, "Stopped waiting for the background poll as the background fetch was cancelled.")
                 case false: Log.warn(.backgroundPoller, "Stopped waiting for the background poll after \(TimeUnit.seconds(timeLimit), unit: .s) so the database can be suspended in time.")
             }
-            pollTask.cancel()
             return false
         }
 
@@ -336,12 +337,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
                 0,
                 AppDelegate.maxBackgroundFetchDuration - dependencies.dateNow.timeIntervalSince(fetchStart)
             )
-            let hadValidMessages: Bool = await AppDelegate.poll(timeLimit: pollTimeLimit, using: dependencies)
+            let pollTask: Task<Bool, Never> = Task { await BackgroundPoller().poll(using: dependencies) }
+            let hadValidMessages: Bool = await AppDelegate.waitForPoll(pollTask, timeLimit: pollTimeLimit)
             
             /// Update the app badge in case the unread count changed
             await AppDelegate.updateUnreadBadgeCount(using: dependencies)
             
             await suspendIfStillInBackground()
+            
+            /// A poll which ran out of time is still running, and is only cancelled now the database is suspended (see `waitForPoll`)
+            pollTask.cancel()
             task.setTaskCompleted(success: hadValidMessages)
         }
         

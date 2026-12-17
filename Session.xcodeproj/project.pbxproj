@@ -486,6 +486,7 @@
 		FD0B77B029B69A65009169BA /* TopBannerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0B77AF29B69A65009169BA /* TopBannerController.swift */; };
 		FD0B77B229B82B7A009169BA /* ArrayUtilitiesSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0B77B129B82B7A009169BA /* ArrayUtilitiesSpec.swift */; };
 		FD0C9FA52F87166300A59A4D /* SessionHeroWeb.webp in Resources */ = {isa = PBXBuildFile; fileRef = FD0C9FA42F87166300A59A4D /* SessionHeroWeb.webp */; };
+		9B9EED985E1E4547D1B9794D /* InterfoldAnnouncementCTA.webp in Resources */ = {isa = PBXBuildFile; fileRef = 1D6F6D6840308782ADDDAE10 /* InterfoldAnnouncementCTA.webp */; };
 		FD0E353C2AB9880B006A81F7 /* AppVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0E353A2AB98773006A81F7 /* AppVersion.swift */; };
 		FD0F85612EA82C8B004E0B98 /* SessionPro.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0F85602EA82C87004E0B98 /* SessionPro.swift */; };
 		FD0F85632EA82DF9004E0B98 /* SessionProAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0F85622EA82DF6004E0B98 /* SessionProAPI.swift */; };
@@ -986,6 +987,7 @@
 		FDCF01000000000000000004 /* ConfigRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDCF01000000000000000003 /* ConfigRecovery.swift */; };
 		FD981BC92DC4641100564172 /* ExtensionHelperSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD981BC82DC4640D00564172 /* ExtensionHelperSpec.swift */; };
 		FDCF01000000000000000008 /* ConfigRecoverySpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDCF01000000000000000007 /* ConfigRecoverySpec.swift */; };
+		FDA7F0C0DE0000000000A002 /* ProfileUpdatingSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDA7F0C0DE0000000000A001 /* ProfileUpdatingSpec.swift */; };
 		FD981BCB2DC4A21C00564172 /* MessageDeduplicationSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD981BCA2DC4A21800564172 /* MessageDeduplicationSpec.swift */; };
 		BF4AACE94D5165AC12AD4140 /* InteractionDeletionSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6047F2B5E6A3A859224E6889 /* InteractionDeletionSpec.swift */; };
 		B27A9540529E2B47056B8896 /* SessionThreadSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14F090FCAD54788DD37312C /* SessionThreadSpec.swift */; };
@@ -2328,6 +2330,7 @@
 		FD0B77AF29B69A65009169BA /* TopBannerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBannerController.swift; sourceTree = "<group>"; };
 		FD0B77B129B82B7A009169BA /* ArrayUtilitiesSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrayUtilitiesSpec.swift; sourceTree = "<group>"; };
 		FD0C9FA42F87166300A59A4D /* SessionHeroWeb.webp */ = {isa = PBXFileReference; lastKnownFileType = file; path = SessionHeroWeb.webp; sourceTree = "<group>"; };
+		1D6F6D6840308782ADDDAE10 /* InterfoldAnnouncementCTA.webp */ = {isa = PBXFileReference; lastKnownFileType = file; path = InterfoldAnnouncementCTA.webp; sourceTree = "<group>"; };
 		FD0E353A2AB98773006A81F7 /* AppVersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppVersion.swift; sourceTree = "<group>"; };
 		FD0F85602EA82C87004E0B98 /* SessionPro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionPro.swift; sourceTree = "<group>"; };
 		FD0F85622EA82DF6004E0B98 /* SessionProAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionProAPI.swift; sourceTree = "<group>"; };
@@ -2704,6 +2707,7 @@
 		FDCF01000000000000000003 /* ConfigRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigRecovery.swift; sourceTree = "<group>"; };
 		FD981BC82DC4640D00564172 /* ExtensionHelperSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionHelperSpec.swift; sourceTree = "<group>"; };
 		FDCF01000000000000000007 /* ConfigRecoverySpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigRecoverySpec.swift; sourceTree = "<group>"; };
+		FDA7F0C0DE0000000000A001 /* ProfileUpdatingSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileUpdatingSpec.swift; sourceTree = "<group>"; };
 		FD981BCA2DC4A21800564172 /* MessageDeduplicationSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageDeduplicationSpec.swift; sourceTree = "<group>"; };
 		6047F2B5E6A3A859224E6889 /* InteractionDeletionSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractionDeletionSpec.swift; sourceTree = "<group>"; };
 		A14F090FCAD54788DD37312C /* SessionThreadSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionThreadSpec.swift; sourceTree = "<group>"; };
@@ -3685,6 +3689,7 @@
 				94CD963E2E1BABE90097754D /* HigherCharLimitCTA.webp */,
 				948615BB2ED40D38000A5666 /* GenericCTA.webp */,
 				FD0C9FA42F87166300A59A4D /* SessionHeroWeb.webp */,
+				1D6F6D6840308782ADDDAE10 /* InterfoldAnnouncementCTA.webp */,
 			);
 			path = WebPImages;
 			sourceTree = "<group>";
@@ -5747,6 +5752,7 @@
 			children = (
 				FD981BC82DC4640D00564172 /* ExtensionHelperSpec.swift */,
 				FDCF01000000000000000007 /* ConfigRecoverySpec.swift */,
+				FDA7F0C0DE0000000000A001 /* ProfileUpdatingSpec.swift */,
 			);
 			path = Utilities;
 			sourceTree = "<group>";
@@ -7109,6 +7115,7 @@
 				94CD96412E1BABE90097754D /* HigherCharLimitCTA.webp in Resources */,
 				FD360EDA2ED3E8BC0050CAF4 /* DonationsCTA.webp in Resources */,
 				FD0C9FA52F87166300A59A4D /* SessionHeroWeb.webp in Resources */,
+				9B9EED985E1E4547D1B9794D /* InterfoldAnnouncementCTA.webp in Resources */,
 				45B74A802044AAB600CD42F8 /* pulse-quiet.aifc in Resources */,
 				45B74A8B2044AAB600CD42F8 /* synth.aifc in Resources */,
 				45B74A752044AAB600CD42F8 /* synth-quiet.aifc in Resources */,
@@ -8610,6 +8617,7 @@
 				6E1DFAC8BC295126870694F6 /* TypingIndicatorsSpec.swift in Sources */,
 				FD981BC92DC4641100564172 /* ExtensionHelperSpec.swift in Sources */,
 				FDCF01000000000000000008 /* ConfigRecoverySpec.swift in Sources */,
+				FDA7F0C0DE0000000000A002 /* ProfileUpdatingSpec.swift in Sources */,
 				FD981BCB2DC4A21C00564172 /* MessageDeduplicationSpec.swift in Sources */,
 				BF4AACE94D5165AC12AD4140 /* InteractionDeletionSpec.swift in Sources */,
 				B27A9540529E2B47056B8896 /* SessionThreadSpec.swift in Sources */,
@@ -9828,7 +9836,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COMPILE_LIB_SESSION = "";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 730;
+				CURRENT_PROJECT_VERSION = 731;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -9870,7 +9878,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
 				LIB_SESSION_SOURCE_DIR = "${SRCROOT}/../LibSession-Util";
 				LOCALIZED_STRING_SWIFTUI_SUPPORT = NO;
-				MARKETING_VERSION = 2.15.9;
+				MARKETING_VERSION = 2.15.10;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_CFLAGS = "-Werror=protocol";
 				OTHER_SWIFT_FLAGS = "-D DEBUG -Xfrontend -warn-long-expression-type-checking=100";
@@ -9913,7 +9921,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Distribution";
 				COMPILE_LIB_SESSION = "";
-				CURRENT_PROJECT_VERSION = 730;
+				CURRENT_PROJECT_VERSION = 731;
 				ENABLE_BITCODE = NO;
 				ENABLE_MODULE_VERIFIER = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -9949,7 +9957,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 15.6;
 				LIB_SESSION_SOURCE_DIR = "${SRCROOT}/../LibSession-Util";
 				LOCALIZED_STRING_SWIFTUI_SUPPORT = NO;
-				MARKETING_VERSION = 2.15.9;
+				MARKETING_VERSION = 2.15.10;
 				ONLY_ACTIVE_ARCH = NO;
 				OTHER_CFLAGS = (
 					"-DNS_BLOCK_ASSERTIONS=1",
@@ -10606,7 +10614,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				COMPILE_LIB_SESSION = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 730;
+				CURRENT_PROJECT_VERSION = 731;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -10648,7 +10656,7 @@
 				LIBRARY_SEARCH_PATHS = "$(TARGET_BUILD_DIR)";
 				LIB_SESSION_SOURCE_DIR = "${SRCROOT}/../LibSession-Util";
 				LOCALIZED_STRING_SWIFTUI_SUPPORT = NO;
-				MARKETING_VERSION = 2.15.9;
+				MARKETING_VERSION = 2.15.10;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_CFLAGS = (
 					"-fobjc-arc-exceptions",
@@ -11186,7 +11194,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_IDENTITY = "iPhone Distribution";
 				COMPILE_LIB_SESSION = YES;
-				CURRENT_PROJECT_VERSION = 730;
+				CURRENT_PROJECT_VERSION = 731;
 				ENABLE_BITCODE = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -11221,7 +11229,7 @@
 				LIBRARY_SEARCH_PATHS = "$(TARGET_BUILD_DIR)";
 				LIB_SESSION_SOURCE_DIR = "${SRCROOT}/../LibSession-Util";
 				LOCALIZED_STRING_SWIFTUI_SUPPORT = NO;
-				MARKETING_VERSION = 2.15.9;
+				MARKETING_VERSION = 2.15.10;
 				ONLY_ACTIVE_ARCH = NO;
 				OTHER_CFLAGS = (
 					"-DNS_BLOCK_ASSERTIONS=1",

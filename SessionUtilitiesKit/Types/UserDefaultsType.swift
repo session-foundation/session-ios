@@ -181,18 +181,6 @@ public extension UserDefaults.BoolKey {
     /// Indicates whether the local notification for token bonus is scheduled
     static let isSessionNetworkPageNotificationScheduled: UserDefaults.BoolKey = "isSessionNetworkPageNotificationScheduled"
     
-    /// Indicates whether the user visited the Path screen. Until the app review prompt has been requested this is written on every
-    /// visit, since each visit is an app review trigger
-    static let hasVisitedPathScreen: UserDefaults.BoolKey = "hasVisitedPathScreen"
-    
-    /// Indicates whether the user changed the app theme. Until the app review prompt has been requested this is written on every
-    /// change, since each change is an app review trigger
-    static let hasChangedTheme: UserDefaults.BoolKey = "hasChangedTheme"
-    
-    /// Indicates whether the user pressed the donate button. Until the app review prompt has been requested this is written on
-    /// every press, since each press is an app review trigger
-    static let hasPressedDonateButton: UserDefaults.BoolKey = "hasPressedDonateButton"
-    
     /// Indicates whether the app has already requested the system app review prompt. Versions that showed their own review
     /// prompt instead set this when they showed it, so those users are not asked again
     static let didShowAppReviewPrompt: UserDefaults.BoolKey = "didShowAppReviewPrompt"
