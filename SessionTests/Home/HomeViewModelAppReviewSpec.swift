@@ -34,6 +34,9 @@ class HomeViewModelAppReviewSpec: AsyncSpec {
             try await mockUserDefaults
                 .when { $0.double(forKey: UserDefaults.DoubleKey.donationsCTAModalLastResetTimestamp.rawValue) }
                 .thenReturn(now.addingTimeInterval(-60).timeIntervalSince1970)
+            try await mockUserDefaults
+                .when { $0.bool(forKey: UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue) }
+                .thenReturn(true)
             dependencies.set(
                 singleton: .donationsManager,
                 to: DonationsManager(automaticCTAEnabled: false, using: dependencies)
@@ -66,6 +69,18 @@ class HomeViewModelAppReviewSpec: AsyncSpec {
                 singleton: .donationsManager,
                 to: DonationsManager(automaticCTAEnabled: automaticCTAEnabled, using: dependencies)
             )
+        }
+
+        func interfoldAnnouncement(hasShown: Bool, shownDaysAgo: TimeInterval? = nil) async throws {
+            try await mockUserDefaults
+                .when { $0.bool(forKey: UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue) }
+                .thenReturn(hasShown)
+
+            if let shownDaysAgo: TimeInterval = shownDaysAgo {
+                try await mockUserDefaults
+                    .when { $0.double(forKey: UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue) }
+                    .thenReturn(now.addingTimeInterval(-(shownDaysAgo * day)).timeIntervalSince1970)
+            }
         }
 
         func shouldRequest(
@@ -153,6 +168,40 @@ class HomeViewModelAppReviewSpec: AsyncSpec {
                 it("requests it while the automatic donations CTA is disabled") {
                     try await donationsCTA(automaticCTAEnabled: false)
 
+                    expect(shouldRequest()).to(beTrue())
+                }
+
+                // MARK: ---- does not request it while the Interfold announcement is due
+                it("does not request it while the Interfold announcement is due") {
+                    try await interfoldAnnouncement(hasShown: false)
+
+                    expect(shouldRequest()).to(beFalse())
+                }
+
+                // MARK: ---- does not request it within a day of the Interfold announcement being shown
+                it("does not request it within a day of the Interfold announcement being shown") {
+                    try await interfoldAnnouncement(hasShown: true, shownDaysAgo: 0)
+                    expect(shouldRequest()).to(beFalse())
+
+                    try await interfoldAnnouncement(hasShown: true, shownDaysAgo: 1 - (1 / 24))
+                    expect(shouldRequest()).to(beFalse())
+                }
+
+                // MARK: ---- requests it a day after the Interfold announcement was shown
+                it("requests it a day after the Interfold announcement was shown") {
+                    try await interfoldAnnouncement(hasShown: true, shownDaysAgo: 1)
+
+                    expect(shouldRequest()).to(beTrue())
+                }
+
+                // MARK: ---- is not held back by the Interfold announcement from its end date
+                it("is not held back by the Interfold announcement from its end date") {
+                    try await interfoldAnnouncement(hasShown: false)
+
+                    dependencies.dateNow = DonationsManager.interfoldAnnouncementEndDate
+                    expect(shouldRequest()).to(beTrue())
+
+                    dependencies.dateNow = DonationsManager.interfoldAnnouncementEndDate.addingTimeInterval(30 * day)
                     expect(shouldRequest()).to(beTrue())
                 }
             }

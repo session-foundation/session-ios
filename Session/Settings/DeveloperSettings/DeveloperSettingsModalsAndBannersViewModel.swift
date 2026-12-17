@@ -546,6 +546,7 @@ class DeveloperSettingsModalsAndBannersViewModel: SessionListScreenContent.ViewM
     
     private func resetInterfoldAnnouncement() {
         dependencies[defaults: .standard].removeObject(forKey: .hasShownInterfoldAnnouncement, using: dependencies)
+        dependencies[defaults: .standard].removeObject(forKey: .interfoldAnnouncementShownTimestamp, using: dependencies)
         
         showToast(
             text: "Cleared",
