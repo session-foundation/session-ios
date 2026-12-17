@@ -399,6 +399,12 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillEnterForeground(_:)),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
     }
     
     public override func viewDidAppear(_ animated: Bool) {
@@ -897,6 +903,13 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
     @objc func applicationDidBecomeActive(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             self?.viewModel.didReturnFromBackground()
+        }
+    }
+    
+    @objc func applicationWillEnterForeground(_ notification: Notification) {
+        /// The front-most screen is checked on the next run loop, once the app has finished returning to the foreground
+        DispatchQueue.main.async { [weak self] in
+            self?.viewModel.homeDidReturnToForeground()
         }
     }
     

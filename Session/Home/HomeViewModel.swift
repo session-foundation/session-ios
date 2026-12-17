@@ -51,11 +51,13 @@ public class HomeViewModel: NavigatableStateHolder {
     @MainActor @Published private(set) var state: State
     private var observationTask: Task<Void, Never>?
     private var proCTARetryTask: Task<Void, Never>?
+    private let promptArbiter: HomePromptArbiter
     
     // MARK: - Initialization
     @MainActor init(using dependencies: Dependencies) {
         self.dependencies = dependencies
         self.userSessionId = dependencies[cache: .general].sessionId
+        self.promptArbiter = HomePromptArbiter(using: dependencies)
 
         self.state = State.initialState(
             using: dependencies,
@@ -632,12 +634,33 @@ public class HomeViewModel: NavigatableStateHolder {
         ].flatMap { $0 }
     }
     
-    // MARK: - App Review
+    // MARK: - Automatic Prompts
     
     @MainActor func viewDidAppear() {
-        dependencies[singleton: .donationsManager].conversationListDidAppear()
+        homeDidAppear(considersAppReview: true)
         
-        if state.hasPendingAppReviewRequest {
+        // Camera reminder
+        willShowCameraPermissionReminder()
+    }
+    
+    /// Starts the automatic prompts for the app returning to the foreground while Home is the front-most screen
+    ///
+    /// Home does not get `viewDidAppear` in that case, but it counts as an appearance for the prompts. The app review prompt is
+    /// left for the next `viewDidAppear`, because it has only ever been requested when Home appears on screen
+    @MainActor func homeDidReturnToForeground() {
+        guard dependencies[singleton: .appContext].frontMostViewController is HomeVC else { return }
+        
+        homeDidAppear(considersAppReview: false)
+    }
+    
+    /// Starts the automatic prompts for one appearance of Home, of which `promptArbiter` lets at most one be shown
+    @MainActor private func homeDidAppear(considersAppReview: Bool) {
+        let prompt: HomePromptArbiter.Prompt? = promptArbiter.homeDidAppear(
+            proState: dependencies[singleton: .sessionProManager].currentUserCurrentProState,
+            hasPendingAppReviewRequest: (considersAppReview && state.hasPendingAppReviewRequest)
+        )
+        
+        if prompt == .appReview {
             /// The short delay lets Home finish appearing before the system prompt is shown over it
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
                 guard self?.state.hasPendingAppReviewRequest == true else { return }
@@ -646,12 +669,13 @@ public class HomeViewModel: NavigatableStateHolder {
             }
         }
         
-        // Camera reminder
-        willShowCameraPermissionReminder()
-        
-        // Pro expiring/expired CTA
+        /// The Pro check runs on every appearance, even one that another prompt has taken, because the CTA can only be
+        /// confirmed by a status fetch. If that fetch calls for the CTA after another prompt was shown, `promptArbiter` holds
+        /// it back and the CTA is still due on the next appearance
         Task { await showSessionProCTAIfNeeded() }
     }
+    
+    // MARK: - App Review
 
     /// The time the app must have been installed for before the app review prompt is requested
     static let appReviewMinimumInstallAge: TimeInterval = (7 * 24 * 60 * 60)
@@ -736,11 +760,10 @@ public class HomeViewModel: NavigatableStateHolder {
     /// as soon as it is sent
     ///
     /// A pending request was decided on an earlier update, and the donations CTA, the Interfold announcement or a Pro CTA can
-    /// fall due through time passing alone, so whether to request it is decided again here. This is also what holds the request
-    /// back when one of them was scheduled on the same appearance, because each is presented after a delay and Home is still
-    /// the front-most screen at this point. If Home is no longer the front-most screen, for example because a conversation or
-    /// another modal has been opened over it, the request stays pending until Home next appears so that the prompt is not shown
-    /// on top of another screen
+    /// fall due through time passing alone, so whether to request it is decided again here. If Home is no longer the
+    /// front-most screen, for example because a conversation or another modal has been opened over it, the request stays
+    /// pending until Home next appears so that the prompt is not shown on top of another screen. The request also stays
+    /// pending if a Pro CTA confirmed during the delay has taken this appearance from it
     @MainActor private func requestAppReview() {
         guard
             HomeViewModel.shouldRequestAppReview(
@@ -754,6 +777,7 @@ public class HomeViewModel: NavigatableStateHolder {
         guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
             return
         }
+        guard promptArbiter.claim(.appReview) else { return }
         
         dependencies[defaults: .standard, key: .didShowAppReviewPrompt] = true
         dependencies.notifyAsync(key: .updateScreen(HomeViewModel.self))
@@ -847,6 +871,10 @@ public class HomeViewModel: NavigatableStateHolder {
                 self?.transitionToScreen(viewController)
             },
             presenting: { [weak self, dependencies] modal in
+                /// The CTA can be confirmed after another automatic prompt was shown on this appearance. It is then left
+                /// for the next appearance rather than stacked on top, and its flags are not written so that it is still due
+                guard let self, self.promptArbiter.claim(.proExpiryCTA) else { return }
+                
                 switch info.variant {
                     case .expiring(timeLeft: .some):
                         dependencies[defaults: .standard, key: .hasShownProExpiringCTA] = true
@@ -855,7 +883,7 @@ public class HomeViewModel: NavigatableStateHolder {
                     default: return
                 }
                 dependencies[defaults: .standard, key: .proExpiryCTALastShownTimestamp] = dependencies.dateNow.timeIntervalSince1970
-                self?.transitionToScreen(modal, transitionType: .present)
+                self.transitionToScreen(modal, transitionType: .present)
             }
         )
     }

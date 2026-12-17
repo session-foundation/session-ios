@@ -86,7 +86,7 @@ class DonationsManagerSpec: AsyncSpec {
                 
                 // MARK: ---- does not show the modal when it is due on its schedule
                 it("does not show the modal when it is due on its schedule") {
-                    await manager.conversationListDidAppear()
+                    await expect { await manager.scheduleAutomaticCTAIfDue() }.to(beFalse())
                     
                     await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                     await verifyNoDonationStateWritten()
@@ -107,7 +107,7 @@ class DonationsManagerSpec: AsyncSpec {
                 
                 // MARK: ---- shows the modal when it is due on its schedule
                 it("shows the modal when it is due on its schedule") {
-                    await manager.conversationListDidAppear()
+                    await expect { await manager.scheduleAutomaticCTAIfDue() }.to(beTrue())
                     
                     await expect { await modalEvents.count }.toEventually(equal(1), timeout: .seconds(3))
                 }
@@ -119,7 +119,7 @@ class DonationsManagerSpec: AsyncSpec {
                         to: now.addingTimeInterval(-(24 * 60 * 60)).timeIntervalSince1970
                     )
                     
-                    await manager.conversationListDidAppear()
+                    await expect { await manager.scheduleAutomaticCTAIfDue() }.to(beFalse())
                     
                     await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                 }
@@ -281,7 +281,7 @@ class DonationsManagerSpec: AsyncSpec {
             
             // MARK: -- is shown when due and recorded as shown
             it("is shown when due and recorded as shown") {
-                await manager.conversationListDidAppear()
+                await expect { await manager.scheduleInterfoldAnnouncementIfDue() }.to(beTrue())
                 
                 await expect { await announcementEvents.count }.toEventually(equal(1), timeout: .seconds(3))
                 await mockUserDefaults
@@ -297,19 +297,11 @@ class DonationsManagerSpec: AsyncSpec {
                     .wasCalled(exactly: 1)
             }
             
-            // MARK: -- takes priority over the donations CTA
-            it("takes priority over the donations CTA") {
-                await manager.conversationListDidAppear()
-                
-                await expect { await announcementEvents.count }.toEventually(equal(1), timeout: .seconds(3))
-                await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
-            }
-            
             // MARK: -- is shown when the automatic donations CTA is disabled
             it("is shown when the automatic donations CTA is disabled") {
                 manager = DonationsManager(automaticCTAEnabled: false, using: dependencies)
                 
-                await manager.conversationListDidAppear()
+                await expect { await manager.scheduleInterfoldAnnouncementIfDue() }.to(beTrue())
                 
                 await expect { await announcementEvents.count }.toEventually(equal(1), timeout: .seconds(3))
             }
@@ -321,7 +313,7 @@ class DonationsManagerSpec: AsyncSpec {
                     to: now.addingTimeInterval(-(7 * day)).timeIntervalSince1970
                 )
                 
-                await manager.conversationListDidAppear()
+                await expect { await manager.scheduleInterfoldAnnouncementIfDue() }.to(beFalse())
                 
                 await expect { await announcementEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                 await mockUserDefaults
@@ -338,20 +330,18 @@ class DonationsManagerSpec: AsyncSpec {
             it("is not shown again once it has been shown") {
                 try await mockInterfoldAnnouncementAlreadyShown()
                 
-                await manager.conversationListDidAppear()
+                await expect { await manager.scheduleInterfoldAnnouncementIfDue() }.to(beFalse())
                 
                 await expect { await announcementEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
-                await expect { await modalEvents.count }.toEventually(equal(1), timeout: .seconds(3))
             }
             
             // MARK: -- is not shown at or after the end date
             it("is not shown at or after the end date") {
                 dependencies.dateNow = DonationsManager.interfoldAnnouncementEndDate
                 
-                await manager.conversationListDidAppear()
+                await expect { await manager.scheduleInterfoldAnnouncementIfDue() }.to(beFalse())
                 
                 await expect { await announcementEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
-                await expect { await modalEvents.count }.toEventually(equal(1), timeout: .seconds(3))
             }
             
             // MARK: -- is due when it has not been shown
