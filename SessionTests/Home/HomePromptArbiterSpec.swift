@@ -343,6 +343,67 @@ class HomePromptArbiterSpec: AsyncSpec {
                     await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
                 }
 
+                // MARK: ---- is shown on the same appearance once the announcement closes
+                it("is shown on the same appearance once the announcement closes") {
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.interfoldAnnouncement))
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
+
+                    await expect { await arbiter.promptDidClose(.interfoldAnnouncement) }.to(beTrue())
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beTrue())
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
+                }
+
+                // MARK: ---- is shown on the same appearance once the donations CTA closes
+                it("is shown on the same appearance once the donations CTA closes") {
+                    try await interfoldAnnouncement(hasShown: true)
+                    donationsCTADue()
+
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.donationsCTA))
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
+
+                    await expect { await arbiter.promptDidClose(.donationsCTA) }.to(beTrue())
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beTrue())
+                }
+
+                // MARK: ---- is shown on the next appearance after the app review prompt was requested
+                it("is shown on the next appearance after the app review prompt was requested") {
+                    try await interfoldAnnouncement(hasShown: true)
+
+                    await expect { await appear(proState: renewingProState(), hasPendingAppReviewRequest: true) }
+                        .to(equal(.appReview))
+                    await expect { await arbiter.claim(.appReview) }.to(beTrue())
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
+
+                    await expect { await appear(proState: expiringProState()) }.to(equal(.proExpiryCTA))
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beTrue())
+                }
+
+                // MARK: ---- is shown on the appearance that returning to the foreground starts after the app review prompt
+                it("is shown on the appearance that returning to the foreground starts after the app review prompt") {
+                    try await interfoldAnnouncement(hasShown: true)
+
+                    await expect { await appear(proState: renewingProState(), hasPendingAppReviewRequest: true) }
+                        .to(equal(.appReview))
+                    await expect { await arbiter.claim(.appReview) }.to(beTrue())
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
+
+                    await arbiter.appWillEnterForeground()
+                    await expect { await appear(proState: expiringProState()) }.to(equal(.proExpiryCTA))
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beTrue())
+                }
+
+                // MARK: ---- ignores a close reported for a prompt from an earlier appearance
+                it("ignores a close reported for a prompt from an earlier appearance") {
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.interfoldAnnouncement))
+                    try await interfoldAnnouncement(hasShown: true)
+                    await arbiter.appWillEnterForeground()
+                    donationsCTADue()
+                    await expect { await appear(proState: renewingProState()) }.to(equal(.donationsCTA))
+
+                    await expect { await arbiter.promptDidClose(.interfoldAnnouncement) }.to(beFalse())
+                    await expect { await arbiter.claim(.proExpiryCTA) }.to(beFalse())
+                }
+
                 // MARK: ---- is given the next appearance after being held back
                 it("is given the next appearance after being held back") {
                     await expect { await appear(proState: renewingProState()) }.to(equal(.interfoldAnnouncement))
@@ -354,6 +415,18 @@ class HomePromptArbiterSpec: AsyncSpec {
                         .to(equal(.proExpiryCTA))
                     await expect { await arbiter.claim(.proExpiryCTA) }.to(beTrue())
                     await expect { await donationsEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
+                }
+            }
+
+            // MARK: -- when a prompt below the Pro expiry CTA has closed
+            context("when a prompt below the Pro expiry CTA has closed") {
+                // MARK: ---- does not give the same appearance to another of them
+                it("does not give the same appearance to another of them") {
+                    await expect { await appear(proState: renewingProState(), hasPendingAppReviewRequest: true) }
+                        .to(equal(.interfoldAnnouncement))
+                    await expect { await arbiter.promptDidClose(.interfoldAnnouncement) }.to(beTrue())
+
+                    await expect { await arbiter.claim(.appReview) }.to(beFalse())
                 }
             }
 

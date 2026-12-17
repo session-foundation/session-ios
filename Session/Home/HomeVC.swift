@@ -478,11 +478,17 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
         
         // If we should show the `showDonationsCTAModal` then do so
         if state.showDonationsCTAModal {
-            viewModel.dependencies[singleton: .donationsManager].presentDonationsCTAModal(in: self)
+            viewModel.dependencies[singleton: .donationsManager].presentDonationsCTAModal(
+                in: self,
+                afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.donationsCTA) }
+            )
         }
         
         if state.showInterfoldAnnouncementModal {
-            viewModel.dependencies[singleton: .donationsManager].presentInterfoldAnnouncementModal(in: self)
+            viewModel.dependencies[singleton: .donationsManager].presentInterfoldAnnouncementModal(
+                in: self,
+                afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.interfoldAnnouncement) }
+            )
         }
         
         // If we are still loading then don't try to load the table content (it'll be empty and we

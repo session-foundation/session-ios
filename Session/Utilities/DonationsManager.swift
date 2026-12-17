@@ -195,7 +195,11 @@ public class DonationsManager {
         )
     }
     
-    @MainActor public func presentDonationsCTAModal(in presenter: UIViewController) {
+    /// Presents the CTA modal over `presenter`
+    ///
+    /// `afterClosed` is called once the modal has been closed from its own controls. It is not called if something else
+    /// dismisses the modal
+    @MainActor public func presentDonationsCTAModal(in presenter: UIViewController, afterClosed: (() -> Void)? = nil) {
         let sessionProModal: ModalHostingViewController = ModalHostingViewController(
             modal: DonationCTAModal(
                 variant: DonationsManager.modalVariant,
@@ -221,7 +225,8 @@ public class DonationsManager {
                             /// Increment the open counter
                             dependencies[defaults: .standard, key: .donationsUrlOpenCount] += 1
                     }
-                }
+                },
+                skipPressed: afterClosed
             )
         )
         
@@ -232,7 +237,12 @@ public class DonationsManager {
         dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp] = dependencies.dateNow.timeIntervalSince1970
     }
     
-    @MainActor public func presentInterfoldAnnouncementModal(in presenter: UIViewController) {
+    /// Presents the Interfold announcement over `presenter`
+    ///
+    /// `afterClosed` is called once the announcement has been closed from its own controls and, if "Read More" was pressed,
+    /// once the open url confirmation that follows it has closed too. It is not called if something else dismisses the
+    /// announcement
+    @MainActor public func presentInterfoldAnnouncementModal(in presenter: UIViewController, afterClosed: (() -> Void)? = nil) {
         var readMorePressed: Bool = false
         
         presenter.present(
@@ -249,11 +259,14 @@ public class DonationsManager {
                             readMorePressed,
                             let presenter: UIViewController = presenter,
                             let url: URL = URL(string: DonationsManager.interfoldAnnouncementUrl)
-                        else { return }
+                        else {
+                            afterClosed?()
+                            return
+                        }
                         
                         presenter.present(
                             ConfirmationModal(
-                                info: .openUrl(
+                                info: ConfirmationModal.Info.openUrl(
                                     url,
                                     hasCloseButton: true,
                                     onConfirm: { modal in
@@ -264,7 +277,7 @@ public class DonationsManager {
                                         UIPasteboard.general.string = url.absoluteString
                                         modal.dismiss(animated: true)
                                     }
-                                )
+                                ).with(afterClosed: afterClosed)
                             ),
                             animated: true
                         )

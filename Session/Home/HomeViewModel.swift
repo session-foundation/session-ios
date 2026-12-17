@@ -656,6 +656,16 @@ public class HomeViewModel: NavigatableStateHolder {
         homeDidAppear(considersAppReview: false)
     }
     
+    /// Checks the Pro expiry CTA again once `prompt`, which took this appearance of Home, has closed
+    ///
+    /// A CTA that was confirmed while the other prompt was open would otherwise wait for the next appearance of Home, which
+    /// does not come while the user stays on Home
+    @MainActor func automaticPromptDidClose(_ prompt: HomePromptArbiter.Prompt) {
+        guard promptArbiter.promptDidClose(prompt) else { return }
+        
+        Task { await showSessionProCTAIfNeeded() }
+    }
+    
     /// Starts the automatic prompts for one appearance of Home, of which `promptArbiter` lets at most one be shown
     @MainActor private func homeDidAppear(considersAppReview: Bool) {
         let prompt: HomePromptArbiter.Prompt? = promptArbiter.homeDidAppear(
@@ -673,8 +683,8 @@ public class HomeViewModel: NavigatableStateHolder {
         }
         
         /// The Pro check runs on every appearance, even one that another prompt has taken, because the CTA can only be
-        /// confirmed by a status fetch. If that fetch calls for the CTA after another prompt was shown, `promptArbiter` holds
-        /// it back and the CTA is still due on the next appearance
+        /// confirmed by a status fetch. If that fetch calls for the CTA while another prompt is open, `promptArbiter` holds
+        /// it back and the CTA is checked again when that prompt closes
         Task { await showSessionProCTAIfNeeded() }
     }
     
@@ -874,8 +884,9 @@ public class HomeViewModel: NavigatableStateHolder {
                 self?.transitionToScreen(viewController)
             },
             presenting: { [weak self, dependencies] modal in
-                /// The CTA can be confirmed after another automatic prompt was shown on this appearance. It is then left
-                /// for the next appearance rather than stacked on top, and its flags are not written so that it is still due
+                /// The CTA can be confirmed while another automatic prompt is open. It is then held back rather than stacked
+                /// on top, and its flags are not written, so that it is still due when that prompt closes or on the next
+                /// appearance
                 guard let self, self.promptArbiter.claim(.proExpiryCTA) else { return }
                 
                 switch info.variant {
