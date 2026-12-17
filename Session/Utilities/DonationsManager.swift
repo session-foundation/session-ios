@@ -84,33 +84,72 @@ public class DonationsManager {
     
     // MARK: - Functions
     
-    @MainActor public func conversationListDidAppear() {
-        /// The Interfold announcement takes priority over the donations CTA, which waits for a later appearance if both are due
-        guard !scheduleInterfoldAnnouncementIfDue() else { return }
-        guard automaticCTAEnabled else { return }
+    /// Returns whether the CTA modal is due to be shown on its automatic schedule the next time the conversation list appears.
+    /// This is always `false` while the automatic CTA is disabled
+    public var isAutomaticCTADue: Bool {
+        guard automaticCTAEnabled else { return false }
         
         /// If the user has opened or copied the donations url then we shouldn't show the CTA modal again
         guard
             dependencies[defaults: .standard, key: .donationsUrlOpenCount] == 0 &&
             dependencies[defaults: .standard, key: .donationsUrlCopyCount] == 0
-        else { return }
+        else { return false }
         
         /// Don't show the modal if the app has been installed for less than 7 days
-        guard dependencies.dateNow.timeIntervalSince(appInstallationDate) > DonationsManager.appInstallAppearanceDelay else { return }
+        guard dependencies.dateNow.timeIntervalSince(dependencies.appInstallationDate) > DonationsManager.appInstallAppearanceDelay else {
+            return false
+        }
         
         /// Ensure there are still automatic appearances remaining
         let appearanceCount: Int = dependencies[defaults: .standard, key: .donationsCTAModalAppearanceCount]
         
-        guard appearanceCount < DonationsManager.appearanceDelays.count else { return }
+        guard appearanceCount < DonationsManager.appearanceDelays.count else { return false }
         
         let nextAppearanceDelay: TimeInterval = DonationsManager.appearanceDelays[min(appearanceCount, DonationsManager.appearanceDelays.count - 1)]
         let lastAppearanceTimestamp: TimeInterval = dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp]
         let timeSinceLastAppearance: TimeInterval = dependencies.dateNow.timeIntervalSince(Date(timeIntervalSince1970: lastAppearanceTimestamp))
         
-        guard
+        return (
             timeSinceLastAppearance > 0 &&
             timeSinceLastAppearance > nextAppearanceDelay
-        else { return }
+        )
+    }
+    
+    /// Returns whether the CTA modal was last presented less than `duration` ago, however it was presented. Other prompts on the
+    /// conversation list use this so that they do not appear straight after the CTA
+    public func wasCTAShown(within duration: TimeInterval) -> Bool {
+        let lastAppearanceTimestamp: TimeInterval = dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp]
+        
+        return (
+            lastAppearanceTimestamp > 0 &&
+            dependencies.dateNow.timeIntervalSince1970 - lastAppearanceTimestamp < duration
+        )
+    }
+    
+    /// Returns whether the Interfold announcement is due to be shown the next time the conversation list appears
+    public var isInterfoldAnnouncementDue: Bool {
+        return DonationsManager.shouldShowInterfoldAnnouncement(
+            now: dependencies.dateNow,
+            appInstallationDate: dependencies.appInstallationDate,
+            hasShown: dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement]
+        )
+    }
+    
+    /// Returns whether the Interfold announcement was scheduled to be shown less than `duration` ago. Other prompts on the
+    /// conversation list use this so that they do not appear on the same launch as the announcement or straight after it
+    public func wasInterfoldAnnouncementShown(within duration: TimeInterval) -> Bool {
+        let shownTimestamp: TimeInterval = dependencies[defaults: .standard, key: .interfoldAnnouncementShownTimestamp]
+        
+        return (
+            shownTimestamp > 0 &&
+            dependencies.dateNow.timeIntervalSince1970 - shownTimestamp < duration
+        )
+    }
+    
+    @MainActor public func conversationListDidAppear() {
+        /// The Interfold announcement takes priority over the donations CTA, which waits for a later appearance if both are due
+        guard !scheduleInterfoldAnnouncementIfDue() else { return }
+        guard isAutomaticCTADue else { return }
         
         /// Show the modal after 1 second
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in
@@ -242,6 +281,7 @@ public class DonationsManager {
     public func cachedState() -> [String: Any] {
         return [
             UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue: dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement],
+            UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue: dependencies[defaults: .standard, key: .interfoldAnnouncementShownTimestamp],
             UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue: dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp],
             UserDefaults.IntKey.donationsUrlOpenCount.rawValue: dependencies[defaults: .standard, key: .donationsUrlOpenCount],
             UserDefaults.IntKey.donationsUrlCopyCount.rawValue: dependencies[defaults: .standard, key: .donationsUrlCopyCount],
@@ -252,6 +292,10 @@ public class DonationsManager {
     public func restoreState(_ state: [String: Any]) {
         if let value: Bool = state[UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue] as? Bool {
             dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement] = value
+        }
+        
+        if let value: Double = state[UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue] as? Double {
+            dependencies[defaults: .standard, key: .interfoldAnnouncementShownTimestamp] = value
         }
         
         if let value: Double = state[UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue] as? Double {
@@ -273,30 +317,14 @@ public class DonationsManager {
     
     // MARK: - Internal Functions
     
-    private var appInstallationDate: Date {
-        if dependencies.hasSet(feature: .customFirstInstallDateTime) {
-            return Date(timeIntervalSince1970: dependencies[feature: .customFirstInstallDateTime])
-        }
-        
-        let attributes: [FileAttributeKey: Any]? = try? dependencies[singleton: .fileManager]
-            .attributesOfItem(atPath: dependencies[singleton: .fileManager].documentsDirectoryPath)
-        
-        return (attributes?[.creationDate] as? Date ?? Date.distantPast)
-    }
-    
     /// Schedules the Interfold announcement if it is due and returns whether it was scheduled
     @MainActor private func scheduleInterfoldAnnouncementIfDue() -> Bool {
-        guard
-            DonationsManager.shouldShowInterfoldAnnouncement(
-                now: dependencies.dateNow,
-                appInstallationDate: appInstallationDate,
-                hasShown: dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement]
-            )
-        else { return false }
+        guard isInterfoldAnnouncementDue else { return false }
         
         /// The announcement is recorded as shown when it is scheduled rather than when it is presented, so that another
         /// appearance of the conversation list during the delay below can't schedule it a second time
         dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement] = true
+        dependencies[defaults: .standard, key: .interfoldAnnouncementShownTimestamp] = dependencies.dateNow.timeIntervalSince1970
         
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in
             dependencies.notifyAsync(key: .showInterfoldAnnouncementModal)
@@ -325,6 +353,7 @@ public extension UserDefaults.BoolKey {
 
 // stringlint:disable_contents
 public extension UserDefaults.DoubleKey {
+    static let interfoldAnnouncementShownTimestamp: UserDefaults.DoubleKey = "interfoldAnnouncementShownTimestamp"
     static let donationsCTAModalLastAppearanceTimestamp: UserDefaults.DoubleKey = "donationsCTAModalLastAppearanceTimestamp"
     static let donationsCTAModalLastResetTimestamp: UserDefaults.DoubleKey = "donationsCTAModalLastResetTimestamp"
 }

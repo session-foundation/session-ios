@@ -91,6 +91,11 @@ class DonationsManagerSpec: AsyncSpec {
                     await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                     await verifyNoDonationStateWritten()
                 }
+                
+                // MARK: ---- is not due when it would be due on its schedule
+                it("is not due when it would be due on its schedule") {
+                    expect(manager.isAutomaticCTADue).to(beFalse())
+                }
             }
             
             // MARK: -- when the automatic CTA is enabled
@@ -117,6 +122,72 @@ class DonationsManagerSpec: AsyncSpec {
                     await manager.conversationListDidAppear()
                     
                     await expect { await modalEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
+                }
+                
+                // MARK: ---- is due when it is due on its schedule
+                it("is due when it is due on its schedule") {
+                    expect(manager.isAutomaticCTADue).to(beTrue())
+                }
+                
+                // MARK: ---- is not due within a week of installation
+                it("is not due within a week of installation") {
+                    dependencies.set(
+                        feature: .customFirstInstallDateTime,
+                        to: now.addingTimeInterval(-(24 * 60 * 60)).timeIntervalSince1970
+                    )
+                    
+                    expect(manager.isAutomaticCTADue).to(beFalse())
+                }
+                
+                // MARK: ---- is not due again until 3 days after its first showing
+                it("is not due again until 3 days after its first showing") {
+                    try await mockUserDefaults
+                        .when { $0.integer(forKey: UserDefaults.IntKey.donationsCTAModalAppearanceCount.rawValue) }
+                        .thenReturn(1)
+                    try await mockUserDefaults
+                        .when { $0.double(forKey: UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue) }
+                        .thenReturn(now.addingTimeInterval(-(24 * 60 * 60)).timeIntervalSince1970)
+                    
+                    expect(manager.isAutomaticCTADue).to(beFalse())
+                }
+            }
+            
+            // MARK: -- when checking when the CTA was last shown
+            context("when checking when the CTA was last shown") {
+                beforeEach {
+                    manager = DonationsManager(automaticCTAEnabled: false, using: dependencies)
+                }
+                
+                func lastShown(secondsAgo: TimeInterval) async throws {
+                    try await mockUserDefaults
+                        .when { $0.double(forKey: UserDefaults.DoubleKey.donationsCTAModalLastAppearanceTimestamp.rawValue) }
+                        .thenReturn(now.addingTimeInterval(-secondsAgo).timeIntervalSince1970)
+                }
+                
+                // MARK: ---- reports a CTA that was never shown as not shown within a day
+                it("reports a CTA that was never shown as not shown within a day") {
+                    expect(manager.wasCTAShown(within: 24 * 60 * 60)).to(beFalse())
+                }
+                
+                // MARK: ---- reports a CTA shown an hour ago as shown within a day
+                it("reports a CTA shown an hour ago as shown within a day") {
+                    try await lastShown(secondsAgo: 60 * 60)
+                    
+                    expect(manager.wasCTAShown(within: 24 * 60 * 60)).to(beTrue())
+                }
+                
+                // MARK: ---- reports a CTA shown exactly a day ago as not shown within a day
+                it("reports a CTA shown exactly a day ago as not shown within a day") {
+                    try await lastShown(secondsAgo: 24 * 60 * 60)
+                    
+                    expect(manager.wasCTAShown(within: 24 * 60 * 60)).to(beFalse())
+                }
+                
+                // MARK: ---- reports a CTA shown two days ago as not shown within a day
+                it("reports a CTA shown two days ago as not shown within a day") {
+                    try await lastShown(secondsAgo: 2 * 24 * 60 * 60)
+                    
+                    expect(manager.wasCTAShown(within: 24 * 60 * 60)).to(beFalse())
                 }
             }
         }
@@ -216,6 +287,14 @@ class DonationsManagerSpec: AsyncSpec {
                 await mockUserDefaults
                     .verify { $0.set(true, forKey: UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue) }
                     .wasCalled(exactly: 1)
+                await mockUserDefaults
+                    .verify {
+                        $0.set(
+                            now.timeIntervalSince1970,
+                            forKey: UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue
+                        )
+                    }
+                    .wasCalled(exactly: 1)
             }
             
             // MARK: -- takes priority over the donations CTA
@@ -248,6 +327,11 @@ class DonationsManagerSpec: AsyncSpec {
                 await mockUserDefaults
                     .verify { $0.set(true, forKey: UserDefaults.BoolKey.hasShownInterfoldAnnouncement.rawValue) }
                     .wasNotCalled()
+                await mockUserDefaults
+                    .verify {
+                        $0.set(Double.any, forKey: UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue)
+                    }
+                    .wasNotCalled()
             }
             
             // MARK: -- is not shown again once it has been shown
@@ -268,6 +352,64 @@ class DonationsManagerSpec: AsyncSpec {
                 
                 await expect { await announcementEvents.count }.toNever(beGreaterThan(0), until: .seconds(2))
                 await expect { await modalEvents.count }.toEventually(equal(1), timeout: .seconds(3))
+            }
+            
+            // MARK: -- is due when it has not been shown
+            it("is due when it has not been shown") {
+                expect(manager.isInterfoldAnnouncementDue).to(beTrue())
+            }
+            
+            // MARK: -- is not due once it has been shown
+            it("is not due once it has been shown") {
+                try await mockInterfoldAnnouncementAlreadyShown()
+                
+                expect(manager.isInterfoldAnnouncementDue).to(beFalse())
+            }
+            
+            // MARK: -- is not due within 7 days of installation
+            it("is not due within 7 days of installation") {
+                dependencies.set(
+                    feature: .customFirstInstallDateTime,
+                    to: now.addingTimeInterval(-(7 * day)).timeIntervalSince1970
+                )
+                
+                expect(manager.isInterfoldAnnouncementDue).to(beFalse())
+            }
+            
+            // MARK: -- is not due at or after the end date
+            it("is not due at or after the end date") {
+                dependencies.dateNow = DonationsManager.interfoldAnnouncementEndDate
+                
+                expect(manager.isInterfoldAnnouncementDue).to(beFalse())
+            }
+            
+            // MARK: -- when checking when it was shown
+            context("when checking when it was shown") {
+                func shown(secondsAgo: TimeInterval) async throws {
+                    try await mockInterfoldAnnouncementAlreadyShown()
+                    try await mockUserDefaults
+                        .when { $0.double(forKey: UserDefaults.DoubleKey.interfoldAnnouncementShownTimestamp.rawValue) }
+                        .thenReturn(now.addingTimeInterval(-secondsAgo).timeIntervalSince1970)
+                }
+                
+                // MARK: ---- reports an announcement that was never shown as not shown within a day
+                it("reports an announcement that was never shown as not shown within a day") {
+                    expect(manager.wasInterfoldAnnouncementShown(within: day)).to(beFalse())
+                }
+                
+                // MARK: ---- reports an announcement shown an hour ago as shown within a day
+                it("reports an announcement shown an hour ago as shown within a day") {
+                    try await shown(secondsAgo: 60 * 60)
+                    
+                    expect(manager.wasInterfoldAnnouncementShown(within: day)).to(beTrue())
+                }
+                
+                // MARK: ---- reports an announcement shown exactly a day ago as not shown within a day
+                it("reports an announcement shown exactly a day ago as not shown within a day") {
+                    try await shown(secondsAgo: day)
+                    
+                    expect(manager.wasInterfoldAnnouncementShown(within: day)).to(beFalse())
+                }
             }
         }
     }
