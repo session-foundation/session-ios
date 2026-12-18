@@ -712,8 +712,6 @@ extension SessionCell {
                 let radioView: UIView = radioBorderView.subviews.first
             else { return }
             
-            label.pin(to: self)
-            
             label.pin(.top, to: .top, of: self)
             label.pin(.leading, to: .leading, of: self, withInset: Values.smallSpacing)
             label.pin(.trailing, to: .leading, of: radioBorderView, withInset: -Values.smallSpacing)
@@ -747,9 +745,9 @@ extension SessionCell {
             
             let wasOldSelection: Bool = (!accessory.isSelected && accessory.wasSavedSelection)
             
-            label.isAccessibilityElement = (accessory.accessibility != nil)
-            label.accessibilityIdentifier = accessory.accessibility?.identifier
-            label.accessibilityLabel = accessory.accessibility?.label
+            label.isAccessibilityElement = (accessory.labelAccessibility != nil)
+            label.accessibilityIdentifier = accessory.labelAccessibility?.identifier
+            label.accessibilityLabel = accessory.labelAccessibility?.label
             label.text = accessory.title
             label.themeTextColor = tintColor
             
