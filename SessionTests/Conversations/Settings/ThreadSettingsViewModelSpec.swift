@@ -1115,6 +1115,7 @@ class ThreadSettingsViewModelSpec: AsyncSpec {
         describe("a ThreadSettingsViewModel whose user's plan reads active without a usable proof") {
             @TestState var mockAppContext: MockAppContext! = .create(using: dependencies)
             @TestState var toasts: [String]! = []
+            @TestState var toastDurations: [DispatchTimeInterval]! = []
             
             beforeEach {
                 /// Not the main app, so the manager's main app only background work (which needs a lot more stubbing) stays off
@@ -1177,7 +1178,10 @@ class ThreadSettingsViewModelSpec: AsyncSpec {
                     .receive(on: ImmediateScheduler.shared)
                     .sink(
                         receiveCompletion: { _ in },
-                        receiveValue: { text, _, _ in toasts.append(text.string) }
+                        receiveValue: { text, _, _, duration in
+                            toasts.append(text.string)
+                            toastDurations.append(duration)
+                        }
                     )
                     .store(in: &disposables)
             }
@@ -1207,6 +1211,7 @@ class ThreadSettingsViewModelSpec: AsyncSpec {
                 await item?.onTap?()
                 
                 await expect(toasts).toEventually(equal(["checkingProStatusContinue".localized()]))
+                expect(toastDurations).to(equal([.seconds(3)]))
                 expect(screenTransitions).to(beEmpty())
                 
                 let pinnedPriority: Int32? = try await mockStorage.read { db in

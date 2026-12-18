@@ -51,12 +51,22 @@ public protocol NavigatableStateHolder {
 }
 
 public extension NavigatableStateHolder {
-    func showToast(text: String, backgroundColor: ThemeValue = .backgroundPrimary, inset: CGFloat = Values.largeSpacing) {
-        navigatableState._showToast.send((ThemedAttributedString(string: text), backgroundColor, inset))
+    func showToast(
+        text: String,
+        backgroundColor: ThemeValue = .backgroundPrimary,
+        inset: CGFloat = Values.largeSpacing,
+        duration: DispatchTimeInterval = ToastController.defaultDuration
+    ) {
+        navigatableState._showToast.send((ThemedAttributedString(string: text), backgroundColor, inset, duration))
     }
     
-    func showToast(text: ThemedAttributedString, backgroundColor: ThemeValue = .backgroundPrimary, inset: CGFloat = Values.largeSpacing) {
-        navigatableState._showToast.send((text, backgroundColor, inset))
+    func showToast(
+        text: ThemedAttributedString,
+        backgroundColor: ThemeValue = .backgroundPrimary,
+        inset: CGFloat = Values.largeSpacing,
+        duration: DispatchTimeInterval = ToastController.defaultDuration
+    ) {
+        navigatableState._showToast.send((text, backgroundColor, inset, duration))
     }
     
     func dismissScreen(type: DismissType = .auto, completion: (() -> Void)? = nil) {
@@ -71,13 +81,13 @@ public extension NavigatableStateHolder {
 // MARK: - NavigatableState
 
 public struct NavigatableState {
-    public let showToast: AnyPublisher<(ThemedAttributedString, ThemeValue, CGFloat), Never>
+    public let showToast: AnyPublisher<(ThemedAttributedString, ThemeValue, CGFloat, DispatchTimeInterval), Never>
     public let transitionToScreen: AnyPublisher<(UIViewController, TransitionType), Never>
     public let dismissScreen: AnyPublisher<(DismissType, (() -> Void)?), Never>
     
     // MARK: - Internal Variables
     
-    fileprivate let _showToast: PassthroughSubject<(ThemedAttributedString, ThemeValue, CGFloat), Never> = PassthroughSubject()
+    fileprivate let _showToast: PassthroughSubject<(ThemedAttributedString, ThemeValue, CGFloat, DispatchTimeInterval), Never> = PassthroughSubject()
     fileprivate let _transitionToScreen: PassthroughSubject<(UIViewController, TransitionType), Never> = PassthroughSubject()
     fileprivate let _dismissScreen: PassthroughSubject<(DismissType, (() -> Void)?), Never> = PassthroughSubject()
     
@@ -97,13 +107,13 @@ public struct NavigatableState {
     ) {
         self.showToast
             .receive(on: DispatchQueue.main)
-            .sink { [weak viewController] text, color, inset in
+            .sink { [weak viewController] text, color, inset, duration in
                 guard let targetView: UIView = ToastController.presenterView(for: viewController) else {
                     return
                 }
                 
                 let toastController: ToastController = ToastController(text: text, background: color)
-                toastController.presentToastView(fromBottomOfView: targetView, inset: inset)
+                toastController.presentToastView(fromBottomOfView: targetView, inset: inset, duration: duration)
             }
             .store(in: &disposables)
         

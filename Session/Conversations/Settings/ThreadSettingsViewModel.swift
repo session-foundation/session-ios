@@ -2448,7 +2448,8 @@ class ThreadSettingsViewModel: SessionListScreenContent.ViewModelType, Navigatio
                             self?.transitionToScreen(modal, transitionType: .present)
                         },
                         showToast: { [weak self] text in
-                            self?.showToast(text: text, backgroundColor: .backgroundSecondary)
+                            /// Longer than the default, which is too short to read why the pin did not happen
+                            self?.showToast(text: text, backgroundColor: .backgroundSecondary, duration: .seconds(3))
                         }
                     )
                 }
