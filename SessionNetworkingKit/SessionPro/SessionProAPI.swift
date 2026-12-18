@@ -14,47 +14,6 @@ public extension Log.Category {
 }
 
 public extension Network.SessionPro {
-    static func test(using dependencies: Dependencies) {
-        let masterKeyPair: KeyPair = try! dependencies[singleton: .crypto].tryGenerate(.ed25519KeyPair())
-        let rotatingKeyPair: KeyPair = try! dependencies[singleton: .crypto].tryGenerate(.ed25519KeyPair())
-        
-        Task {
-            do {
-                let proProofRequest = try? Network.SessionPro.generateProProof(
-                    masterKeyPair: masterKeyPair,
-                    rotatingKeyPair: rotatingKeyPair,
-                    using: dependencies
-                )
-                let proProofResponse: GenerateProProofResponse? = try await proProofRequest?
-                    .send(using: dependencies)
-
-                let proStatusRequest = try? Network.SessionPro.getProStatus(
-                    masterKeyPair: masterKeyPair,
-                    using: dependencies
-                )
-                let proStatusResponse: GetProStatusResponse? = try await proStatusRequest?
-                    .send(using: dependencies)
-                
-                let proRevocationsRequest = try? Network.SessionPro.getProRevocations(
-                    ticket: 0,
-                    using: dependencies
-                )
-                let proRevocationsResponse: GetProRevocationsResponse? = try await proRevocationsRequest?
-                    .send(using: dependencies)
-                
-                await MainActor.run {
-                    let tmp2 = proProofResponse
-                    let tmp3 = proStatusResponse
-                    let tmp4 = proRevocationsResponse
-                    print("RAWR Test Success")
-                }
-            }
-            catch {
-                print("RAWR Test Error")
-            }
-        }
-    }
-    
     /// Generate a pro proof for the provided `rotatingKeyPair`.
     ///
     /// Redemption is implicit: the Pro backend binds the account's unbound payments on any master-signed
@@ -121,6 +80,39 @@ public extension Network.SessionPro {
             using: dependencies
         )
         .map { _, data in GetProStatusResponse(parsing: data) }
+    }
+
+    /// Fetches the newest page of the account's payment history, newest first.
+    static func getPaymentDetails(
+        masterKeyPair: KeyPair,
+        limit: UInt32,
+        using dependencies: Dependencies
+    ) throws -> Network.PreparedRequest<GetPaymentDetailsResponse> {
+        let masterPrivateKey: [UInt8] = masterKeyPair.secretKey
+        let timestampSeconds: Int64 = Int64(dependencies.networkOffsetTimestampMs() / 1000)
+        let proRequest: ProRequest = try ProRequest {
+            session_pro_backend_get_payment_details_request_build(
+                masterPrivateKey,
+                masterPrivateKey.count,
+                timestampSeconds,
+                limit,
+                nil
+            )
+        }
+
+        return try Network.PreparedRequest(
+            request: try Request<Data, Endpoint>(
+                method: .post,
+                endpoint: proRequest.endpoint,
+                headers: [.contentType: proRequest.contentType],
+                body: proRequest.body,
+                overallTimeout: Network.defaultTimeout,
+                using: dependencies
+            ),
+            responseType: Data.self,
+            using: dependencies
+        )
+        .map { _, data in GetPaymentDetailsResponse(parsing: data) }
     }
 
     static func getProRevocations(

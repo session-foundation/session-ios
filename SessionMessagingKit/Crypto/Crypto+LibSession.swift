@@ -148,11 +148,13 @@ public extension Crypto.Generator {
             
             switch origin {
                 case .community(_, let sender, let posted, _, _, _, _):
-                    let sentTimestampMs: Int64 = Int64(floor(posted * 1000))
+                    /// **Note:** `libSession` reads this timestamp as unix seconds when it checks whether the sender's
+                    /// pro proof had expired at the time the message was posted.
+                    let sentTimestampSeconds: Int64 = Int64(floor(posted))
                     var cResult: session_protocol_decoded_community_message = session_protocol_decode_for_community(
                         cEncodedMessage,
                         cEncodedMessage.count,
-                        sentTimestampMs,
+                        sentTimestampSeconds,
                         (cBackendPubkey.isEmpty ? nil : cBackendPubkey),
                         cBackendPubkey.count,
                         &error,
@@ -179,11 +181,11 @@ public extension Crypto.Generator {
                     )
                     let cPlaintext: [UInt8] = Array(plaintextWithPadding.removePadding())
                     
-                    let sentTimestampMs: Int64 = Int64(floor(posted * 1000))
+                    let sentTimestampSeconds: Int64 = Int64(floor(posted))
                     var cResult: session_protocol_decoded_community_message = session_protocol_decode_for_community(
                         cPlaintext,
                         cPlaintext.count,
-                        sentTimestampMs,
+                        sentTimestampSeconds,
                         (cBackendPubkey.isEmpty ? nil : cBackendPubkey),
                         cBackendPubkey.count,
                         &error,

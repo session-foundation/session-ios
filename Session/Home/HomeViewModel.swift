@@ -51,11 +51,13 @@ public class HomeViewModel: NavigatableStateHolder {
     @MainActor @Published private(set) var state: State
     private var observationTask: Task<Void, Never>?
     private var proCTARetryTask: Task<Void, Never>?
+    private let promptArbiter: HomePromptArbiter
     
     // MARK: - Initialization
     @MainActor init(using dependencies: Dependencies) {
         self.dependencies = dependencies
         self.userSessionId = dependencies[cache: .general].sessionId
+        self.promptArbiter = HomePromptArbiter(using: dependencies)
 
         self.state = State.initialState(
             using: dependencies,
@@ -527,6 +529,10 @@ public class HomeViewModel: NavigatableStateHolder {
             showVersionSupportBanner = (isOSVersionDeprecated(using: dependencies) && dependencies[feature: .versionDeprecationWarning])
         }
         
+        if let value = changes.latestGeneric(.currentUserProState, as: SessionPro.State.self) {
+            userProState = value
+        }
+        
         /// The request is held until Home appears (see `viewDidAppear`), and the `updateScreen` event marks it as made
         if changes.contains(.updateScreen(HomeViewModel.self)) {
             hasPendingAppReviewRequest = false
@@ -535,6 +541,7 @@ public class HomeViewModel: NavigatableStateHolder {
             HomeViewModel.shouldRequestAppReview(
                 hasReachedSentMessageThreshold: hasReachedAppReviewThreshold,
                 hasRequestedAppReview: hasRequestedAppReview,
+                proState: userProState,
                 using: dependencies
             )
         {
@@ -567,10 +574,6 @@ public class HomeViewModel: NavigatableStateHolder {
                 dataCache: dataCache,
                 using: dependencies
             )
-        }
-        
-        if let value = changes.latestGeneric(.currentUserProState, as: SessionPro.State.self) {
-            userProState = value
         }
 
         /// Generate the new state
@@ -631,12 +634,46 @@ public class HomeViewModel: NavigatableStateHolder {
         ].flatMap { $0 }
     }
     
-    // MARK: - App Review
+    // MARK: - Automatic Prompts
     
     @MainActor func viewDidAppear() {
-        dependencies[singleton: .donationsManager].conversationListDidAppear()
+        homeDidAppear(considersAppReview: true)
         
-        if state.hasPendingAppReviewRequest {
+        // Camera reminder
+        willShowCameraPermissionReminder()
+    }
+    
+    /// Starts a new foreground for the automatic prompts and, if Home is the front-most screen, a new appearance of Home
+    ///
+    /// Home does not get `viewDidAppear` when the app returns to the foreground with Home on screen, but that counts as an
+    /// appearance for the prompts. The app review prompt is left for the next `viewDidAppear`, because it has only ever been
+    /// requested when Home appears on screen
+    @MainActor func homeDidReturnToForeground() {
+        promptArbiter.appWillEnterForeground()
+        
+        guard dependencies[singleton: .appContext].frontMostViewController is HomeVC else { return }
+        
+        homeDidAppear(considersAppReview: false)
+    }
+    
+    /// Checks the Pro expiry CTA again once `prompt`, which took this appearance of Home, has closed
+    ///
+    /// A CTA that was confirmed while the other prompt was open would otherwise wait for the next appearance of Home, which
+    /// does not come while the user stays on Home
+    @MainActor func automaticPromptDidClose(_ prompt: HomePromptArbiter.Prompt) {
+        guard promptArbiter.promptDidClose(prompt) else { return }
+        
+        Task { await showSessionProCTAIfNeeded() }
+    }
+    
+    /// Starts the automatic prompts for one appearance of Home, of which `promptArbiter` lets at most one be shown
+    @MainActor private func homeDidAppear(considersAppReview: Bool) {
+        let prompt: HomePromptArbiter.Prompt? = promptArbiter.homeDidAppear(
+            proState: dependencies[singleton: .sessionProManager].currentUserCurrentProState,
+            hasPendingAppReviewRequest: (considersAppReview && state.hasPendingAppReviewRequest)
+        )
+        
+        if prompt == .appReview {
             /// The short delay lets Home finish appearing before the system prompt is shown over it
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
                 guard self?.state.hasPendingAppReviewRequest == true else { return }
@@ -645,12 +682,13 @@ public class HomeViewModel: NavigatableStateHolder {
             }
         }
         
-        // Camera reminder
-        willShowCameraPermissionReminder()
-        
-        // Pro expiring/expired CTA
+        /// The Pro check runs on every appearance, even one that another prompt has taken, because the CTA can only be
+        /// confirmed by a status fetch. If that fetch calls for the CTA while another prompt is open, `promptArbiter` holds
+        /// it back and the CTA is checked again when that prompt closes
         Task { await showSessionProCTAIfNeeded() }
     }
+    
+    // MARK: - App Review
 
     /// The time the app must have been installed for before the app review prompt is requested
     static let appReviewMinimumInstallAge: TimeInterval = (7 * 24 * 60 * 60)
@@ -660,6 +698,9 @@ public class HomeViewModel: NavigatableStateHolder {
     
     /// The time the app review prompt waits after the Interfold announcement was shown
     static let appReviewInterfoldAnnouncementGap: TimeInterval = (24 * 60 * 60)
+    
+    /// The time the app review prompt waits after the Pro expiring or expired CTA was last shown
+    static let appReviewProExpiryCTAGap: TimeInterval = (24 * 60 * 60)
     
     /// Returns whether the system app review prompt should be requested. The prompt is requested at most once per install, and only
     /// once the user has sent enough messages and has had the app installed long enough to be using it rather than trying it out.
@@ -671,9 +712,13 @@ public class HomeViewModel: NavigatableStateHolder {
     ///
     /// The one-off Interfold announcement is shown on Home under the same 7 day rule and takes priority in the same way, so this
     /// prompt also waits while the announcement is due and for a day after it was shown
+    ///
+    /// The Pro expiring and expired CTAs are shown on Home whenever the user's plan calls for one and take priority in the same
+    /// way, so this prompt also waits while one of them is due for `proState` and for a day after one was last shown
     static func shouldRequestAppReview(
         hasReachedSentMessageThreshold: Bool,
         hasRequestedAppReview: Bool,
+        proState: SessionPro.State,
         using dependencies: Dependencies
     ) -> Bool {
         guard !hasRequestedAppReview && hasReachedSentMessageThreshold else { return false }
@@ -687,7 +732,38 @@ public class HomeViewModel: NavigatableStateHolder {
             !donationsManager.isAutomaticCTADue &&
             !donationsManager.wasCTAShown(within: appReviewDonationsCTAGap) &&
             !donationsManager.isInterfoldAnnouncementDue &&
-            !donationsManager.wasInterfoldAnnouncementShown(within: appReviewInterfoldAnnouncementGap)
+            !donationsManager.wasInterfoldAnnouncementShown(within: appReviewInterfoldAnnouncementGap) &&
+            !isProExpiryCTADue(proState: proState, using: dependencies) &&
+            !wasProExpiryCTAShown(within: appReviewProExpiryCTAGap, using: dependencies)
+        )
+    }
+    
+    /// Returns whether Home may still present the Pro expiring or expired CTA for `proState`
+    ///
+    /// Home presents the CTA only once a `get_pro_status` has confirmed the state, and that fetch can finish after the app review
+    /// prompt was requested, so this judges the state whether or not it has been confirmed. If the confirmed state calls for no
+    /// CTA, the prompt is decided again on the next update and requested the next time Home appears. While Session Pro is
+    /// disabled the CTA is never presented, so it never holds the prompt back
+    static func isProExpiryCTADue(proState: SessionPro.State, using dependencies: Dependencies) -> Bool {
+        guard dependencies[feature: .sessionProEnabled] else { return false }
+        
+        let variant: ProCTAModal.Variant? = SessionProManager.expiringCTAVariant(
+            for: proState,
+            at: dependencies.networkOffsetDateNow(),
+            hasShownExpiringCTA: dependencies[defaults: .standard, key: .hasShownProExpiringCTA],
+            hasShownExpiredCTA: dependencies[defaults: .standard, key: .hasShownProExpiredCTA]
+        )
+        
+        return (variant != nil)
+    }
+    
+    /// Returns whether Home presented the Pro expiring or expired CTA less than `duration` ago
+    static func wasProExpiryCTAShown(within duration: TimeInterval, using dependencies: Dependencies) -> Bool {
+        let shownTimestamp: TimeInterval = dependencies[defaults: .standard, key: .proExpiryCTALastShownTimestamp]
+        
+        return (
+            shownTimestamp > 0 &&
+            dependencies.dateNow.timeIntervalSince1970 - shownTimestamp < duration
         )
     }
     
@@ -696,17 +772,17 @@ public class HomeViewModel: NavigatableStateHolder {
     /// The system does not say whether it showed the prompt, and it applies its own limits, so the request is recorded as made
     /// as soon as it is sent
     ///
-    /// A pending request was decided on an earlier update, and the donations CTA or the Interfold announcement can fall due
-    /// through time passing alone, so whether to request it is decided again here. This is also what holds the request back
-    /// when the donations CTA or the announcement was scheduled on the same appearance, because both are presented after a
-    /// delay and Home is still the front-most screen at this point. If Home is no longer the front-most screen, for example
-    /// because a conversation or another modal has been opened over it, the request stays pending until Home next appears so
-    /// that the prompt is not shown on top of another screen
+    /// A pending request was decided on an earlier update, and the donations CTA, the Interfold announcement or a Pro CTA can
+    /// fall due through time passing alone, so whether to request it is decided again here. If Home is no longer the
+    /// front-most screen, for example because a conversation or another modal has been opened over it, the request stays
+    /// pending until Home next appears so that the prompt is not shown on top of another screen. The request also stays
+    /// pending if a Pro CTA confirmed during the delay has taken this appearance from it
     @MainActor private func requestAppReview() {
         guard
             HomeViewModel.shouldRequestAppReview(
                 hasReachedSentMessageThreshold: state.hasReachedAppReviewThreshold,
                 hasRequestedAppReview: dependencies[defaults: .standard, key: .didShowAppReviewPrompt],
+                proState: dependencies[singleton: .sessionProManager].currentUserCurrentProState,
                 using: dependencies
             ),
             dependencies[singleton: .appContext].frontMostViewController is HomeVC
@@ -714,6 +790,7 @@ public class HomeViewModel: NavigatableStateHolder {
         guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
             return
         }
+        guard promptArbiter.claim(.appReview) else { return }
         
         dependencies[defaults: .standard, key: .didShowAppReviewPrompt] = true
         dependencies.notifyAsync(key: .updateScreen(HomeViewModel.self))
@@ -807,6 +884,15 @@ public class HomeViewModel: NavigatableStateHolder {
                 self?.transitionToScreen(viewController)
             },
             presenting: { [weak self, dependencies] modal in
+                /// The CTA can be confirmed while another automatic prompt is open, or after another screen has been opened
+                /// over Home. It is then held back rather than shown over it, and its flags are not written, so that it is
+                /// still due when that prompt closes or on the next appearance
+                guard
+                    let self,
+                    HomePromptArbiter.canPresentPrompt(using: dependencies),
+                    self.promptArbiter.claim(.proExpiryCTA)
+                else { return }
+                
                 switch info.variant {
                     case .expiring(timeLeft: .some):
                         dependencies[defaults: .standard, key: .hasShownProExpiringCTA] = true
@@ -814,7 +900,8 @@ public class HomeViewModel: NavigatableStateHolder {
                         dependencies[defaults: .standard, key: .hasShownProExpiredCTA] = true
                     default: return
                 }
-                self?.transitionToScreen(modal, transitionType: .present)
+                dependencies[defaults: .standard, key: .proExpiryCTALastShownTimestamp] = dependencies.dateNow.timeIntervalSince1970
+                self.transitionToScreen(modal, transitionType: .present)
             }
         )
     }

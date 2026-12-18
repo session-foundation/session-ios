@@ -67,6 +67,38 @@ public enum SessionPro {
         /// slow onion request can never overlap itself.
         public static let postPurchasePollWindowSeconds: Int64 = 120
         public static let postPurchasePollGapSeconds: Int = 5
+
+        /// How long a status request that got no answer waits before it is sent once more. The same 10 s on every client,
+        /// which is the shortest backoff Android's WorkManager allows.
+        public static let noAnswerRetryDelaySeconds: Int = 10
+
+        /// Whether a failed status request got no answer from the backend (a transport failure, a timeout, no path), so
+        /// that sending it again a little later may succeed.
+        ///
+        /// A refusal is an answer: the same request would be refused again, so it is not retried. Neither is a request that
+        /// was cancelled or could not be built.
+        public static func isNoAnswer(_ error: Error) -> Bool {
+            switch error {
+                case is CancellationError: return false
+                case let error as NetworkError:
+                    switch error {
+                        case .badRequest, .unauthorised, .forbidden, .notFound: return false
+                        case .invalidURL, .invalidRequest, .invalidPayload, .maxFileSizeExceeded: return false
+                        default: return true
+                    }
+
+                case let error as StorageServerError:
+                    switch error {
+                        case .nodeNotFound, .emptySnodePool, .insufficientSnodes, .ranOutOfRandomSnodes,
+                            .snodePoolUpdatingFailed, .inconsistentSnodePools, .unableToRetrieveSwarm:
+                            return true
+
+                        default: return false
+                    }
+
+                default: return false
+            }
+        }
     }
 
     /// The proof-acquisition floor (Loop 1). Re-arms rather than drops — the opposite of the status floor above,
@@ -80,6 +112,79 @@ public enum SessionPro {
         /// in the attempt count so an abandoned purchase decays to the cap rather than polling forever at 15s.
         public static let darkIntervalStepSeconds: Int = 15
         public static let darkIntervalCapSeconds: Int = 900
+
+        /// The waits before a refused or failed proof request is retried, by the number of consecutive failures. The last
+        /// wait repeats. The count is kept in memory only, so a restart begins again at the first wait, and a client can
+        /// never reach a state where it stops asking.
+        public static let retryDelaysSeconds: [Int] = [60, 60, 300, 600, 3600]
+
+        /// Returns the wait before the next proof request after `failures` consecutive failures, counting from one.
+        public static func retryDelaySeconds(afterFailures failures: Int) -> Int {
+            let index: Int = (min(max(failures, 1), retryDelaysSeconds.count) - 1)
+
+            return retryDelaysSeconds[index]
+        }
+
+        /// The least time between a proof request the user's action forces and any earlier proof request.
+        public static let forcedRequestIntervalSeconds: TimeInterval = 60
+
+        /// Returns whether a proof request that the user's action forces, outside the renewal loop's schedule, may be
+        /// sent at `now`.
+        ///
+        /// A forced request is spaced from every earlier request, the loop's included, so repeated taps cost at most one
+        /// request a minute. It also waits out a `rate_limited` backoff, because the backend has asked for exactly that.
+        public static func forcedRequestIsAllowed(
+            now: TimeInterval,
+            lastRequestAt: TimeInterval,
+            rateLimitedRetryAt: TimeInterval
+        ) -> Bool {
+            return (
+                now >= rateLimitedRetryAt &&
+                (now - lastRequestAt) >= forcedRequestIntervalSeconds
+            )
+        }
+    }
+
+    /// How a verified StoreKit transaction relates to the current Session account.
+    enum TransactionOwnership: Equatable {
+        case ownPurchase
+        case ownRevokedPurchase
+        case notOwn
+    }
+
+    /// Returns how a verified StoreKit transaction relates to the Session account whose `appAccountToken` is
+    /// `ownAccountToken`.
+    ///
+    /// The Pro backend binds an Apple payment to the Session account whose token the payment carries, so only a
+    /// transaction carrying this account's token is evidence of a purchase for it. One Apple ID can pay for several
+    /// Session accounts, and StoreKit delivers every one of their transactions to each device signed in to that Apple
+    /// ID. A transaction with no token, or for a product that is not a Pro plan, is not ours either.
+    static func transactionOwnership(
+        appAccountToken: UUID?,
+        productId: String,
+        revocationDate: Date?,
+        ownAccountToken: UUID
+    ) -> TransactionOwnership {
+        guard
+            appAccountToken == ownAccountToken,
+            Plan.productIds.contains(productId)
+        else { return .notOwn }
+
+        return (revocationDate == nil ? .ownPurchase : .ownRevokedPurchase)
+    }
+
+    /// Returns the newest payment in `items` whose store subscription renews, which is where the account's renewal is
+    /// cancelled when the latest payment is a grant. A grant extends the account without renewing, so it is never the one.
+    static func renewingStorePayment(
+        in items: [Network.SessionPro.PaymentItem]
+    ) -> Network.SessionPro.PaymentItem? {
+        /// `max(by:)` keeps the first of equal timestamps, and the backend lists newest first
+        return items
+            .filter { item in
+                item.autoRenewing &&
+                (item.paymentProvider == .appStore || item.paymentProvider == .playStore)
+            }
+            .max(by: { $0.purchasedTimestampMs < $1.purchasedTimestampMs })
     }
 }
 
@@ -104,6 +209,16 @@ public actor SessionProManager: SessionProManagerType {
     private var postPurchaseStatusPollTask: Task<Void, Never>?
     private var lastProofRequestAt: TimeInterval = -.greatestFiniteMagnitude
     private var darkAttempt: Int = 0
+
+    /// The `rate_limited` backoff: consecutive refusals since the last successful proof, and the instant before which no
+    /// proof request is sent. Kept in memory only, so a restart begins again at the first wait.
+    private var rateLimitedRefusals: Int = 0
+    private var rateLimitedRetryAt: TimeInterval = 0
+
+    /// The request for a proof to replace our own proof while its revocation tag is listed, and the tag it is replacing.
+    /// The tag stays set once the request has finished, so each listed tag gets at most one run of retries per process.
+    private var ownProofReplacementTask: Task<Void, Never>?
+    private var ownProofReplacementTagHex: String?
 
     /// The `user_expiry` status wakes: one advisory wake per scheduled instant, plus the instants already fired so
     /// each fires once per period. Must stay a collection — a single handle, cancelled once while scheduling two,
@@ -205,6 +320,17 @@ public actor SessionProManager: SessionProManagerType {
             .map { $0.status == .active }
             .asAsyncStream()
     }
+
+    /// Whether the user's plan reads active while this device holds no usable proof, so Pro features are refused even
+    /// though the user pays for them.
+    ///
+    /// This happens for a few seconds after a purchase or after a proof lapses while the app was closed, for as long as
+    /// proof requests fail, and on a device that has no proof during the grace window, where the renewal loop never asks
+    /// for one. A gate that refuses a feature in this state must explain that the Pro status is being checked rather
+    /// than offer Pro, which is what `explainProFeatureRefusal` does.
+    nonisolated public var currentUserIsAwaitingProof: Bool {
+        isSessionProEnabled && currentUserProPlanIsActive && !currentUserHasProAccess
+    }
     
     // MARK: - Initialization
     
@@ -244,6 +370,7 @@ public actor SessionProManager: SessionProManagerType {
             }
 
             await self?.updateWithLatestFromUserConfig()
+            await self?.loadStoredLatestPaymentItem()
             await self?.startRevocationListTask()
             await self?.startAccessObservation()
             await self?.startStoreKitObservations()
@@ -271,6 +398,7 @@ public actor SessionProManager: SessionProManagerType {
         appLifecycleObservingTask?.cancel()
         proofRenewalWakeTask?.cancel()
         proofGenerationTask?.cancel()
+        ownProofReplacementTask?.cancel()
         postPurchaseStatusPollTask?.cancel()
         userExpiryWakeTasks.forEach { $0.cancel() }
     }
@@ -418,13 +546,39 @@ public actor SessionProManager: SessionProManagerType {
         return updatedFeatures
     }
     
-    nonisolated public func attachProInfoIfNeeded(message: Message) -> Message {
+    nonisolated public func attachProInfoIfNeeded(message: Message, destination: Message.Destination) -> Message {
+        /// Pro data goes only on a message that uses a Pro message feature (a longer message) or that carries our profile, which
+        /// is what the profile features describe. Any other message would only tell the recipient about the sender's Pro state,
+        /// and its rotating-key signature would do the same, because `encodedMessage` signs with the rotating key whenever
+        /// features are set.
+        ///
+        /// The profile must already be attached when this runs, which the send paths do before encoding. A sync copy scheduled
+        /// after a send is the message that send encoded, so it keeps the profile attached then.
+        ///
+        /// A message to Note to Self is sent without the profile, because our own devices read it from config, but it is still
+        /// shown with our badge, so a message type that would carry the profile anywhere else counts as carrying it there.
         let featuresForMessage: SessionPro.FeaturesForMessage = messageFeatures(
             for: ((message as? VisibleMessage)?.text ?? "")
         )
-        let profileFeatures: SessionPro.ProfileFeatures = syncState.state.profileFeatures
-        
-        /// We only want to attach the `proFeatures` and `proProof` if a pro feature is _actually_ used
+        let isNoteToSelf: Bool = {
+            guard case .contact(let publicKey) = destination else { return false }
+
+            return (publicKey == syncState.dependencies[cache: .general].sessionId.hexString)
+        }()
+        let carriesProfile: Bool = {
+            guard let messageWithProfile: MessageWithProfile = (message as? MessageWithProfile) else { return false }
+
+            return (messageWithProfile.profile != nil || isNoteToSelf)
+        }()
+        let profileFeatures: SessionPro.ProfileFeatures = (carriesProfile ? syncState.state.profileFeatures : .none)
+
+        /// A message can reach this with Pro data from an earlier encode, for example a sync copy. Clearing it first means the
+        /// result depends only on the message and the current proof, so a proof that has since lapsed is not sent again.
+        let updatedMessage: Message = message
+        updatedMessage.proMessageFeatures = nil
+        updatedMessage.proProfileFeatures = nil
+        updatedMessage.proProof = nil
+
         guard
             featuresForMessage.status == .success, (
                 profileFeatures != .none ||
@@ -439,10 +593,9 @@ public actor SessionProManager: SessionProManagerType {
             if featuresForMessage.status != .success {
                 Log.error(.sessionPro, "Failed to get features for outgoing message due to error: \(featuresForMessage.error ?? "Unknown error")")
             }
-            return message
+            return updatedMessage
         }
         
-        let updatedMessage: Message = message
         updatedMessage.proMessageFeatures = featuresForMessage.features
         updatedMessage.proProfileFeatures = profileFeatures
         updatedMessage.proProof = proof
@@ -509,6 +662,68 @@ public actor SessionProManager: SessionProManagerType {
         presenting?(sessionProBottomSheet)
     }
     
+    /// Returns the expiring or expired CTA that `state` calls for at `dateNow`, or `nil` if neither is due.
+    ///
+    /// This does not check whether a `get_pro_status` has confirmed `state`. `sessionProExpiringCTAInfo()` adds that check
+    /// before presenting anything, while prompts that must not appear beside the CTA call this directly, because a CTA that
+    /// the local state calls for may still be shown on this launch once a fetch confirms it.
+    public static func expiringCTAVariant(
+        for state: SessionPro.State,
+        at dateNow: Date,
+        hasShownExpiringCTA: Bool,
+        hasShownExpiredCTA: Bool
+    ) -> ProCTAModal.Variant? {
+        /// Time remaining until the renewal falls due — positive before `E`, negative after it.
+        let expiryInSeconds: TimeInterval = (state.accessExpiryTimestampSeconds
+            .map { Date(timeIntervalSince1970: Double($0)).timeIntervalSince(dateNow) } ?? 0)
+
+        /// Time elapsed since coverage ended — negative while still covered, positive once lapsed.
+        ///
+        /// Signed `TimeInterval`: `E + G` can sit ahead of `now` on clock skew or a config from another device, and an
+        /// unsigned subtraction underflows to a huge positive that satisfies any upper bound. `nil` when no coverage end
+        /// is known, since an account can report `.expired` with no expiry once history is pruned.
+        let secondsSinceCoverageEnd: TimeInterval? = state.coverageEndTimestampSeconds
+            .flatMap { coverageEnd in
+                guard coverageEnd > 0 else { return nil }
+
+                return dateNow.timeIntervalSince(Date(timeIntervalSince1970: Double(coverageEnd)))
+            }
+        
+        switch (state.status, state.autoRenewing, state.refundingStatus) {
+            // Fail closed: an unrecognised backend status behaves like `.never` (no CTA, no Pro).
+            case (.never, _, _), (.unknown, _, _), (.active, _, .refunding), (.active, true, .notRefunding): return nil
+            case (.active, false, .notRefunding):
+                /// Anchored at `E`: "your payment is due soon" is about the payment date, not about how long we keep serving.
+                ///
+                /// One-sided, so it also admits a negative interval — an `.active` account past `E`. Unreachable, but by an
+                /// invariant elsewhere: `G` is 0 when not auto-renewing, so that would mean the backend serving past `E + 0`.
+                guard
+                    expiryInSeconds <= TimeInterval(SessionPro.StatusRefresh.expiringCTAWindowSeconds),
+                    !hasShownExpiringCTA
+                else { return nil }
+                
+                return .expiring(
+                    timeLeft: expiryInSeconds.formatted(
+                        format: .long,
+                        allowedUnits: [ .day, .hour, .minute ]
+                    )
+                )
+                
+            case (.expired, _, _):
+                /// Measured from coverage end, so the window is the same length whatever the store's grace is.
+                ///
+                /// Upper bound only: the backend forces `Expired` on revocation, so a refunded account reports `Expired` with
+                /// its coverage end still ahead and a negative interval here.
+                guard
+                    let secondsSinceCoverageEnd: TimeInterval = secondsSinceCoverageEnd,
+                    secondsSinceCoverageEnd < TimeInterval(SessionPro.StatusRefresh.expiredCTAWindowSeconds),
+                    !hasShownExpiredCTA
+                else { return nil }
+                
+                return .expiring(timeLeft: nil)
+        }
+    }
+    
     public func sessionProExpiringCTAInfo() async -> (variant: ProCTAModal.Variant, paymentFlow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow, planInfo: [SessionProPaymentScreenContent.SessionProPlanInfo])? {
         
         // Note: We have to make sure the initial pro status loading is finished, otherwise the pro status info and plan info
@@ -525,57 +740,15 @@ public actor SessionProManager: SessionProManagerType {
         /// (foreground reconcile) re-triggers the CTA if the subscription genuinely lapsed.
         guard state.loadingState == .success else { return nil }
         let dateNow: Date = await dependencies.networkOffsetDateNow()
-
-        /// Time remaining until the renewal falls due — positive before `E`, negative after it.
-        let expiryInSeconds: TimeInterval = (state.accessExpiryTimestampSeconds
-            .map { Date(timeIntervalSince1970: Double($0)).timeIntervalSince(dateNow) } ?? 0)
-
-        /// Time elapsed since coverage ended — negative while still covered, positive once lapsed.
-        ///
-        /// Signed `TimeInterval`: `E + G` can sit ahead of `now` on clock skew or a config from another device, and an
-        /// unsigned subtraction underflows to a huge positive that satisfies any upper bound. `nil` when no coverage end
-        /// is known, since an account can report `.expired` with no expiry once history is pruned.
-        let secondsSinceCoverageEnd: TimeInterval? = state.coverageEndTimestampSeconds
-            .flatMap { coverageEnd in
-                guard coverageEnd > 0 else { return nil }
-
-                return dateNow.timeIntervalSince(Date(timeIntervalSince1970: Double(coverageEnd)))
-            }
-        let variant: ProCTAModal.Variant
         
-        switch (state.status, state.autoRenewing, state.refundingStatus) {
-            // Fail closed: an unrecognised backend status behaves like `.never` (no CTA, no Pro).
-            case (.never, _, _), (.unknown, _, _), (.active, _, .refunding), (.active, true, .notRefunding): return nil
-            case (.active, false, .notRefunding):
-                /// Anchored at `E`: "your payment is due soon" is about the payment date, not about how long we keep serving.
-                ///
-                /// One-sided, so it also admits a negative interval — an `.active` account past `E`. Unreachable, but by an
-                /// invariant elsewhere: `G` is 0 when not auto-renewing, so that would mean the backend serving past `E + 0`.
-                guard
-                    expiryInSeconds <= TimeInterval(SessionPro.StatusRefresh.expiringCTAWindowSeconds),
-                    !dependencies[defaults: .standard, key: .hasShownProExpiringCTA]
-                else { return nil }
-                
-                variant = .expiring(
-                    timeLeft: expiryInSeconds.formatted(
-                        format: .long,
-                        allowedUnits: [ .day, .hour, .minute ]
-                    )
-                )
-                
-            case (.expired, _, _):
-                /// Measured from coverage end, so the window is the same length whatever the store's grace is.
-                ///
-                /// Upper bound only: the backend forces `Expired` on revocation, so a refunded account reports `Expired` with
-                /// its coverage end still ahead and a negative interval here.
-                guard
-                    let secondsSinceCoverageEnd: TimeInterval = secondsSinceCoverageEnd,
-                    secondsSinceCoverageEnd < TimeInterval(SessionPro.StatusRefresh.expiredCTAWindowSeconds),
-                    !dependencies[defaults: .standard, key: .hasShownProExpiredCTA]
-                else { return nil }
-                
-                variant = .expiring(timeLeft: nil)
-        }
+        guard
+            let variant: ProCTAModal.Variant = SessionProManager.expiringCTAVariant(
+                for: state,
+                at: dateNow,
+                hasShownExpiringCTA: dependencies[defaults: .standard, key: .hasShownProExpiringCTA],
+                hasShownExpiredCTA: dependencies[defaults: .standard, key: .hasShownProExpiredCTA]
+            )
+        else { return nil }
         
         let nowMs: UInt64 = await dependencies.networkOffsetTimestampMs()
         let paymentFlow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow = SessionProPaymentScreenContent.SessionProPlanPaymentFlow(
@@ -634,15 +807,26 @@ public actor SessionProManager: SessionProManagerType {
         /// restored from seed receives `E` before it acquires a proof, and reading the proof first tells such a user
         /// they have never subscribed.
         ///
-        /// It is also the only ordering which can express a lapsed plan that is still being served: past `E` with a
-        /// live proof displays as expired while access continues until the proof itself does. Reading the proof first
-        /// collapses that to active.
+        /// The backend reports the account as active until coverage ends at `E + G`, so the status inferred here
+        /// compares against that instant and not against `E`. Inside the grace window `[E, E + G)` the account is
+        /// still served, and the settings screen shows its "renewal unsuccessful" warning only while the status is
+        /// active, so comparing against `E` would replace that warning with the expired layout whenever the config is
+        /// re-projected during grace.
+        ///
+        /// Reading `E` first is also the only ordering which can express a lapsed plan that is still being served: past
+        /// `E + G` with a live proof displays as expired while access continues until the proof itself does. Reading the
+        /// proof first collapses that to active.
         let nowMs: UInt64 = await dependencies.networkOffsetTimestampMs()
         let proStatus: Network.SessionPro.BackendUserProStatus = {
             let expirySeconds: UInt64 = proInfo.accessExpiryTimestampSeconds
 
             if expirySeconds > 0 {
-                return ((nowMs / 1000) < expirySeconds ? .active : .expired)
+                let coverageEndSeconds: UInt64 = SessionPro.coverageEndSeconds(
+                    expirySeconds: expirySeconds,
+                    gracePeriodSeconds: proInfo.gracePeriodSeconds
+                )
+
+                return ((nowMs / 1000) < coverageEndSeconds ? .active : .expired)
             }
 
             /// The only rung which reads the proof, and it reads it through `proProofIsActive` - expiry alone. Not
@@ -661,7 +845,8 @@ public actor SessionProManager: SessionProManagerType {
 
         /// `E`, `G` and `A` are not projected here — their display copies are owned by whichever response last spoke,
         /// since only a response carries `latest_payment` and the rest that has to agree with them. Config keeps the
-        /// three as the fetch trigger and the cross-device carrier, so every proof outcome writes the display itself.
+        /// three as the fetch trigger and the cross-device carrier, so every proof outcome writes the display itself. `A` is
+        /// also kept apart as `autoRenewingInConfig`, for controls that show no date and so need no response to agree with.
         ///
         /// `E` deciding the status above is not in tension with that: a status is a claim the config alone can support,
         /// whereas a rendered DATE has to agree with `G` and `A`, which only a response carries. So `E` is read to
@@ -675,6 +860,7 @@ public actor SessionProManager: SessionProManagerType {
                 status: .set(to: proStatus),
                 proof: .set(to: proInfo.proConfig?.proProof),
                 profileFeatures: .set(to: proInfo.profile.proFeatures),
+                autoRenewingInConfig: .set(to: proInfo.autoRenewing),
                 refundRequestedTimestampSeconds: .set(to: proInfo.refundRequestedTimestampSeconds),
                 using: dependencies
             )
@@ -720,7 +906,7 @@ public actor SessionProManager: SessionProManagerType {
         guard !dependencies[feature: .fakeAppleSubscriptionForDev] else {
             /// Dev shortcut: skip StoreKit and just mark the purchase in-flight, then let the reconcile loop
             /// pull the entitlement through (redemption is implicit — there's no add-payment call).
-            try await markPurchaseInFlight()
+            try await markPurchaseInFlight(startsNewSubscription: true)
             await reconcileProofRenewal()
             startPostPurchaseStatusPoll()
             return
@@ -756,6 +942,23 @@ public actor SessionProManager: SessionProManagerType {
 
         let transaction: Transaction = try verificationResult.payloadValue
 
+        /// StoreKit's success is only a purchase for this account if the returned transaction carries this account's
+        /// token. A transaction carrying another token is one the backend will never credit to this account, so it is
+        /// not reported as a purchase. `finish()` only stops StoreKit redelivering the transaction and does not affect
+        /// the payment, so finishing it is safe.
+        let ownership: SessionPro.TransactionOwnership = SessionPro.transactionOwnership(
+            appAccountToken: transaction.appAccountToken,
+            productId: transaction.productID,
+            revocationDate: transaction.revocationDate,
+            ownAccountToken: appleAccountToken
+        )
+
+        guard ownership == .ownPurchase else {
+            Log.warn(.sessionPro, "StoreKit returned a transaction that is not a purchase for this account (\(ownership)).")
+            await transaction.finish()
+            throw SessionProError.purchaseBelongsToAnotherAccount
+        }
+
         /// Apple accepted the payment (the verified transaction). Redemption is implicit: there is no
         /// `/add_pro_payment` any more — the backend binds the account's unbound payments on any
         /// master-signed request, and it learns of the payment from Apple, not from us.
@@ -766,7 +969,7 @@ public actor SessionProManager: SessionProManagerType {
         /// write, whose libsession dump is persisted to the local DB synchronously (the durable point). If
         /// we crashed before that, StoreKit would re-hand us the transaction and we'd retry. Then the
         /// reconcile loop (dark path) requests a proof via `generate_pro_proof`, binding the payment.
-        try await markPurchaseInFlight()
+        try await markPurchaseInFlight(startsNewSubscription: true)
         await transaction.finish()
         await reconcileProofRenewal()
         startPostPurchaseStatusPoll()
@@ -840,12 +1043,19 @@ public actor SessionProManager: SessionProManagerType {
     /// Records the "purchase in flight" marker in the synced user config so every device polls the
     /// entitlement through. A no-op in libsession if the account is already Pro, and cleared automatically
     /// once the entitlement lands.
-    private func markPurchaseInFlight() async throws {
+    /// - Parameter startsNewSubscription: Whether this is a purchase made here, which starts a new subscription, so the
+    ///   refund-requested flag is cleared as libsession asks. A transaction StoreKit redelivers can be a renewal of the plan
+    ///   whose refund is pending, so that path leaves the flag alone.
+    private func markPurchaseInFlight(startsNewSubscription: Bool = false) async throws {
         let nowSeconds: UInt64 = (await dependencies.networkOffsetTimestampMs() / 1000)
         try await dependencies[singleton: .storage].write { [dependencies] db in
             try dependencies.mutate(cache: .libSession) { cache in
                 try cache.performAndPushChange(db, for: .userProfile) { _ in
                     cache.updateProPrepaid(nowSeconds)
+
+                    if startsNewSubscription {
+                        cache.updateRefundRequested(0)
+                    }
                 }
             }
         }
@@ -985,6 +1195,13 @@ public actor SessionProManager: SessionProManagerType {
             return
         }
 
+        /// Due, but the backend refused the last request with `rate_limited`, so wait out its backoff rather than the usual
+        /// spacing.
+        if now < rateLimitedRetryAt {
+            armProofRenewalWake(afterSeconds: (rateLimitedRetryAt - now))
+            return
+        }
+
         /// Due. Covered (a currently-valid proof in hand — preemptive) spaces at a flat 60s; dark (no /
         /// expired proof — renewal-after-offline or prepaid acquisition) uses a linear backoff, bounding an
         /// abandoned purchase to ~15-min spacing. Covered resets the dark backoff (§2).
@@ -1006,6 +1223,35 @@ public actor SessionProManager: SessionProManagerType {
         let nextInterval: TimeInterval = proofAcquisitionInterval(haveValidProof: haveValidProof)
         armProofRenewalWake(afterSeconds: nextInterval)
         startProofGeneration(nowUnixTimestampSeconds: nowSeconds)
+    }
+
+    /// Requests a proof now, if the plan reads active and no usable proof is held, because the user has just been refused
+    /// a Pro feature for lack of one.
+    ///
+    /// The renewal loop runs first, and when a request is due it sends that request. Otherwise a request is sent anyway,
+    /// spaced by `SessionPro.ProofAcquisition.forcedRequestIsAllowed`. The loop alone is not enough because it can wait
+    /// up to its dark backoff cap before asking again, and because `pro_renewal_target` asks for nothing on a device
+    /// with no proof once the access expiry has passed, although the backend still issues proofs during the grace window.
+    /// The outcome is applied like any other proof response, so a refusal clears the state and a success grants access.
+    public func requestProofWhileAwaitingProof() async {
+        guard dependencies[singleton: .appContext].isMainApp else { return }
+
+        await reconcileProofRenewal()
+
+        let now: TimeInterval = TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000)
+
+        guard
+            currentUserIsAwaitingProof,
+            SessionPro.ProofAcquisition.forcedRequestIsAllowed(
+                now: now,
+                lastRequestAt: lastProofRequestAt,
+                rateLimitedRetryAt: rateLimitedRetryAt
+            )
+        else { return }
+
+        Log.info(.sessionPro, "Requesting a proof because a Pro feature was refused while the plan reads active.")
+        lastProofRequestAt = now
+        startProofGeneration(nowUnixTimestampSeconds: Int64(now))
     }
 
     /// The proof-acquisition spacing for the current pass — flat while covered, linear-with-cap while dark.
@@ -1089,6 +1335,8 @@ public actor SessionProManager: SessionProManagerType {
             case .response(let response, let rotatingKeyPair):
                 switch response.outcome {
                     case .success:
+                        rateLimitedRefusals = 0
+                        rateLimitedRetryAt = 0
                         await applyProofSuccess(response, rotatingKeyPair: rotatingKeyPair)
 
                     /// Lapsed / no subscription → clear the proof `s`, but only if we don't currently hold a
@@ -1119,8 +1367,25 @@ public actor SessionProManager: SessionProManagerType {
 
                     /// Revocation from a proof response is terminal: clear regardless of validity, no `E`
                     /// write, off the transient/backoff path.
+                    ///
+                    /// The exception is a proof whose own revocation is listed but not yet effective. It is kept until
+                    /// the effective time, so that a refusal to replace it costs no Pro before the backend means it to,
+                    /// and `handleOwnProofOnRevocationList` clears it then.
                     case .revoked:
+                        guard !(await ownListedProofAwaitsReplacement()) else {
+                            Log.info(.sessionPro, "Proof request refused while our proof is listed for revocation; keeping it until the revocation takes effect.")
+                            break
+                        }
+
                         await applyProofRevoked()
+
+                    /// Nothing is written, so the current proof is kept, and every proof request waits out the next step of
+                    /// the backoff.
+                    case .rateLimited:
+                        rateLimitedRefusals += 1
+                        let delaySeconds: Int = SessionPro.ProofAcquisition.retryDelaySeconds(afterFailures: rateLimitedRefusals)
+                        rateLimitedRetryAt = (TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000) + TimeInterval(delaySeconds))
+                        Log.warn(.sessionPro, "Proof request rate limited; retrying in \(delaySeconds)s.")
 
                     /// Transient / unrecognised → nothing (opaque-value discipline: fail closed non-destructively).
                     case .transient:
@@ -1154,6 +1419,9 @@ public actor SessionProManager: SessionProManagerType {
         _ response: Network.SessionPro.GenerateProProofResponse,
         rotatingKeyPair: KeyPair
     ) async {
+        /// Every listed revocation tag, whether or not its revocation has taken effect yet.
+        let listedRevocationTagsHex: Set<String> = Set(syncState.revocationList.map { $0.revocationTag.toHexString() })
+
         /// Whether this is the account's first-ever proof, which the profile-feature write at the end needs.
         let isFirstEverProof: Bool = ((try? await dependencies[singleton: .storage].write { [dependencies] db -> Bool in
             try dependencies.mutate(cache: .libSession) { cache -> Bool in
@@ -1163,10 +1431,19 @@ public actor SessionProManager: SessionProManagerType {
                 try cache.performAndPushChange(db, for: .userProfile) { _ in
                     let currentExpiry: UInt64 = (cache.proConfig?.proProof.expiryUnixTimestampSeconds ?? 0)
 
-                    /// Monotonic merge: ties (byte-identical same-period proofs) are no-ops → every device
+                    /// A proof whose revocation tag is on the revocation list is replaced by any proof that is not, even
+                    /// one that expires sooner. Coverage that fell is what makes the backend revoke and reissue, so the
+                    /// replacement can expire before the listed proof does, and refusing it would leave this device with
+                    /// nothing usable once the revocation takes effect.
+                    let replacesListedProof: Bool = (
+                        cache.proConfig.map { listedRevocationTagsHex.contains($0.proProof.revocationTag.toHexString()) } == true &&
+                        !listedRevocationTagsHex.contains(response.proof.revocationTag.toHexString())
+                    )
+
+                    /// Otherwise a monotonic merge: ties (byte-identical same-period proofs) are no-ops → every device
                     /// converges on the longest-lived proof with no churn. Handles racing another client and
                     /// racing ourselves uniformly.
-                    if response.proof.expiryUnixTimestampSeconds > currentExpiry {
+                    if response.proof.expiryUnixTimestampSeconds > currentExpiry || replacesListedProof {
                         cache.updateProConfig(
                             proConfig: SessionPro.ProConfig(
                                 rotatingPrivateKey: rotatingKeyPair.secretKey,
@@ -1315,7 +1592,7 @@ public actor SessionProManager: SessionProManagerType {
     /// `E` would keep `pro_renewal_target` firing (spin), so clear it too (`set_pro_access_expiry(nullopt)`,
     /// via `0`).
     ///
-    /// **Deliberately NOT the same as `clearOwnCredentialIfRevoked` (§6.4), and the difference is the source of
+    /// **Deliberately NOT the same as `handleOwnProofOnRevocationList` (§6.4), and the difference is the source of
     /// the verdict.** Here the backend answered our proof request with `revoked`: that is terminal and about the
     /// account, so we clear `E` and there is nothing left to ask. §6.4 instead *infers* revocation by matching our
     /// own tag against the revocation list — a statement about one credential, not about entitlement — so it
@@ -1355,6 +1632,26 @@ public actor SessionProManager: SessionProManagerType {
         /// terminator is the first thing dropped - a status fetch at launch takes the interval and this refresh, which
         /// is the one that matters, is swallowed by it.
         try? await refreshProState(immediate: true)
+    }
+
+    /// Restores the latest payment the last status response named, so the store, the plan and its refund window are known
+    /// from launch, offline or with our backend unreachable, rather than only once a fetch lands. The refund window is a fixed
+    /// deadline on that payment, so comparing it with now stays honest. A response that has already landed is newer, so it
+    /// is left alone.
+    private func loadStoredLatestPaymentItem() async {
+        let storedItem: Network.SessionPro.PaymentItem? = try? await dependencies[singleton: .storage].read { db in
+            let item: Network.SessionPro.PaymentItem? = db[.proLatestPaymentItem]
+
+            return item
+        }
+
+        guard let storedItem: Network.SessionPro.PaymentItem = storedItem else { return }
+
+        await mutateProState { [dependencies] state in
+            guard !state.hasConfirmedStatusFetch else { return state }
+
+            return state.with(latestPaymentItem: .set(to: storedItem), using: dependencies)
+        }
     }
 
     /// Clear the account triple in display state — a cleared outcome is a response too, and it says "you have
@@ -1546,6 +1843,19 @@ public actor SessionProManager: SessionProManagerType {
         }
     }
 
+    /// The request is built for each attempt because it is signed with the current time, which a retry must not reuse.
+    private func sendProStatusRequest(masterKeyPair: KeyPair) async throws -> Network.SessionPro.GetProStatusResponse {
+        try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
+            Log.info(.sessionPro, "Waiting for network to connect.")
+        })
+        let request = try Network.SessionPro.getProStatus(
+            masterKeyPair: masterKeyPair,
+            using: dependencies
+        )
+
+        return try await request.send(using: dependencies)
+    }
+
     public func refreshProState(immediate: Bool, forceLoadingState: Bool) async throws {
         guard dependencies[feature: .sessionProEnabled] else { return }
         
@@ -1555,17 +1865,22 @@ public actor SessionProManager: SessionProManagerType {
         /// `immediate` does not bypass it.
         guard !isRefreshingState else { return }
 
+        /// The flag is claimed before the first `await` because the actor is re-entrant at every suspension point, so a
+        /// second caller could otherwise pass the check above while this one is still reading the floor.
+        isRefreshingState = true
+
         /// Drop rather than re-arm while the last fetch is fresh, and before the loading-state change so a dropped
         /// refresh leaves the display as it was.
         ///
         /// A dropped refresh must still reconcile the proof: when the proof loop is dormant it has no wake of its own,
-        /// so a nudge it would have received is lost rather than delayed.
+        /// so a nudge it would have received is lost rather than delayed. The flag is released first so that a refresh
+        /// the reconcile asks for is not dropped as a concurrent one.
         guard await statusFloorPermitsFetch(immediate: immediate) else {
+            isRefreshingState = false
             await reconcileProofRenewal()
             return
         }
 
-        isRefreshingState = true
         defer { isRefreshingState = false }
 
         /// Arm the floor as soon as we commit to fetching, rather than on success — a request that fails costs the
@@ -1589,29 +1904,42 @@ public actor SessionProManager: SessionProManagerType {
             }.updated
         }
         
-        /// Get the product list from the AppStore first (need this to populate the UI)
-        if currentState.products.isEmpty || currentState.plans.isEmpty {
-            let result: (products: [Product], plans: [SessionPro.Plan]) = try await SessionPro.Plan
-                .retrieveProductsAndPlans()
-            currentState = await mutateProState { [dependencies] state in
-                state.with(
-                    products: .set(to: result.products),
-                    plans: .set(to: result.plans),
-                    using: dependencies
-                )
-            }.updated
-        }
-        
         do {
-            try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
-                Log.info(.sessionPro, "Waiting for network to connect.")
-            })
-            let request = try Network.SessionPro.getProStatus(
-                masterKeyPair: try dependencies[singleton: .crypto].tryGenerate(.sessionProMasterKeyPair()),
-                using: dependencies
-            )
-            let response: Network.SessionPro.GetProStatusResponse = try await request
-                .send(using: dependencies)
+            /// Get the product list from the AppStore first (need this to populate the UI)
+            ///
+            /// Only the plan picker uses the products, so failing to load them must not stop the status fetch, which every
+            /// other Pro screen needs. They are asked for again on the next refresh while still missing.
+            if currentState.products.isEmpty || currentState.plans.isEmpty {
+                do {
+                    let result: (products: [Product], plans: [SessionPro.Plan]) = try await SessionPro.Plan
+                        .retrieveProductsAndPlans()
+                    currentState = await mutateProState { [dependencies] state in
+                        state.with(
+                            products: .set(to: result.products),
+                            plans: .set(to: result.plans),
+                            using: dependencies
+                        )
+                    }.updated
+                }
+                catch {
+                    Log.warn(.sessionPro, "Failed to load the App Store products, fetching the status anyway: \(error)")
+                }
+            }
+            
+            let masterKeyPair: KeyPair = try dependencies[singleton: .crypto].tryGenerate(.sessionProMasterKeyPair())
+            let response: Network.SessionPro.GetProStatusResponse
+
+            /// A request that got no answer is most often a passing network problem, so it is sent once more before the
+            /// refresh reports an error. The wait happens inside this refresh, so the loading state is left as it is and the
+            /// single-flight flag stays held until the second attempt settles, and every trigger gets the same retry.
+            do {
+                response = try await sendProStatusRequest(masterKeyPair: masterKeyPair)
+            }
+            catch where SessionPro.StatusRefresh.isNoAnswer(error) {
+                Log.warn(.sessionPro, "No answer to the status request, sending it again in \(SessionPro.StatusRefresh.noAnswerRetryDelaySeconds)s: \(error)")
+                try await dependencies.sleep(for: .seconds(SessionPro.StatusRefresh.noAnswerRetryDelaySeconds))
+                response = try await sendProStatusRequest(masterKeyPair: masterKeyPair)
+            }
 
             guard response.header.isSuccess else {
                 let diagnostic: String = (response.header.error ?? response.header.errorCode ?? "unknown error")
@@ -1632,6 +1960,8 @@ public actor SessionProManager: SessionProManagerType {
                 state.with(
                     status: .set(to: response.status),
                     autoRenewing: .set(to: response.autoRenewing),
+                    /// The same value is written to config `A` below, which this path does not re-project
+                    autoRenewingInConfig: .set(to: response.autoRenewing),
                     accessExpiryTimestampSeconds: .set(to: response.expiryTimestampSeconds),
                     gracePeriodSeconds: .set(to: response.gracePeriodDurationSeconds),
                     latestPaymentItem: .set(to: response.latestPaymentItem),
@@ -1662,6 +1992,8 @@ public actor SessionProManager: SessionProManagerType {
             /// network is available, and without it every cold launch would have to fetch to learn it. Same
             /// churn properties as `E` — libsession stores it presence-only and only dirties on a real change.
             try? await dependencies[singleton: .storage].write { [dependencies] db in
+                db[.proLatestPaymentItem] = response.latestPaymentItem
+
                 try dependencies.mutate(cache: .libSession) { cache in
                     try cache.performAndPushChange(db, for: .userProfile) { _ in
                         cache.updateProAccessExpiryTimestampSeconds(response.expiryTimestampSeconds)
@@ -1713,16 +2045,102 @@ public actor SessionProManager: SessionProManagerType {
     @MainActor public func cancelPro(scene: UIWindowScene) async throws {
         do {
             try await AppStore.showManageSubscriptions(in: scene)
-
-            /// `immediate`: the user has just come back from Apple's manage-subscriptions sheet having possibly
-            /// cancelled, and is looking at the screen waiting for it to reflect that. Same class as a manual refresh.
-            try await refreshProState(immediate: true)
         }
         catch {
             throw SessionProError.failedToShowStoreKitUI("Manage Subscriptions")
         }
+
+        /// `immediate`: the user has just come back from Apple's manage-subscriptions sheet having possibly
+        /// cancelled, and is looking at the screen waiting for it to reflect that. Same class as a manual refresh.
+        ///
+        /// Whatever the user did in the sheet is done by now, and the refresh needs our backend where the sheet needed only
+        /// Apple, so a failed refresh is left to the status's own error state rather than reported as a failed cancel.
+        try? await refreshProState(immediate: true)
     }
     
+    /// Finds the store subscription that renews the account when the latest payment names no store: it is a grant on top
+    /// of a store plan, or no status response has named it yet. StoreKit on this device answers first, since it needs no
+    /// network; otherwise the newest page of the payment history names it.
+    ///
+    /// - Returns: The store whose cancel screen fits, and whether this device's Apple ID did not buy it, or `nil` when
+    ///   neither source can say.
+    public func renewingStoreSubscription() async -> (originatingPlatform: SessionProUI.ClientPlatform, isNonOriginatingAccount: Bool)? {
+        let state: SessionPro.State = syncState.state
+
+        if await storeKitHasRenewingSubscription(in: state.entitledTransactions) {
+            return (.iOS, false)
+        }
+
+        do {
+            let response: Network.SessionPro.GetPaymentDetailsResponse = try await Network.SessionPro
+                .getPaymentDetails(
+                    masterKeyPair: try dependencies[singleton: .crypto].tryGenerate(.sessionProMasterKeyPair()),
+                    limit: 20,
+                    using: dependencies
+                )
+                .send(using: dependencies)
+
+            guard response.header.isSuccess else {
+                let diagnostic: String = (response.header.error ?? response.header.errorCode ?? "unknown error")
+                Log.error(.sessionPro, "Failed to retrieve payment details due to error(s): \(diagnostic)")
+                return nil
+            }
+            guard let item: Network.SessionPro.PaymentItem = SessionPro.renewingStorePayment(in: response.items) else {
+                return nil
+            }
+
+            let entitledTransactionIds: Set<String> = Set(state.entitledTransactions.map { "\($0.id)" })
+            let isNonOriginatingAccount: Bool = (
+                item.paymentProvider == .appStore &&
+                !entitledTransactionIds.contains(item.appleTransactionId ?? "")
+            )
+
+            return (SessionProUI.ClientPlatform(item.paymentProvider), isNonOriginatingAccount)
+        }
+        catch {
+            Log.error(.sessionPro, "Failed to retrieve payment details: \(error)")
+            return nil
+        }
+    }
+
+    /// An entitlement alone is not enough: a cancelled subscription stays entitled until it expires, while a renewing store
+    /// plan of the same account elsewhere is the one to cancel.
+    private func storeKitHasRenewingSubscription(in entitledTransactions: [Transaction]) async -> Bool {
+        guard
+            let ownAccountToken: UUID = try? dependencies[singleton: .crypto]
+                .tryGenerate(.sessionProAppleAccountToken())
+        else { return false }
+
+        for transaction in entitledTransactions {
+            let ownership: SessionPro.TransactionOwnership = SessionPro.transactionOwnership(
+                appAccountToken: transaction.appAccountToken,
+                productId: transaction.productID,
+                revocationDate: transaction.revocationDate,
+                ownAccountToken: ownAccountToken
+            )
+
+            guard
+                ownership == .ownPurchase,
+                let groupId: String = transaction.subscriptionGroupID,
+                let statuses: [Product.SubscriptionInfo.Status] = try? await Product.SubscriptionInfo.status(for: groupId)
+            else { continue }
+
+            let isRenewing: Bool = statuses.contains { status in
+                guard
+                    case .verified(let statusTransaction) = status.transaction,
+                    statusTransaction.appAccountToken == ownAccountToken,
+                    case .verified(let renewalInfo) = status.renewalInfo
+                else { return false }
+
+                return renewalInfo.willAutoRenew
+            }
+
+            if isRenewing { return true }
+        }
+
+        return false
+    }
+
     @MainActor public func requestRefund(scene: UIWindowScene) async throws {
         let currentState: SessionPro.State = await stateStream.getCurrent()
 
@@ -1849,6 +2267,10 @@ public actor SessionProManager: SessionProManagerType {
         await emitAccessChange()
 
         lastProInvalidationCheck = now
+
+        /// The wake that runs this is armed for every revocation's effective time, so this is what clears our own listed
+        /// proof at that instant if it was not replaced in time.
+        await handleOwnProofOnRevocationList()
     }
 
     /// How long to wait before the next instant, or `nil` if there's nothing upcoming
@@ -2064,11 +2486,10 @@ public actor SessionProManager: SessionProManagerType {
 
     private func startRevocationListTask() {
         revocationListTask = Task {
+            /// The persisted list is loaded before waiting for the network because every revocation check reads the
+            /// in-memory copy, so until it is loaded a revoked proof is honoured. Only the polling below needs a
+            /// connection.
             do {
-                try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
-                    Log.info(.sessionPro, "Waiting for network to connect before updating Pro revocation list.")
-                })
-                
                 let revocationList: [RevocationItem] = try await dependencies[singleton: .storage].read { db in
                     db[.proRevocationList] ?? []
                 }
@@ -2076,6 +2497,16 @@ public actor SessionProManager: SessionProManagerType {
             } catch {
                 Log.warn(.sessionPro, "Failed to load revocation list from db: \(error)")
             }
+
+            /// A listing for our own proof that arrived before this launch is acted on now rather than at the next poll,
+            /// which can be up to a day away.
+            await handleOwnProofOnRevocationList()
+
+            /// Below iOS 16 the wait throws even after a connection arrives. Its error is ignored because the polling
+            /// below retries its own failures, so it starts whether or not the wait succeeded.
+            try? await dependencies.ensureNetworkConnection(onWillStartWaiting: {
+                Log.info(.sessionPro, "Waiting for network to connect before updating Pro revocation list.")
+            })
 
             /// Automated tests only: backdate the stored instant so the gate below finds a poll due. The QA backend
             /// serves a `retry_in` of a day, which is inside libSession's clamp, so without this nothing after the
@@ -2153,10 +2584,9 @@ public actor SessionProManager: SessionProManagerType {
                         syncState.update(revocationList: .set(to:response.items))
                     }
 
-                    /// §6.4: the revocation-list path is authoritative — if the current user's OWN proof is
-                    /// now revoked, clear the credential (regardless of expiry/validity). Otherwise a
-                    /// revoked-but-unexpired proof would keep passing the expiry-only checks and get attached.
-                    await clearOwnCredentialIfRevoked()
+                    /// Checked after every poll, including one that brought nothing new, because an entry for our own
+                    /// proof may have become effective since the last check.
+                    await handleOwnProofOnRevocationList()
 
                     /// Send out a notification that the revocations list was updated, in case something wants to immediately respond
                     await dependencies.notify(
@@ -2191,6 +2621,36 @@ public actor SessionProManager: SessionProManagerType {
                 do {
                     switch result {
                         case .verified(let transaction):
+                            let ownAccountToken: UUID = try dependencies[singleton: .crypto]
+                                .tryGenerate(.sessionProAppleAccountToken())
+                            let ownership: SessionPro.TransactionOwnership = SessionPro.transactionOwnership(
+                                appAccountToken: transaction.appAccountToken,
+                                productId: transaction.productID,
+                                revocationDate: transaction.revocationDate,
+                                ownAccountToken: ownAccountToken
+                            )
+
+                            /// A transaction that is not a purchase for this account must not set the purchase marker,
+                            /// which would make every device on this account poll for an entitlement that the backend
+                            /// will never grant it. It is still finished, since `finish()` only stops StoreKit
+                            /// redelivering it at every launch and has no effect on the payment.
+                            ///
+                            /// A revoked purchase of our own (a refund, for example) changes what the backend reports,
+                            /// so the status is refreshed, but nothing is in flight to mark.
+                            switch ownership {
+                                case .ownPurchase: break
+
+                                case .ownRevokedPurchase:
+                                    await transaction.finish()
+                                    try? await refreshProState()
+                                    continue
+
+                                case .notOwn:
+                                    Log.info(.sessionPro, "Ignoring a transaction update that is not a purchase for this account.")
+                                    await transaction.finish()
+                                    continue
+                            }
+
                             /// Redemption is implicit now — there's no add-payment call. A verified transaction
                             /// (a renewal, or a purchase completed on another device) just needs the entitlement
                             /// pulled through: mark the purchase in-flight, refresh the display state, and let the
@@ -2247,11 +2707,16 @@ public actor SessionProManager: SessionProManagerType {
         startStoreKitEntitlementsObservations()
     }
     
-    /// §6.4 self-revocation clear: if the current user's own proof's revocation tag is on the (now-updated)
-    /// revocation list with an effective instant that has passed, remove the credential — authoritative,
-    /// regardless of expiry — then refresh the account status so the server settles what the state now is.
-    /// No-op when we hold no proof or it isn't revoked, so the refresh only happens on an actual revocation.
-    private func clearOwnCredentialIfRevoked() async {
+    /// Acts on our own proof when its revocation tag is on the stored revocation list.
+    ///
+    /// The backend lists a revoked proof well before the revocation takes effect, so that its owner sees the entry and gets
+    /// a new proof before anyone else stops honouring the old one. While the entry is not yet effective this requests a
+    /// replacement and keeps the listed proof. Once the entry is effective and the proof has not been replaced, the proof is
+    /// cleared regardless of its expiry, and the account status is fetched so the server settles what the state now is.
+    ///
+    /// It only reads the stored list, so it is safe to call at launch, after every poll and at every revocation's effective
+    /// time. The backend is contacted only when our tag is listed.
+    private func handleOwnProofOnRevocationList() async {
         /// With Pro off this device leaves our own Pro config to the devices that have it on
         guard dependencies[feature: .sessionProEnabled] else { return }
         
@@ -2263,14 +2728,24 @@ public actor SessionProManager: SessionProManagerType {
 
         guard let ownProofRevocationTagHex: String = ownProofRevocationTagHex else { return }
 
-        let isRevoked: Bool = syncState.revocationList.contains { item in
-            TimeInterval(item.effectiveTimestampSeconds) <= nowSeconds &&
+        let listedItems: [RevocationItem] = syncState.revocationList.filter { item in
             item.revocationTag.toHexString() == ownProofRevocationTagHex
         }
 
-        guard isRevoked else { return }
+        guard !listedItems.isEmpty else { return }
 
-        Log.warn(.sessionPro, "Own Pro proof was revoked; clearing the credential.")
+        let isEffective: Bool = listedItems.contains { item in
+            TimeInterval(item.effectiveTimestampSeconds) <= nowSeconds
+        }
+
+        /// The renewal loop never asks for a new proof on its own here, because libSession's renewal target does not
+        /// consider revocation and treats a listed but unexpired proof as covered.
+        guard isEffective else {
+            requestReplacementForListedProof(revocationTagHex: ownProofRevocationTagHex)
+            return
+        }
+
+        Log.warn(.sessionPro, "Own Pro proof was revoked and not replaced; clearing the credential.")
 
         /// Re-read the tag under the cache lock before clearing. `removeProConfig` wipes whatever proof is stored, and
         /// the read that identified it as revoked happens in a separate lock acquisition — an incoming merge mutates the
@@ -2308,6 +2783,95 @@ public actor SessionProManager: SessionProManagerType {
         /// default rather than by chance. Exempt on the same terms as the other revocation path: a discrete event
         /// which terminates itself once the response lands.
         try? await refreshProState(immediate: true)
+    }
+
+    /// Returns whether our own proof's revocation tag is listed and its revocation has not taken effect yet, which is the
+    /// window in which the proof is kept while a replacement is sought.
+    private func ownListedProofAwaitsReplacement() async -> Bool {
+        let nowSeconds: TimeInterval = await dependencies.networkOffsetDateNow().timeIntervalSince1970
+        let ownProofRevocationTagHex: String? = dependencies.mutate(cache: .libSession) {
+            $0.proConfig?.proProof.revocationTag.toHexString()
+        }
+
+        guard let ownProofRevocationTagHex: String = ownProofRevocationTagHex else { return false }
+
+        let listedItems: [RevocationItem] = syncState.revocationList.filter { item in
+            item.revocationTag.toHexString() == ownProofRevocationTagHex
+        }
+
+        return (
+            !listedItems.isEmpty &&
+            !listedItems.contains { TimeInterval($0.effectiveTimestampSeconds) <= nowSeconds }
+        )
+    }
+
+    /// Requests a proof to replace our own proof whose revocation tag is listed, without clearing the listed proof first,
+    /// so a subscriber the backend still covers keeps Pro until the replacement lands.
+    ///
+    /// Only the main app requests proofs, as with the renewal loop. One run of requests is made per listed tag per process.
+    private func requestReplacementForListedProof(revocationTagHex: String) {
+        guard
+            dependencies[singleton: .appContext].isMainApp,
+            ownProofReplacementTagHex != revocationTagHex
+        else { return }
+
+        Log.info(.sessionPro, "Our proof is listed for revocation; requesting a replacement.")
+        ownProofReplacementTask?.cancel()
+        ownProofReplacementTagHex = revocationTagHex
+        ownProofReplacementTask = Task { [weak self] in
+            await self?.replaceListedProof(revocationTagHex: revocationTagHex)
+        }
+    }
+
+    /// Requests replacement proofs until one lands, the backend refuses, or the listed revocation takes effect.
+    ///
+    /// A request that fails, or that the backend refuses with `rate_limited`, is retried after the waits in
+    /// `SessionPro.ProofAcquisition.retryDelaysSeconds`. Any other refusal ends the run, because repeating the request
+    /// gets the same answer. If the run ends without a replacement, the listed proof is cleared at the effective time by
+    /// `handleOwnProofOnRevocationList`.
+    private func replaceListedProof(revocationTagHex: String) async {
+        var failures: Int = 0
+        var nextAttemptAt: TimeInterval = 0
+
+        while !Task.isCancelled {
+            guard
+                await ownListedProofAwaitsReplacement(),
+                dependencies.mutate(cache: .libSession, {
+                    $0.proConfig?.proProof.revocationTag.toHexString() == revocationTagHex
+                })
+            else { return }
+
+            /// The renewal loop's spacing applies here too, since the request it last sent may already be the one that
+            /// replaces this proof.
+            let now: TimeInterval = TimeInterval(await dependencies.networkOffsetTimestampMs() / 1000)
+            let earliestAttemptAt: TimeInterval = max(
+                nextAttemptAt,
+                rateLimitedRetryAt,
+                (lastProofRequestAt + SessionPro.ProofAcquisition.coveredIntervalSeconds)
+            )
+
+            guard now >= earliestAttemptAt else {
+                do { try await Task.sleep(for: .seconds(Int((earliestAttemptAt - now).rounded(.up)))) }
+                catch { return }
+                continue
+            }
+
+            lastProofRequestAt = now
+            let outcome: ProofGenerationOutcome = await performProofGeneration(nowUnixTimestampSeconds: Int64(now))
+            await onProofComplete(outcome)
+
+            let isRetryable: Bool = {
+                switch outcome {
+                    case .transient: return true
+                    case .response(let response, _): return (response.outcome == .transient || response.outcome == .rateLimited)
+                }
+            }()
+
+            guard isRetryable else { return }
+
+            failures += 1
+            nextAttemptAt = (now + TimeInterval(SessionPro.ProofAcquisition.retryDelaySeconds(afterFailures: failures)))
+        }
     }
 }
 
@@ -2370,6 +2934,7 @@ private final class SessionProManagerSyncState {
 
 public protocol SessionProManagerType: SessionProUIManagerType {
     nonisolated var characterLimit: Int { get }
+    nonisolated var currentUserIsAwaitingProof: Bool { get }
     nonisolated var currentUserCurrentRotatingKeyPair: KeyPair? { get }
     nonisolated var currentUserCurrentProState: SessionPro.State { get }
     
@@ -2387,7 +2952,7 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     nonisolated func profileFeatures(for profile: Profile?) -> SessionPro.ProfileFeatures
     nonisolated func messageProFeatureList(_ features: SessionPro.MessageFeatures) -> SessionPro.MessageFeatures
     nonisolated func profileProFeatureList(_ features: SessionPro.ProfileFeatures) -> SessionPro.ProfileFeatures
-    nonisolated func attachProInfoIfNeeded(message: Message) -> Message
+    nonisolated func attachProInfoIfNeeded(message: Message, destination: Message.Destination) -> Message
     func sessionProExpiringCTAInfo() async -> (variant: ProCTAModal.Variant, paymentFlow: SessionProPaymentScreenContent.SessionProPlanPaymentFlow, planInfo: [SessionProPaymentScreenContent.SessionProPlanInfo])?
     
     // MARK: - State Management
@@ -2402,8 +2967,10 @@ public protocol SessionProManagerType: SessionProUIManagerType {
     ///   - forceLoadingState: Show the spinner even when the current state isn't an error. Orthogonal to
     ///   `immediate`.
     func refreshProState(immediate: Bool, forceLoadingState: Bool) async throws
+    func requestProofWhileAwaitingProof() async
     @MainActor func requestRefund(scene: UIWindowScene) async throws
     @MainActor func cancelPro(scene: UIWindowScene) async throws
+    func renewingStoreSubscription() async -> (originatingPlatform: SessionProUI.ClientPlatform, isNonOriginatingAccount: Bool)?
 }
 
 public extension SessionProManagerType {
@@ -2419,6 +2986,39 @@ public extension SessionProManagerType {
 
     func refreshProState(forceLoadingState: Bool) async throws {
         try await refreshProState(immediate: false, forceLoadingState: forceLoadingState)
+    }
+
+    /// Explains to the user why a Pro gate refused a feature, and returns what was shown.
+    ///
+    /// Every gate that refuses a feature for lack of Pro access calls this rather than `showSessionProCTAIfNeeded`, so
+    /// that a user whose plan reads active but whose proof has not arrived is treated the same everywhere. That user is
+    /// shown a toast saying that the Pro status is being checked, using `showToast`, and a proof is requested; they are
+    /// never offered Pro, and the refusal is never silent. Every other user gets the CTA for `variant`, with the same
+    /// rules as `showSessionProCTAIfNeeded`.
+    ///
+    /// `variant` must not be one of the variants that `showSessionProCTAIfNeeded` shows to a user whose plan reads
+    /// active, because those are not offers of Pro and would be replaced by the toast here.
+    @discardableResult @MainActor func explainProFeatureRefusal(
+        _ variant: ProCTAModal.Variant,
+        onConfirm: (() -> Void)? = nil,
+        onCancel: (() -> Void)? = nil,
+        presenting: ((UIViewController) -> Void)?,
+        showToast: @escaping @MainActor (String) -> Void
+    ) -> ProCTAOutcome {
+        guard !currentUserIsAwaitingProof else {
+            showToast("checkingProStatusContinue".localized())
+            Task { await self.requestProofWhileAwaitingProof() }
+            return .checkingProStatus
+        }
+
+        return showSessionProCTAIfNeeded(
+            variant,
+            dismissType: .recursive,
+            onConfirm: onConfirm,
+            onCancel: onCancel,
+            afterClosed: nil,
+            presenting: presenting
+        )
     }
 }
 

@@ -6,6 +6,7 @@ import SwiftUI
 public class ToastController: ToastViewDelegate {
     public static let font: UIFont = .systemFont(ofSize: Values.mediumFontSize)
     public static let boldFont: UIFont = .boldSystemFont(ofSize: Values.mediumFontSize)
+    public static let defaultDuration: DispatchTimeInterval = .milliseconds(1500)
     static var currentToastController: ToastController?
 
     private let id: UUID
@@ -31,7 +32,7 @@ public class ToastController: ToastViewDelegate {
     public func presentToastView(
         fromBottomOfView view: UIView,
         inset: CGFloat,
-        duration: DispatchTimeInterval = .milliseconds(1500)
+        duration: DispatchTimeInterval = ToastController.defaultDuration
     ) {
         toastView.alpha = 0
         view.addSubview(toastView)

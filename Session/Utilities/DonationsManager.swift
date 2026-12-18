@@ -69,17 +69,6 @@ public class DonationsManager {
             /// Store the current timestamp so we don't reset again
             dependencies[defaults: .standard, key: .donationsCTAModalLastResetTimestamp] = dependencies.dateNow.timeIntervalSince1970
         }
-        
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(applicationWillEnterForeground(_:)),
-            name: UIApplication.willEnterForegroundNotification,
-            object: nil
-        )
-    }
-    
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
     
     // MARK: - Functions
@@ -146,15 +135,45 @@ public class DonationsManager {
         )
     }
     
-    @MainActor public func conversationListDidAppear() {
-        /// The Interfold announcement takes priority over the donations CTA, which waits for a later appearance if both are due
-        guard !scheduleInterfoldAnnouncementIfDue() else { return }
-        guard isAutomaticCTADue else { return }
+    /// Schedules the CTA modal if it is due on its automatic schedule and returns whether it was scheduled
+    ///
+    /// Home calls this only on an appearance that no higher priority prompt has taken (see `HomePromptArbiter`). Nothing is
+    /// recorded until the modal is presented, so a CTA that is not scheduled stays due for a later appearance
+    @MainActor public func scheduleAutomaticCTAIfDue() -> Bool {
+        guard isAutomaticCTADue else { return false }
         
         /// Show the modal after 1 second
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in
             dependencies.notifyAsync(key: .showDonationsCTAModal)
         }
+        
+        return true
+    }
+    
+    /// Schedules the Interfold announcement if it is due and returns whether it was scheduled
+    ///
+    /// Home calls this only on an appearance that no higher priority prompt has taken (see `HomePromptArbiter`), so an
+    /// announcement that is not scheduled is not recorded as shown and stays due for a later appearance
+    @MainActor public func scheduleInterfoldAnnouncementIfDue() -> Bool {
+        guard isInterfoldAnnouncementDue else { return false }
+        
+        /// The announcement is recorded as shown when it is scheduled rather than when it is presented, so that another
+        /// appearance of the conversation list during the delay below can't schedule it a second time
+        dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement] = true
+        dependencies[defaults: .standard, key: .interfoldAnnouncementShownTimestamp] = dependencies.dateNow.timeIntervalSince1970
+        
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in
+            dependencies.notifyAsync(key: .showInterfoldAnnouncementModal)
+        }
+        
+        return true
+    }
+    
+    /// Makes the Interfold announcement due again after `scheduleInterfoldAnnouncementIfDue` scheduled it but it could not be
+    /// presented, because it is recorded as shown when it is scheduled
+    public func interfoldAnnouncementWasNotPresented() {
+        dependencies[defaults: .standard].removeObject(forKey: .hasShownInterfoldAnnouncement, using: dependencies)
+        dependencies[defaults: .standard].removeObject(forKey: .interfoldAnnouncementShownTimestamp, using: dependencies)
     }
     
     @MainActor public func openDonationsUrlModal(superPresenter: UIViewController? = nil) -> ConfirmationModal? {
@@ -183,7 +202,11 @@ public class DonationsManager {
         )
     }
     
-    @MainActor public func presentDonationsCTAModal(in presenter: UIViewController) {
+    /// Presents the CTA modal over `presenter`
+    ///
+    /// `afterClosed` is called once the modal has been closed from its own controls. It is not called if something else
+    /// dismisses the modal
+    @MainActor public func presentDonationsCTAModal(in presenter: UIViewController, afterClosed: (() -> Void)? = nil) {
         let sessionProModal: ModalHostingViewController = ModalHostingViewController(
             modal: DonationCTAModal(
                 variant: DonationsManager.modalVariant,
@@ -209,7 +232,8 @@ public class DonationsManager {
                             /// Increment the open counter
                             dependencies[defaults: .standard, key: .donationsUrlOpenCount] += 1
                     }
-                }
+                },
+                skipPressed: afterClosed
             )
         )
         
@@ -220,7 +244,12 @@ public class DonationsManager {
         dependencies[defaults: .standard, key: .donationsCTAModalLastAppearanceTimestamp] = dependencies.dateNow.timeIntervalSince1970
     }
     
-    @MainActor public func presentInterfoldAnnouncementModal(in presenter: UIViewController) {
+    /// Presents the Interfold announcement over `presenter`
+    ///
+    /// `afterClosed` is called once the announcement has been closed from its own controls and, if "Read More" was pressed,
+    /// once the open url confirmation that follows it has closed too. It is not called if something else dismisses the
+    /// announcement
+    @MainActor public func presentInterfoldAnnouncementModal(in presenter: UIViewController, afterClosed: (() -> Void)? = nil) {
         var readMorePressed: Bool = false
         
         presenter.present(
@@ -237,11 +266,14 @@ public class DonationsManager {
                             readMorePressed,
                             let presenter: UIViewController = presenter,
                             let url: URL = URL(string: DonationsManager.interfoldAnnouncementUrl)
-                        else { return }
+                        else {
+                            afterClosed?()
+                            return
+                        }
                         
                         presenter.present(
                             ConfirmationModal(
-                                info: .openUrl(
+                                info: ConfirmationModal.Info.openUrl(
                                     url,
                                     hasCloseButton: true,
                                     onConfirm: { modal in
@@ -252,7 +284,7 @@ public class DonationsManager {
                                         UIPasteboard.general.string = url.absoluteString
                                         modal.dismiss(animated: true)
                                     }
-                                )
+                                ).with(afterClosed: afterClosed)
                             ),
                             animated: true
                         )
@@ -312,34 +344,6 @@ public class DonationsManager {
         
         if let value: Int = state[UserDefaults.IntKey.donationsCTAModalAppearanceCount.rawValue] as? Int {
             dependencies[defaults: .standard, key: .donationsCTAModalAppearanceCount] = value
-        }
-    }
-    
-    // MARK: - Internal Functions
-    
-    /// Schedules the Interfold announcement if it is due and returns whether it was scheduled
-    @MainActor private func scheduleInterfoldAnnouncementIfDue() -> Bool {
-        guard isInterfoldAnnouncementDue else { return false }
-        
-        /// The announcement is recorded as shown when it is scheduled rather than when it is presented, so that another
-        /// appearance of the conversation list during the delay below can't schedule it a second time
-        dependencies[defaults: .standard, key: .hasShownInterfoldAnnouncement] = true
-        dependencies[defaults: .standard, key: .interfoldAnnouncementShownTimestamp] = dependencies.dateNow.timeIntervalSince1970
-        
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [dependencies] in
-            dependencies.notifyAsync(key: .showInterfoldAnnouncementModal)
-        }
-        
-        return true
-    }
-    
-    @objc func applicationWillEnterForeground(_ notification: Notification) {
-        DispatchQueue.main.async { [weak self, dependencies] in
-            /// If the front-most view controller is the conversation list then it won't actually trigger `conversationListDidAppear`
-            /// (because it's already visible) so we need to do so manually
-            if dependencies[singleton: .appContext].frontMostViewController is HomeVC {
-                self?.conversationListDidAppear()
-            }
         }
     }
 }

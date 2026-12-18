@@ -13,7 +13,7 @@ public extension Network.SessionPro {
     /// through via `.other`. The canonical known slugs are derived directly from libsession's
     /// `SESSION_PRO_BACKEND_PAYMENT_PROVIDER_CODE_*` C constants (the single source of truth), so a
     /// slug change in libsession flows through here with no literal to keep in sync.
-    enum PaymentProvider: Sendable, Equatable, Hashable {
+    enum PaymentProvider: Sendable, Equatable, Hashable, Codable {
         case playStore
         case appStore
         case stf
@@ -28,7 +28,7 @@ public extension Network.SessionPro {
         static let appStoreCode: String = (SESSION_PRO_BACKEND_PAYMENT_PROVIDER_CODE_APP_STORE.map { String(cString: $0) } ?? "")
         static let stfCode: String = (SESSION_PRO_BACKEND_PAYMENT_PROVIDER_CODE_STF.map { String(cString: $0) } ?? "")
 
-        var code: String {
+        public var code: String {
             switch self {
                 case .playStore: return PaymentProvider.googlePlayCode
                 case .appStore: return PaymentProvider.appStoreCode

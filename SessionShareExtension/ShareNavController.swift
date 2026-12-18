@@ -776,6 +776,7 @@ private struct SAESNUIKitConfig: SNUIKit.ConfigType {
         switch platform {
             case .iOS: return Constants.PaymentProvider.appStore
             case .android: return Constants.PaymentProvider.playStore
+            case .nonStore(let slug): return Constants.PaymentProvider.nonStore(slug: slug)
         }
     }
 

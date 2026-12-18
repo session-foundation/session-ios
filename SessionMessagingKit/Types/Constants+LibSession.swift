@@ -32,6 +32,24 @@ public extension Constants {
             urls: session_pro_backend_get_provider_urls("google_play")                          // stringlint:ignore
         )
 
+        /// Returns the display fields for a provider with no store behind it: the Foundation's out-of-band
+        /// grant (`stf`), or any slug this build does not recognise.
+        ///
+        /// **Note:** Each display field resolves the way Android resolves it: the `pro_provider_<slug>_*`
+        /// translation where one exists, else the raw slug. For `stf` only `platform` has a translation, so
+        /// the other fields read "stf", and an unknown provider reads as its slug throughout. libsession
+        /// documents `stf` as having no applicable URLs and returns none for a slug it does not recognise,
+        /// so the URL fields map to empty.
+        public static func nonStore(slug: String) -> Info {
+            return Info(
+                device: providerString(slug, "device", fallback: slug),                         // stringlint:ignore
+                store: providerString(slug, "store", fallback: slug),                           // stringlint:ignore
+                platform: providerString(slug, "platform", fallback: slug),                     // stringlint:ignore
+                platformAccount: providerString(slug, "account", fallback: slug),               // stringlint:ignore
+                urls: session_pro_backend_get_provider_urls(slug)
+            )
+        }
+
         /// Resolve one provider display field: the localized `pro_provider_<slug>_<suffix>` if that
         /// translation exists, else [fallback]. LocalizationHelper returns the key itself when a string is
         /// missing, which is how we detect "no translation yet".

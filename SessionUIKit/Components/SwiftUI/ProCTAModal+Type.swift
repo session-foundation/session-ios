@@ -15,15 +15,19 @@ public enum ProCTAOutcome: Equatable {
     case shown
 
     /// Suppressed because the user's PLAN reads active, so an upsell would offer them what they already pay
-    /// for. The caller must still refuse whatever was gated - it is `ACCESS` that was missing, not the plan -
-    /// but must refuse **without selling**.
+    /// for.
     ///
-    /// **TODO: [PRO] surfaces reaching this state with no neutral copy currently refuse in silence.**
-    /// Accepted deliberately rather than overlooked: the alternative was blocking the access/display split on
-    /// a translation round for an edge case (active plan, no usable proof). `ConversationVC`'s send gate shows
-    /// what the fix looks like - it explains the refusal without offering a purchase. Do NOT "fix" this by
-    /// reinstating the upsell; that is the bug this state exists to prevent.
+    /// A gate that refuses a feature for lack of `ACCESS` should not act on this outcome directly. It should call
+    /// `explainProFeatureRefusal` instead, which returns `checkingProStatus` when the plan reads active but no
+    /// usable proof is held. Do NOT reinstate the upsell for that state; offering Pro to someone whose plan is
+    /// active is the bug this outcome exists to prevent.
     case suppressedPlanActive
+
+    /// The user's plan reads active but this device holds no usable proof yet, so instead of the CTA a toast said
+    /// that the Pro status is being checked, and a proof was requested. The caller refuses whatever was gated and
+    /// shows nothing else, leaving the user's draft or selection in place so that they can try again once the
+    /// proof lands.
+    case checkingProStatus
 
     /// Suppressed because Session Pro is switched off, so there is nothing to sell. The caller carries on with whatever
     /// it offers non-Pro users instead of the upsell.

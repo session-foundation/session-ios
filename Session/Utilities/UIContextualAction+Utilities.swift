@@ -262,13 +262,12 @@ public extension UIContextualAction {
                             if
                                 dependencies[feature: .sessionProEnabled],
                                 !isCurrentlyPinned,
-                                /// **The gate reads ACCESS**; the prompt it raises below reads DISPLAY, and that split is enforced
-                                /// inside `showSessionProCTAIfNeeded` rather than here - so this one read doing both jobs is
-                                /// safe only because `.morePinnedConvos` is not on that function's exempt list
+                                /// **The gate reads ACCESS**; the explanation it gives below reads DISPLAY, and that split is
+                                /// enforced inside `explainProFeatureRefusal` rather than here
                                 !dependencies[singleton: .sessionProManager].currentUserHasProAccess,
                                 currentPinnedConversationCount >= SessionPro.PinnedConversationLimit
                             {
-                                dependencies[singleton: .sessionProManager].showSessionProCTAIfNeeded(
+                                dependencies[singleton: .sessionProManager].explainProFeatureRefusal(
                                     .morePinnedConvos(
                                         /// **Note:** Strictly greater than - *over* the limit, not merely at it. This
                                         /// was previously `>=`, ie. the same expression as the guard above, so it was
@@ -289,6 +288,16 @@ public extension UIContextualAction {
                                     },
                                     presenting: { sessionProModal in
                                         viewController?.present(sessionProModal, animated: true, completion: nil)
+                                    },
+                                    showToast: { text in
+                                        guard let view: UIView = viewController?.view else { return }
+                                        
+                                        ToastController(text: text, background: .backgroundSecondary)
+                                            .presentToastView(
+                                                fromBottomOfView: view,
+                                                inset: Values.largeSpacing,
+                                                duration: .milliseconds(2500)
+                                            )
                                     }
                                 )
                                 

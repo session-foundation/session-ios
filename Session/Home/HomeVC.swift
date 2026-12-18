@@ -399,6 +399,12 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillEnterForeground(_:)),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
     }
     
     public override func viewDidAppear(_ animated: Bool) {
@@ -470,13 +476,30 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
                 emptyStateStackView.isHidden = true
         }
         
-        // If we should show the `showDonationsCTAModal` then do so
-        if state.showDonationsCTAModal {
-            viewModel.dependencies[singleton: .donationsManager].presentDonationsCTAModal(in: self)
-        }
-        
-        if state.showInterfoldAnnouncementModal {
-            viewModel.dependencies[singleton: .donationsManager].presentInterfoldAnnouncementModal(in: self)
+        /// The donations CTA and the Interfold announcement are presented a second after they were scheduled, and another
+        /// screen can have been opened over Home in that time. Neither is presented then, and the announcement, which is
+        /// recorded as shown when it is scheduled, is made due again. Scheduling used up this foreground's turn for either of
+        /// them, so each is decided again in a later foreground
+        if state.showDonationsCTAModal || state.showInterfoldAnnouncementModal {
+            let donationsManager: DonationsManager = viewModel.dependencies[singleton: .donationsManager]
+            let canPresentPrompt: Bool = HomePromptArbiter.canPresentPrompt(using: viewModel.dependencies)
+            
+            if state.showDonationsCTAModal && canPresentPrompt {
+                donationsManager.presentDonationsCTAModal(
+                    in: self,
+                    afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.donationsCTA) }
+                )
+            }
+            
+            if state.showInterfoldAnnouncementModal && canPresentPrompt {
+                donationsManager.presentInterfoldAnnouncementModal(
+                    in: self,
+                    afterClosed: { [weak self] in self?.viewModel.automaticPromptDidClose(.interfoldAnnouncement) }
+                )
+            }
+            else if state.showInterfoldAnnouncementModal {
+                donationsManager.interfoldAnnouncementWasNotPresented()
+            }
         }
         
         // If we are still loading then don't try to load the table content (it'll be empty and we
@@ -897,6 +920,13 @@ public final class HomeVC: BaseVC, LibSessionRespondingViewController, UITableVi
     @objc func applicationDidBecomeActive(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             self?.viewModel.didReturnFromBackground()
+        }
+    }
+    
+    @objc func applicationWillEnterForeground(_ notification: Notification) {
+        /// The front-most screen is checked on the next run loop, once the app has finished returning to the foreground
+        DispatchQueue.main.async { [weak self] in
+            self?.viewModel.homeDidReturnToForeground()
         }
     }
     

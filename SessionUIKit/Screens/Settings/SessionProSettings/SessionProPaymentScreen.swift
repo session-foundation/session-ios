@@ -150,7 +150,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                         originatingPlatform: originatingPlatform,
                         openProRoadmapAction: { openUrl(SNUIKit.urlStringProvider().proRoadmap) },
                         openPlatformStoreWebsiteAction: {
-                            openUrl(SNUIKit.proClientPlatformStringProvider(for: .iOS).updateSubscriptionUrl)
+                            openUrl(SNUIKit.proClientPlatformStringProvider(for: originatingPlatform).updateSubscriptionUrl)
                         }
                     )
                     
@@ -165,14 +165,18 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                         }
                     )
                     
-                case .update(let currentPlan, let expiredOn, originatingPlatform: .android, let isAutoRenewing, _, _):
+                /// Anything not bought through the App Store, including a store-less grant, can only be changed where it
+                /// came from, so it gets the "signed up elsewhere" screen as on Android and Desktop. Letting a grant
+                /// fall through would offer an App Store subscription on top of it, or copy for someone without Pro.
+                case .update(let currentPlan, let expiredOn, let originatingPlatform, let isAutoRenewing, _, _)
+                    where originatingPlatform != .iOS:
                     UpdatePlanNonOriginatingPlatformContent(
                         currentPlan: currentPlan,
                         currentPlanExpiredOn: expiredOn,
                         isAutoRenewing: isAutoRenewing,
-                        originatingPlatform: .android,
+                        originatingPlatform: originatingPlatform,
                         openPlatformStoreWebsiteAction: {
-                            openUrl(SNUIKit.proClientPlatformStringProvider(for: .android).updateSubscriptionUrl)
+                            openUrl(SNUIKit.proClientPlatformStringProvider(for: originatingPlatform).updateSubscriptionUrl)
                         }
                     )
                     
@@ -222,7 +226,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                                     try await viewModel?.requestRefund(scene: host.controller?.view.window?.windowScene)
                                 }
                                 catch {
-                                    // TODO: [PRO] Request refund failure behaviour
+                                    presentActionFailedModal(title: "requestRefund".localized())
                                 }
                             }
                         }
@@ -247,13 +251,13 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                             /// The window is what decides who can act: while it is open the store takes the
                             /// request, and once it closes only Session can, which is what the copy promises.
                             /// Gated on the originating platform as well as the window: the quick-refund
-                            /// link is Google Play's and redirects into the Play store, so it is only a
+                            /// link is Google Play's and redirects to Google's web refund form, so it is only a
                             /// usable route for a plan bought there. An App Store plan reports its window
                             /// open for the whole subscription, so gating on the window alone would send
                             /// an Apple subscriber to the wrong store's refund flow.
                             /// The store route's url is libsession's, via the per-provider table it owns.
                             /// Note the slot: for Google Play its `refund_support_url` IS the Session
-                            /// short link that redirects into the Play store, so the value wanted for the
+                            /// short link that redirects to Google's web refund form, so the value wanted for the
                             /// window-OPEN route sits under libsession's "support" name. The closed route
                             /// uses `proSupport`, which is libsession's `url_pro_support`.
                             ///
@@ -280,7 +284,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                                     host.controller?.navigationController?.popViewController(animated: true)
                                 }
                                 catch {
-                                    // TODO: [PRO] Failed to cancel plan
+                                    presentActionFailedModal(title: "proCancellation".localized())
                                 }
                             }
                         }
@@ -318,6 +322,8 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                     break
                 case .cancelled:
                     isPendingPurchase = false
+                case .belongsToAnotherAccount:
+                    presentPaymentErrorModal()
                 case .failed:
                     onPaymentFailed(
                         updatedPlan: updatedPlan,
@@ -341,16 +347,7 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
         }
         catch {
             if error is StoreKitError || error is Product.PurchaseError {
-                let modal: ConfirmationModal = ConfirmationModal(
-                    info: ConfirmationModal.Info(
-                        title: "paymentError".localized(),
-                        body: .text("errorGeneric".localized(), scrollMode: .never),
-                        cancelTitle: "okay".localized(),
-                        cancelStyle: .alert_text
-                    )
-                )
-                isPendingPurchase = false
-                self.host.controller?.present(modal, animated: true)
+                presentPaymentErrorModal()
             } else {
                 onPaymentFailed(
                     updatedPlan: updatedPlan,
@@ -361,6 +358,13 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
     }
     
     private func updatePlan() async {
+        /// The plans can be missing when the App Store products failed to load, which no longer stops the status from
+        /// loading, so this screen can be reached without any
+        guard viewModel.dataModel.plans.indices.contains(currentSelection) else {
+            isPendingPurchase = false
+            return
+        }
+
         let updatedPlan: SessionProPaymentScreenContent.SessionProPlanInfo = viewModel.dataModel.plans[currentSelection]
 
         switch viewModel.dataModel.flow {
@@ -484,6 +488,24 @@ public struct SessionProPaymentScreen<ViewModel: SessionProPaymentScreenContent.
                 onCancel: { _ in
                     self.openUrl(SNUIKit.urlStringProvider().proSupport)
                 }
+            )
+        )
+        
+        self.host.controller?.present(modal, animated: true)
+    }
+    
+    @MainActor private func presentPaymentErrorModal() {
+        isPendingPurchase = false
+        presentActionFailedModal(title: "paymentError".localized())
+    }
+    
+    @MainActor private func presentActionFailedModal(title: String) {
+        let modal: ConfirmationModal = ConfirmationModal(
+            info: ConfirmationModal.Info(
+                title: title,
+                body: .text("errorGeneric".localized(), scrollMode: .never),
+                cancelTitle: "okay".localized(),
+                cancelStyle: .alert_text
             )
         )
         

@@ -23,6 +23,10 @@ public extension SessionPro {
         public let profileFeatures: SessionPro.ProfileFeatures
         
         public let autoRenewing: Bool
+        /// Config `A`, which every status and proof response writes and which syncs between devices, so it is known before
+        /// this process has a response. Controls that show no date read this one; `autoRenewing` is the response's own
+        /// copy, which the dates and the grace period beside it have to agree with.
+        public let autoRenewingInConfig: Bool
         public let accessExpiryTimestampSeconds: UInt64?
         /// How much longer the account is served past `E`, in seconds; `0` if none. Only meaningful paired with the
         /// `E` it arrived with — see `coverageEndTimestampSeconds`, which is the only thing that should be adding it.
@@ -73,9 +77,17 @@ public extension SessionPro {
         /// from a client-side date and a fixed duration. `nowSeconds` must be network time — the expiry is a backend
         /// timestamp, so comparing it against the device clock lets skew flip the branch.
         ///
-        /// No payment item, or an unset expiry, means no window: refunds then go through Session Support.
+        /// No payment item, or an unset expiry, means no window: refunds then go through Session Support. So does a
+        /// store-less grant, which has no store to take a refund whatever its window says.
+        /// Whether Manage Pro offers Cancel. Config `A` says the account renews, which a grant alone never does, so this
+        /// needs no store check: a grant on top of a renewing store plan still offers it, and the tap finds that plan.
+        public var offersCancel: Bool {
+            status == .active && refundingStatus == .notRefunding && autoRenewingInConfig
+        }
+
         public func isWithinQuickRefundWindow(atTimestampSeconds nowSeconds: UInt64) -> Bool {
             guard
+                originatingPlatform.hasStore,
                 let expirySeconds: UInt64 = latestPaymentItem?.platformRefundExpiryTimestampSeconds,
                 expirySeconds > 0
             else { return false }
@@ -91,6 +103,8 @@ public extension SessionPro {
             atTimestampSeconds nowSeconds: UInt64,
             using dependencies: Dependencies
         ) -> Bool {
+            guard originatingPlatform.hasStore else { return false }
+
             switch dependencies[feature: .mockCurrentUserSessionProQuickRefundWindow] {
                 case .simulate(let mockedValue): return (mockedValue == .open)
                 case .useActual: return isWithinQuickRefundWindow(atTimestampSeconds: nowSeconds)
@@ -130,6 +144,7 @@ public extension SessionPro.State {
         proof: nil,
         profileFeatures: .none,
         autoRenewing: false,
+        autoRenewingInConfig: false,
         accessExpiryTimestampSeconds: 0,
         gracePeriodSeconds: 0,
         refundRequestedTimestampSeconds: 0,
@@ -151,6 +166,7 @@ internal extension SessionPro.State {
         proof: Update<Network.SessionPro.ProProof?> = .useExisting,
         profileFeatures: Update<SessionPro.ProfileFeatures> = .useExisting,
         autoRenewing: Update<Bool> = .useExisting,
+        autoRenewingInConfig: Update<Bool> = .useExisting,
         accessExpiryTimestampSeconds: Update<UInt64?> = .useExisting,
         gracePeriodSeconds: Update<UInt64> = .useExisting,
         refundRequestedTimestampSeconds: Update<UInt64> = .useExisting,
@@ -230,6 +246,12 @@ internal extension SessionPro.State {
                 case .useActual: return autoRenewing.or(self.autoRenewing)
             }
         }()
+        let finalAutoRenewingInConfig: Bool = {
+            switch dependencies[feature: .mockCurrentUserSessionProAutoRenewing] {
+                case .simulate(let mockedValue): return (mockedValue == .autoRenewing)
+                case .useActual: return autoRenewingInConfig.or(self.autoRenewingInConfig)
+            }
+        }()
         let finalRefundRequestedTimestampSeconds: UInt64 = refundRequestedTimestampSeconds.or(self.refundRequestedTimestampSeconds)
         let finalRefundingStatus: SessionPro.RefundingStatus = {
             switch dependencies[feature: .mockCurrentUserSessionProRefundingStatus] {
@@ -237,9 +259,15 @@ internal extension SessionPro.State {
                 case .useActual:
                     /// Refund-pending is config-synced state now (not a per-payment backend field); the
                     /// manager reads `user_profile_get_refund_requested` into `refundRequestedTimestampSeconds`.
+                    ///
+                    /// Only Apple's refund sheet sets the flag, and it is one per account rather than per payment, so
+                    /// it is honoured only while the latest payment is Apple's. Once another provider's payment is
+                    /// the latest, the pending refund is not for the plan on screen. No payment item yet counts as
+                    /// Apple's, as it does for the platform everywhere else.
                     return SessionPro.RefundingStatus(
                         finalStatus == .active &&
-                        finalRefundRequestedTimestampSeconds > 0
+                        finalRefundRequestedTimestampSeconds > 0 &&
+                        finalOriginatingPlatform == .iOS
                     )
             }
         }()
@@ -255,6 +283,7 @@ internal extension SessionPro.State {
             proof: proof.or(self.proof),
             profileFeatures: profileFeatures.or(self.profileFeatures),
             autoRenewing: finalAutoRenewing,
+            autoRenewingInConfig: finalAutoRenewingInConfig,
             accessExpiryTimestampSeconds: finalAccessExpiryTimestampSeconds,
             gracePeriodSeconds: gracePeriodSeconds.or(self.gracePeriodSeconds),
             refundRequestedTimestampSeconds: finalRefundRequestedTimestampSeconds,
@@ -272,15 +301,20 @@ internal extension SessionPro.State {
 extension SessionProUI.ClientPlatform {
     /// The originating platform the latest payment came from.
     ///
-    /// **Note:** Only a Google Play payment maps to `.android`; App Store, non-store providers (e.g.
-    /// stf), unknown/future providers, and "no latest payment" all collapse to `.iOS` (the local
-    /// device). Mapping a `nil`/unknown provider to `.iOS` is a known limitation of the binary
-    /// `ClientPlatform` — the true originating platform is unknown in those cases, so we fall back to the
-    /// running device. A richer distinction is deferred to the display/i18n phase.
+    /// **Note:** A provider with no store behind it — the Foundation's out-of-band grant, and any slug this
+    /// build does not recognise — maps to `.nonStore` rather than to the running device. Attributing such a
+    /// grant to Apple is worse than showing nothing: it reads as correct and sends the user to manage a
+    /// subscription Apple never sold.
+    ///
+    /// `.none` deliberately still maps to `.iOS`. That case is the absence of a payment item rather than a
+    /// known store-less provider, so the old fall-back-to-this-device behaviour is still the best guess and
+    /// moving it would blank copy in states where nothing has been purchased yet.
     init(_ provider: Network.SessionPro.PaymentProvider?) {
         switch provider {
             case .playStore: self = .android
-            case .appStore, .stf, .other, .none: self = .iOS
+            case .stf: self = .nonStore(slug: Network.SessionPro.PaymentProvider.stf.code)
+            case .other(let slug): self = .nonStore(slug: slug)
+            case .appStore, .none: self = .iOS
         }
     }
 }
@@ -509,15 +543,20 @@ extension SessionProUI.ClientPlatform: @retroactive CustomStringConvertible {
         switch self {
             case .iOS: return Constants.PaymentProvider.appStore.device
             case .android: return Constants.PaymentProvider.playStore.device
+            case .nonStore(let slug): return Constants.PaymentProvider.nonStore(slug: slug).device
         }
     }
 }
 
 extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
+    /// Only the Developer Settings mock stores this value, so every slug other than `stf` is stored as the
+    /// unknown-provider mock.
     public var rawValue: Int {
         switch self {
             case .iOS: return 1
             case .android: return 2
+            case .nonStore(slug: "stf"): return 3
+            case .nonStore: return 4
         }
     }
 
@@ -525,16 +564,29 @@ extension SessionProUI.ClientPlatform: @retroactive MockableFeatureValue {
         switch rawValue {
             case 1: self = .iOS
             case 2: self = .android
+            case 3: self = .nonStore(slug: "stf")
+            case 4: self = .nonStore(slug: "unknown_provider")
             default: return nil
         }
     }
 
-    public var title: String { "\(self)" }
+    /// **Note:** `.nonStore` cannot use `description` like the others — that resolves to the provider's
+    /// device name, which for a store-less provider is the bare slug and would not say what the mock does.
+    /// This is a developer-facing label for the debug menu, not user-facing copy.
+    public var title: String {
+        switch self {
+            case .iOS, .android: return "\(self)"
+            case .nonStore(slug: "stf"): return "Non-store"
+            case .nonStore: return "Unknown provider"
+        }
+    }
 
     public var subtitle: String {
         switch self {
             case .iOS: return "The Session Pro subscription was originally purchased on an iOS device."
             case .android: return "The Session Pro subscription was originally purchased on an Android device."
+            case .nonStore(slug: "stf"): return "Pro access was granted out-of-band with no store behind it (e.g. a Foundation grant), so there is no store to manage or refund it through."
+            case .nonStore: return "Pro access came from a provider this build does not recognise, so every provider field shows its raw slug."
         }
     }
 }

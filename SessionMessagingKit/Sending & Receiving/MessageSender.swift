@@ -503,7 +503,10 @@ public final class MessageSender {
         }
         
         /// Add Session Pro data if needed
-        let finalMessage: Message = dependencies[singleton: .sessionProManager].attachProInfoIfNeeded(message: message)
+        let finalMessage: Message = dependencies[singleton: .sessionProManager].attachProInfoIfNeeded(
+            message: message,
+            destination: destination
+        )
         
         /// Add attachments if needed and convert to serialised proto data
         guard

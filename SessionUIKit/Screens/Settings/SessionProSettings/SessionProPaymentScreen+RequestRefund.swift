@@ -161,6 +161,11 @@ struct RequestRefundNonOriginatorContent: View {
     let openPlatformStoreWebsiteAction: () -> Void
     var description: ThemedAttributedString {
         switch (originatingPlatform, isNonOriginatingAccount, isWithinQuickRefundWindow) {
+            /// A store-less grant can only be refunded by Session Support, so its copy names no provider.
+            case (.nonStore, _, _):
+                return "proRefundRequestSessionSupport"
+                    .localizedFormatted(Fonts.Body.baseRegular)
+
             case (.iOS, true, _):
                 return "refundNonOriginatorApple"
                     .put(key: "platform_account", value: originatingPlatform.platformAccount)
@@ -206,7 +211,10 @@ struct RequestRefundNonOriginatorContent: View {
                         )
                 }
                 
-                if isWithinQuickRefundWindow || isNonOriginatingAccount == true {
+                /// The store's own routes are offered only while its window is open: once it closes, a Google refund is the
+                /// developer's to make, so Session Support is the only route. Apple's other-account copy asks for that account,
+                /// so it keeps them. A store-less grant never reports a window, so it never gets them.
+                if isWithinQuickRefundWindow || (isNonOriginatingAccount == true && originatingPlatform == .iOS) {
                     Text("refundRequestOptions".localized())
                         .font(.Body.baseRegular)
                         .foregroundColor(themeColor: .textSecondary)
@@ -227,11 +235,11 @@ struct RequestRefundNonOriginatorContent: View {
                     ApproachCell(
                         info: ApproachCell.Info(
                             title: "onPlatformWebsite"
-                                .put(key: "platform", value: (originatingPlatform == .iOS ? originatingPlatform.platform : originatingPlatform.store))
+                                .put(key: "platform", value: originatingPlatform.platformDisplayName)
                                 .localized(),
                             description: "requestRefundPlatformWebsite"
                                 .put(key: "platform_account", value: originatingPlatform.platformAccount)
-                                .put(key: "platform", value: (originatingPlatform == .iOS ? originatingPlatform.platform : originatingPlatform.store))
+                                .put(key: "platform", value: originatingPlatform.platformDisplayName)
                                 .localizedFormatted(Fonts.Body.baseRegular),
                             variant: .website
                         )
@@ -268,7 +276,7 @@ struct RequestRefundNonOriginatorContent: View {
                 Text(
                     isWithinQuickRefundWindow ?
                         "openPlatformStoreWebsite"
-                            .put(key: "platform_store", value: (originatingPlatform == .iOS ? originatingPlatform.platform : originatingPlatform.store))
+                            .put(key: "platform_store", value: originatingPlatform.platformDisplayName)
                             .localized() :
                         "requestRefund"
                             .localized()
