@@ -67,6 +67,38 @@ public enum SessionPro {
         /// slow onion request can never overlap itself.
         public static let postPurchasePollWindowSeconds: Int64 = 120
         public static let postPurchasePollGapSeconds: Int = 5
+
+        /// How long a status request that got no answer waits before it is sent once more. The same 10 s on every client,
+        /// which is the shortest backoff Android's WorkManager allows.
+        public static let noAnswerRetryDelaySeconds: Int = 10
+
+        /// Whether a failed status request got no answer from the backend (a transport failure, a timeout, no path), so
+        /// that sending it again a little later may succeed.
+        ///
+        /// A refusal is an answer: the same request would be refused again, so it is not retried. Neither is a request that
+        /// was cancelled or could not be built.
+        public static func isNoAnswer(_ error: Error) -> Bool {
+            switch error {
+                case is CancellationError: return false
+                case let error as NetworkError:
+                    switch error {
+                        case .badRequest, .unauthorised, .forbidden, .notFound: return false
+                        case .invalidURL, .invalidRequest, .invalidPayload, .maxFileSizeExceeded: return false
+                        default: return true
+                    }
+
+                case let error as StorageServerError:
+                    switch error {
+                        case .nodeNotFound, .emptySnodePool, .insufficientSnodes, .ranOutOfRandomSnodes,
+                            .snodePoolUpdatingFailed, .inconsistentSnodePools, .unableToRetrieveSwarm:
+                            return true
+
+                        default: return false
+                    }
+
+                default: return false
+            }
+        }
     }
 
     /// The proof-acquisition floor (Loop 1). Re-arms rather than drops — the opposite of the status floor above,
@@ -1811,6 +1843,19 @@ public actor SessionProManager: SessionProManagerType {
         }
     }
 
+    /// The request is built for each attempt because it is signed with the current time, which a retry must not reuse.
+    private func sendProStatusRequest(masterKeyPair: KeyPair) async throws -> Network.SessionPro.GetProStatusResponse {
+        try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
+            Log.info(.sessionPro, "Waiting for network to connect.")
+        })
+        let request = try Network.SessionPro.getProStatus(
+            masterKeyPair: masterKeyPair,
+            using: dependencies
+        )
+
+        return try await request.send(using: dependencies)
+    }
+
     public func refreshProState(immediate: Bool, forceLoadingState: Bool) async throws {
         guard dependencies[feature: .sessionProEnabled] else { return }
         
@@ -1881,15 +1926,20 @@ public actor SessionProManager: SessionProManagerType {
                 }
             }
             
-            try await dependencies.ensureNetworkConnection(onWillStartWaiting: {
-                Log.info(.sessionPro, "Waiting for network to connect.")
-            })
-            let request = try Network.SessionPro.getProStatus(
-                masterKeyPair: try dependencies[singleton: .crypto].tryGenerate(.sessionProMasterKeyPair()),
-                using: dependencies
-            )
-            let response: Network.SessionPro.GetProStatusResponse = try await request
-                .send(using: dependencies)
+            let masterKeyPair: KeyPair = try dependencies[singleton: .crypto].tryGenerate(.sessionProMasterKeyPair())
+            let response: Network.SessionPro.GetProStatusResponse
+
+            /// A request that got no answer is most often a passing network problem, so it is sent once more before the
+            /// refresh reports an error. The wait happens inside this refresh, so the loading state is left as it is and the
+            /// single-flight flag stays held until the second attempt settles, and every trigger gets the same retry.
+            do {
+                response = try await sendProStatusRequest(masterKeyPair: masterKeyPair)
+            }
+            catch where SessionPro.StatusRefresh.isNoAnswer(error) {
+                Log.warn(.sessionPro, "No answer to the status request, sending it again in \(SessionPro.StatusRefresh.noAnswerRetryDelaySeconds)s: \(error)")
+                try await dependencies.sleep(for: .seconds(SessionPro.StatusRefresh.noAnswerRetryDelaySeconds))
+                response = try await sendProStatusRequest(masterKeyPair: masterKeyPair)
+            }
 
             guard response.header.isSuccess else {
                 let diagnostic: String = (response.header.error ?? response.header.errorCode ?? "unknown error")

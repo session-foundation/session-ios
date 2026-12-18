@@ -630,6 +630,192 @@ class SessionProGateSpec: AsyncSpec {
             }
         }
 
+        // MARK: - a status refresh
+        describe("a status refresh") {
+            let successAnswer: Data = Data(#"""
+            {"status":"ok","result":{"user_status":"never","auto_renewing":false,"expiry_ts":0,
+            "grace_period_duration":0,"latest_payment":null}}
+            """#.utf8)
+            let errorAnswer: Data = Data(#"{"status":"error","error_code":"internal","error":"Test error"}"#.utf8)
+            @TestState var outcome: RefreshOutcome! = RefreshOutcome()
+
+            beforeEach {
+                /// Each attempt waits for a connection, and a stream that has already been read reports nothing more
+                try await mockNetwork
+                    .when { $0.networkStatus }
+                    .thenReturn { _ in .singleValue(value: .connected) }
+
+                createManager(sessionProEnabled: true)
+                await manager.ensureInitialized()
+            }
+
+            func stubStatusRequest(throwing error: Error) async throws {
+                try await mockNetwork
+                    .when {
+                        try await $0.send(
+                            endpoint: MockEndpoint.any,
+                            destination: .any,
+                            body: .any,
+                            category: .any,
+                            requestTimeout: .any,
+                            overallTimeout: .any
+                        )
+                    }
+                    .thenThrow(error)
+            }
+
+            func stubStatusRequest(answering data: Data) async throws {
+                try await mockNetwork
+                    .when {
+                        try await $0.send(
+                            endpoint: MockEndpoint.any,
+                            destination: .any,
+                            body: .any,
+                            category: .any,
+                            requestTimeout: .any,
+                            overallTimeout: .any
+                        )
+                    }
+                    .thenReturn(MockNetwork.response(data: data))
+            }
+
+            func verifyStatusRequests(exactly count: Int) async {
+                await mockNetwork
+                    .verify {
+                        try await $0.send(
+                            endpoint: MockEndpoint.any,
+                            destination: .any,
+                            body: .any,
+                            category: .any,
+                            requestTimeout: .any,
+                            overallTimeout: .any
+                        )
+                    }
+                    .wasCalled(exactly: count, timeout: .seconds(5))
+            }
+
+            /// Runs in a task of its own because a refresh waiting out the retry delay only returns once time is moved on
+            func startRefresh() {
+                Task { [manager, outcome] in
+                    do {
+                        try await manager?.refreshProState(immediate: true, forceLoadingState: true)
+                        outcome?.finish(with: nil)
+                    }
+                    catch { outcome?.finish(with: error) }
+                }
+            }
+
+            func waitOutRetryDelay() async throws {
+                /// The delay only ends if it has started before time is moved past it
+                try await Task.sleep(for: .milliseconds(200))
+                for _ in 0..<SessionPro.StatusRefresh.noAnswerRetryDelaySeconds { await dependencies.stepForwardInTime() }
+            }
+
+            // MARK: -- sends the request once more when the first gets no answer
+            it("sends the request once more when the first gets no answer") {
+                try await stubStatusRequest(throwing: NetworkError.timeout(error: "Test", rawData: nil))
+                startRefresh()
+                await verifyStatusRequests(exactly: 1)
+                expect(manager.currentUserCurrentProState.loadingState).to(equal(.loading))
+
+                try await stubStatusRequest(answering: successAnswer)
+                try await waitOutRetryDelay()
+
+                /// The state is checked rather than the refresh returning, because after a success the refresh goes on to
+                /// read the StoreKit entitlements, which do not finish in a test host
+                await expect(manager.currentUserCurrentProState.loadingState)
+                    .toEventually(equal(.success), timeout: .seconds(5))
+                expect(manager.currentUserCurrentProState.hasConfirmedStatusFetch).to(beTrue())
+                expect(outcome.error).to(beNil())
+                await verifyStatusRequests(exactly: 2)
+            }
+
+            // MARK: -- waits before sending it again
+            it("waits before sending it again") {
+                try await stubStatusRequest(throwing: NetworkError.timeout(error: "Test", rawData: nil))
+                startRefresh()
+                await verifyStatusRequests(exactly: 1)
+
+                for _ in 0..<(SessionPro.StatusRefresh.noAnswerRetryDelaySeconds - 1) {
+                    await dependencies.stepForwardInTime()
+                }
+                try await Task.sleep(for: .milliseconds(200))
+                await verifyStatusRequests(exactly: 1)
+                expect(outcome.hasFinished).to(beFalse())
+                expect(manager.currentUserCurrentProState.loadingState).to(equal(.loading))
+
+                try await waitOutRetryDelay()
+                await verifyStatusRequests(exactly: 2)
+            }
+
+            // MARK: -- drops another refresh while it waits to send the request again
+            it("drops another refresh while it waits to send the request again") {
+                try await stubStatusRequest(throwing: NetworkError.timeout(error: "Test", rawData: nil))
+                startRefresh()
+                await verifyStatusRequests(exactly: 1)
+
+                try await manager.refreshProState(immediate: true, forceLoadingState: true)
+                await verifyStatusRequests(exactly: 1)
+
+                try await waitOutRetryDelay()
+                await expect(outcome.hasFinished).toEventually(beTrue(), timeout: .seconds(5))
+                await verifyStatusRequests(exactly: 2)
+            }
+
+            // MARK: -- reports an error when the second request gets no answer either
+            it("reports an error when the second request gets no answer either") {
+                try await stubStatusRequest(throwing: NetworkError.serviceUnavailable)
+                startRefresh()
+                await verifyStatusRequests(exactly: 1)
+                try await waitOutRetryDelay()
+
+                await expect(outcome.hasFinished).toEventually(beTrue(), timeout: .seconds(5))
+                expect(outcome.error as? SessionProError).toNot(beNil())
+                await verifyStatusRequests(exactly: 2)
+                expect(manager.currentUserCurrentProState.loadingState).to(equal(.error))
+            }
+
+            // MARK: -- does not send the request again after an error answer
+            it("does not send the request again after an error answer") {
+                try await stubStatusRequest(answering: errorAnswer)
+                startRefresh()
+
+                await expect(outcome.hasFinished).toEventually(beTrue(), timeout: .seconds(5))
+                expect(outcome.error as? SessionProError).toNot(beNil())
+                expect(manager.currentUserCurrentProState.loadingState).to(equal(.error))
+
+                try await waitOutRetryDelay()
+                try await Task.sleep(for: .milliseconds(200))
+                await verifyStatusRequests(exactly: 1)
+            }
+
+            // MARK: -- does not send the request again after an answer it cannot read
+            it("does not send the request again after an answer it cannot read") {
+                try await stubStatusRequest(answering: Data("{invalid}".utf8))
+                startRefresh()
+
+                await expect(outcome.hasFinished).toEventually(beTrue(), timeout: .seconds(5))
+                expect(manager.currentUserCurrentProState.loadingState).to(equal(.error))
+
+                try await waitOutRetryDelay()
+                try await Task.sleep(for: .milliseconds(200))
+                await verifyStatusRequests(exactly: 1)
+            }
+
+            // MARK: -- does not send the request again after a refusal
+            it("does not send the request again after a refusal") {
+                try await stubStatusRequest(throwing: NetworkError.unauthorised)
+                startRefresh()
+
+                await expect(outcome.hasFinished).toEventually(beTrue(), timeout: .seconds(5))
+                expect(manager.currentUserCurrentProState.loadingState).to(equal(.error))
+
+                try await waitOutRetryDelay()
+                try await Task.sleep(for: .milliseconds(200))
+                await verifyStatusRequests(exactly: 1)
+            }
+        }
+
         // MARK: - a received message
         describe("a received message") {
             /// The revocation took effect long before the test's current time, so judging it at the time of processing would revoke
@@ -1145,6 +1331,25 @@ private final class InitialisationFlag: @unchecked Sendable {
     var hasFinished: Bool { lock.withLock { _hasFinished } }
     
     func markFinished() { lock.withLock { _hasFinished = true } }
+}
+
+// MARK: - RefreshOutcome
+
+/// Records how a status refresh started in a task of its own ended.
+private final class RefreshOutcome: @unchecked Sendable {
+    private let lock: NSLock = NSLock()
+    private var _hasFinished: Bool = false
+    private var _error: Error?
+
+    var hasFinished: Bool { lock.withLock { _hasFinished } }
+    var error: Error? { lock.withLock { _error } }
+
+    func finish(with error: Error?) {
+        lock.withLock {
+            _hasFinished = true
+            _error = error
+        }
+    }
 }
 
 // MARK: - ShownRecorder
