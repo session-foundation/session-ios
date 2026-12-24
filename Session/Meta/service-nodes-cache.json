@@ -1,12 +1,12 @@
 {
   "service_node_states": [
     {
-      "public_ip": "72.11.146.198",
-      "storage_port": 22101,
+      "public_ip": "167.160.188.203",
+      "storage_port": 22100,
       "pubkey_ed25519": "00000000c9b1ef4599f86182d6905963a72f6a9f50849e1263b4384df8600091",
       "pubkey_x25519": "1eb93ed1f33f5adcbda13c5e984515f273394bbda656c827c8bbc319826d6f55",
       "requested_unlock_height": 0,
-      "storage_lmq_port": 20201,
+      "storage_lmq_port": 20200,
       "storage_server_version": [
         2,
         13,
@@ -37,7 +37,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "b2ffffffffffffff"
@@ -122,7 +122,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "3cffffffffffffff"
     },
@@ -250,7 +250,7 @@
         13,
         1
       ],
-      "swarm": "8bffffffffffffff"
+      "swarm": "d9ffffffffffffff"
     },
     {
       "public_ip": "135.181.109.199",
@@ -388,7 +388,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "24ffffffffffffff"
     },
@@ -531,6 +531,20 @@
         1
       ],
       "swarm": "e0ffffffffffffff"
+    },
+    {
+      "public_ip": "85.215.252.24",
+      "storage_port": 22104,
+      "pubkey_ed25519": "078d887115e16d69a8bfaef270920c2b28ddc1798c94018378a4926fd7a5ed1f",
+      "pubkey_x25519": "347c093d68e1d97f155d3e739ef0191ef3393e59696561f1017f5149266b6c09",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20204,
+      "storage_server_version": [
+        2,
+        13,
+        1
+      ],
+      "swarm": "e1ffffffffffffff"
     },
     {
       "public_ip": "188.166.57.188",
@@ -850,7 +864,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "d6ffffffffffffff"
     },
@@ -919,7 +933,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "79ffffffffffffff"
@@ -1073,10 +1087,24 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "457fffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22131,
+      "pubkey_ed25519": "10a4d8acf7e3ad406d91555b26016f0fa4f032ef5f40be33f72aa7662407c161",
+      "pubkey_x25519": "a82887fbb40f980b4960acf27be1b03b442078c7d3a64b11012f62a889088f74",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20231,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "69ffffffffffffff"
     },
     {
       "public_ip": "89.117.59.152",
@@ -1116,12 +1144,12 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "b7fffffffffffff"
     },
     {
-      "public_ip": "51.91.96.230",
+      "public_ip": "51.79.85.184",
       "storage_port": 22021,
       "pubkey_ed25519": "11525f4493e01f1ccc840a3afe9cfb3240d25737473e0c4b412c52d1262439e2",
       "pubkey_x25519": "d879b768ab46c9b0f4c0b02808cd6f3576f4d0fd0ffdb6ddddac413defa5ac45",
@@ -1130,7 +1158,7 @@
       "storage_server_version": [
         2,
         11,
-        0
+        2
       ],
       "swarm": "dcffffffffffffff"
     },
@@ -1244,7 +1272,7 @@
         13,
         1
       ],
-      "swarm": "1bffffffffffffff"
+      "swarm": "8fffffffffffffff"
     },
     {
       "public_ip": "136.144.244.103",
@@ -1465,7 +1493,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "47fffffffffffff"
@@ -1555,6 +1583,20 @@
       "swarm": "e1ffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22123,
+      "pubkey_ed25519": "1a855224581cb9634cedc0c1dad96141234a989788d9e2d7dfe3a10908960df3",
+      "pubkey_x25519": "1c83e8531163c567dfcab0deb7cda07d74ef2238eedc21a978fb8edce78ff456",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20223,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "edffffffffffffff"
+    },
+    {
       "public_ip": "141.95.149.172",
       "storage_port": 22021,
       "pubkey_ed25519": "1a89189d0a0b5ebedc5f5a948bfdadfa6da005a231b6a09a1a6ca43761db5297",
@@ -1563,7 +1605,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "34ffffffffffffff"
@@ -1667,6 +1709,20 @@
       "swarm": "b3ffffffffffffff"
     },
     {
+      "public_ip": "91.99.120.185",
+      "storage_port": 22107,
+      "pubkey_ed25519": "1c0af4ae838f5ac1dcdfd2ddcff349cba87e1727510218ce079d0a7a22f53f5b",
+      "pubkey_x25519": "b23e8944bb2df0d80a3853d6a3f888f6ebcf6235ff9ec2ad6685f405b4fd1551",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20207,
+      "storage_server_version": [
+        2,
+        13,
+        0
+      ],
+      "swarm": "79ffffffffffffff"
+    },
+    {
       "public_ip": "65.109.140.246",
       "storage_port": 22102,
       "pubkey_ed25519": "1c0d8f50a45f05dc7af22a66e45e16d403d571d26a669f5dc04f34255fde2c1c",
@@ -1759,7 +1815,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "bffffffffffffff"
@@ -2238,7 +2294,7 @@
         13,
         1
       ],
-      "swarm": "d4ffffffffffffff"
+      "swarm": "80ffffffffffffff"
     },
     {
       "public_ip": "37.27.236.229",
@@ -3818,7 +3874,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "eaffffffffffffff"
     },
@@ -3915,7 +3971,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "7cffffffffffffff"
@@ -4098,7 +4154,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "d6ffffffffffffff"
     },
@@ -4252,7 +4308,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "e4ffffffffffffff"
     },
@@ -4279,8 +4335,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        11,
-        2
+        13,
+        1
       ],
       "swarm": "faffffffffffffff"
     },
@@ -4335,8 +4391,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        11,
-        2
+        13,
+        1
       ],
       "swarm": "3a7fffffffffffff"
     },
@@ -4350,9 +4406,23 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "4bffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22106,
+      "pubkey_ed25519": "2a6eadce8cccd1b4cbddfe337986554a8bef52b964c1c0853a47dd37932e5271",
+      "pubkey_x25519": "14d110262914e349a0daa6a2d8fcb3ca5e5f68dd25beba5c5f6edd5d515c316e",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20206,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "377fffffffffffff"
     },
     {
       "public_ip": "89.167.117.100",
@@ -4378,7 +4448,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "c7fffffffffffff"
     },
@@ -4616,7 +4686,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "47fffffffffffff"
     },
@@ -4657,7 +4727,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "faffffffffffffff"
@@ -4700,7 +4770,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "47ffffffffffffff"
     },
@@ -4716,7 +4786,7 @@
         13,
         1
       ],
-      "swarm": "67fffffffffffff"
+      "swarm": "3cffffffffffffff"
     },
     {
       "public_ip": "38.242.142.248",
@@ -4756,7 +4826,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "c5ffffffffffffff"
     },
@@ -4787,6 +4857,20 @@
         0
       ],
       "swarm": "71ffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22105,
+      "pubkey_ed25519": "32f66a2d247defad21c80b060eab3df2f65334042c5521a1ece0396ab55edace",
+      "pubkey_x25519": "c62de254c1af75fb49bfbe6d5fbda7a6a97e9b6f63d22b5993bebacf5ed19a66",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20205,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "3bffffffffffffff"
     },
     {
       "public_ip": "146.59.3.229",
@@ -4980,7 +5064,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "8cffffffffffffff"
     },
@@ -4997,20 +5081,6 @@
         0
       ],
       "swarm": "fbffffffffffffff"
-    },
-    {
-      "public_ip": "102.219.85.93",
-      "storage_port": 22102,
-      "pubkey_ed25519": "371f171dea0c9e7e7a26cbef5a4004b4c5490ea4868e0c857a2c16280ce60558",
-      "pubkey_x25519": "92911af9df7988104b94ff637c78c9fce899d03e17cc717e02890c193a16a061",
-      "requested_unlock_height": 0,
-      "storage_lmq_port": 20202,
-      "storage_server_version": [
-        2,
-        13,
-        1
-      ],
-      "swarm": "a4ffffffffffffff"
     },
     {
       "public_ip": "167.99.46.232",
@@ -5097,6 +5167,20 @@
       "swarm": "c7ffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22129,
+      "pubkey_ed25519": "3866a53df944880e84d8d99b42d9a37b227674f0cb00fe7dc61198b0a25922bb",
+      "pubkey_x25519": "c945f03d6ec6fbb043418aa6dc16872487219414b78415c71f32e9f3b2b8cc23",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20229,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "fcffffffffffffff"
+    },
+    {
       "public_ip": "88.198.244.201",
       "storage_port": 22107,
       "pubkey_ed25519": "3897ffeea34ed9ec1ca80253868a896743b45b6bcf096fb46a541b498630b7f5",
@@ -5181,6 +5265,34 @@
       "swarm": "c4ffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22113,
+      "pubkey_ed25519": "3aea158387f81dec94ef9ce47c16333bd2061d15eb72a5edc57692ad084fc4e9",
+      "pubkey_x25519": "a2b8d52e719be904e8c4d2bf3e1c00a1289b7f26d570c1df64322cd60eaed048",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20213,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "94ffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22109,
+      "pubkey_ed25519": "3af4a69fd764b3bf2c22ada8931975b8c7cb94568f3ee8d28c74023a1e57658f",
+      "pubkey_x25519": "b7017dfe27ea6d5fcf56b3d8a0b6e007dd232700b762f0480adcf48e29d48a2e",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20209,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "377fffffffffffff"
+    },
+    {
       "public_ip": "191.44.102.117",
       "storage_port": 15208,
       "pubkey_ed25519": "3b6679361b2fdcb059a2ad8919d00c273c6f8cdbb7c46eae61e7f0f5cd050277",
@@ -5220,7 +5332,7 @@
         13,
         1
       ],
-      "swarm": "a5ffffffffffffff"
+      "swarm": "7dffffffffffffff"
     },
     {
       "public_ip": "195.90.212.126",
@@ -5234,7 +5346,7 @@
         13,
         1
       ],
-      "swarm": "73ffffffffffffff"
+      "swarm": "2dffffffffffffff"
     },
     {
       "public_ip": "207.180.247.35",
@@ -5358,9 +5470,23 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "2bffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22127,
+      "pubkey_ed25519": "3d940eb1f9384984541045253b0e1786c1a99dddfaff384f9497766889f5bd1f",
+      "pubkey_x25519": "0214af794c1aeaf01c1ba7c4d77dafb234d43d55f849b557c107010fd0fe8f5a",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20227,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "c4ffffffffffffff"
     },
     {
       "public_ip": "37.60.241.162",
@@ -5724,7 +5850,7 @@
         11,
         2
       ],
-      "swarm": "45ffffffffffffff"
+      "swarm": "297fffffffffffff"
     },
     {
       "public_ip": "144.217.12.193",
@@ -5738,7 +5864,7 @@
         13,
         0
       ],
-      "swarm": "8fffffffffffffff"
+      "swarm": "b2ffffffffffffff"
     },
     {
       "public_ip": "194.32.79.192",
@@ -5917,7 +6043,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "48ffffffffffffff"
@@ -5945,7 +6071,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "e4ffffffffffffff"
@@ -6547,7 +6673,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "f4ffffffffffffff"
@@ -6688,7 +6814,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "e2ffffffffffffff"
     },
@@ -6732,7 +6858,7 @@
         13,
         0
       ],
-      "swarm": "237fffffffffffff"
+      "swarm": "a4ffffffffffffff"
     },
     {
       "public_ip": "207.180.219.141",
@@ -6861,6 +6987,20 @@
       "swarm": "3bffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22128,
+      "pubkey_ed25519": "56c9d3c3564854ecaef86d74b42d5ce267d54af1a29ed5068698d1d9fc40f0b3",
+      "pubkey_x25519": "0b026f394b2bf82bcd89a4e881e08e3c44e6d6a999b060951148ca85853d7b3a",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20228,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "49ffffffffffffff"
+    },
+    {
       "public_ip": "139.99.171.45",
       "storage_port": 22021,
       "pubkey_ed25519": "56dbd878d0e82730967ac7aba31f56debb3e30179888a4b21cb647d4a4d46793",
@@ -6897,8 +7037,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        11,
-        2
+        13,
+        1
       ],
       "swarm": "d5ffffffffffffff"
     },
@@ -7124,7 +7264,7 @@
         13,
         1
       ],
-      "swarm": "3cffffffffffffff"
+      "swarm": "c7fffffffffffff"
     },
     {
       "public_ip": "38.111.111.195",
@@ -7138,7 +7278,7 @@
         13,
         1
       ],
-      "swarm": "437fffffffffffff"
+      "swarm": "27ffffffffffffff"
     },
     {
       "public_ip": "173.249.51.100",
@@ -7253,6 +7393,20 @@
       "swarm": "c5ffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22119,
+      "pubkey_ed25519": "5e1fe3e00d1b4834922c0ddc97b8fbffffa52bfd16286432c062b9b007528788",
+      "pubkey_x25519": "121e39dd7b52bfac3d0bdbd51239553b908119632ae37aeb96ebd91a44c6cb01",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20219,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "56ffffffffffffff"
+    },
+    {
       "public_ip": "135.181.105.205",
       "storage_port": 22106,
       "pubkey_ed25519": "5e3203890a5fed140ae1edd3ecff845a5410e070e6364985941f6a8386803475",
@@ -7318,7 +7472,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "47fffffffffffff"
     },
@@ -7391,6 +7545,20 @@
         0
       ],
       "swarm": "337fffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22108,
+      "pubkey_ed25519": "6045b0642f9d6ba333d8a0833bb90181ae833b268cf46e53b3ff83f7ed564a65",
+      "pubkey_x25519": "3d860e3f33d4e2d44f405faeb5500796b7c4946257871eab9047586d41469267",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20208,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "1ffffffffffffff"
     },
     {
       "public_ip": "161.97.171.99",
@@ -7558,7 +7726,7 @@
         13,
         1
       ],
-      "swarm": "4dffffffffffffff"
+      "swarm": "57fffffffffffff"
     },
     {
       "public_ip": "192.3.101.151",
@@ -7569,7 +7737,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "7dffffffffffffff"
@@ -7654,7 +7822,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "7dffffffffffffff"
     },
@@ -7821,8 +7989,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        11,
-        2
+        13,
+        1
       ],
       "swarm": "fdffffffffffffff"
     },
@@ -7867,6 +8035,20 @@
         0
       ],
       "swarm": "14ffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22125,
+      "pubkey_ed25519": "6afa99301bd73458f92ab68bfd21699bc5d17e674517f2a4e94a237e3b05f3f8",
+      "pubkey_x25519": "8f4a414ce9b99f74acfe69925804a965054e5c6f4ff7bc732e1396557c9e756f",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20225,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "9effffffffffffff"
     },
     {
       "public_ip": "66.175.216.182",
@@ -8216,7 +8398,7 @@
         13,
         1
       ],
-      "swarm": "eaffffffffffffff"
+      "swarm": "acffffffffffffff"
     },
     {
       "public_ip": "167.86.111.71",
@@ -8244,21 +8426,7 @@
         13,
         0
       ],
-      "swarm": "d4ffffffffffffff"
-    },
-    {
-      "public_ip": "145.239.90.154",
-      "storage_port": 22021,
-      "pubkey_ed25519": "736bcd68bdeba9f04c9874bf4a23991de3e0199ee5d776f74381b51f7031cf69",
-      "pubkey_x25519": "c9f5808fdecb94e14daa3fe4546e1a39bced638e57859a86973da1fc96a0dd1b",
-      "requested_unlock_height": 0,
-      "storage_lmq_port": 22020,
-      "storage_server_version": [
-        2,
-        11,
-        2
-      ],
-      "swarm": "297fffffffffffff"
+      "swarm": "1bffffffffffffff"
     },
     {
       "public_ip": "116.203.134.197",
@@ -8300,7 +8468,7 @@
         13,
         0
       ],
-      "swarm": "baffffffffffffff"
+      "swarm": "a5ffffffffffffff"
     },
     {
       "public_ip": "167.114.156.20",
@@ -8353,8 +8521,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
-        0
+        13,
+        1
       ],
       "swarm": "42ffffffffffffff"
     },
@@ -8381,7 +8549,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "b6ffffffffffffff"
@@ -8620,7 +8788,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "fbffffffffffffff"
     },
@@ -8877,6 +9045,20 @@
       "swarm": "78ffffffffffffff"
     },
     {
+      "public_ip": "85.215.252.24",
+      "storage_port": 22105,
+      "pubkey_ed25519": "7fc3aadc4c742aa115728d3c21525bb29fb4e5955eef63f97594bf7a0dbaa39a",
+      "pubkey_x25519": "d460e9673c94f423759d9597cccee7bb961f73e28d28ca5b1ba711faaee22d58",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20205,
+      "storage_server_version": [
+        2,
+        13,
+        1
+      ],
+      "swarm": "73ffffffffffffff"
+    },
+    {
       "public_ip": "51.75.79.57",
       "storage_port": 22021,
       "pubkey_ed25519": "804fbd40d1b921ab20a30750741c09c409ecd52f3793b4a7e227bfcdb26430a9",
@@ -8930,7 +9112,7 @@
         13,
         0
       ],
-      "swarm": "d0ffffffffffffff"
+      "swarm": "307fffffffffffff"
     },
     {
       "public_ip": "23.81.40.224",
@@ -8945,6 +9127,20 @@
         1
       ],
       "swarm": "f3ffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22111,
+      "pubkey_ed25519": "81c1b3edd43d94f10d445850908226b8f6a048ae4788d76ea6cabf1a469b9e1a",
+      "pubkey_x25519": "76177edaa0f9a3fdbb5b4b63331f60f83dd364d029db0ca69b5f2a84c637d56d",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20211,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "f0ffffffffffffff"
     },
     {
       "public_ip": "62.171.175.106",
@@ -9227,6 +9423,20 @@
       "swarm": "1effffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22112,
+      "pubkey_ed25519": "87d62cff1e5ac4004c10fbd0d166773e77ccd5cb2690f5090ddb4a058911591f",
+      "pubkey_x25519": "015a5b87664bccb6674cc7b5fb3d434de4f2ca89a89743921528dab2f45b8942",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20212,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "c3ffffffffffffff"
+    },
+    {
       "public_ip": "2.59.133.234",
       "storage_port": 22021,
       "pubkey_ed25519": "887e42dd8254412253ad32a24264a23f8e4049d94c0cc320e394c9c3588a73dd",
@@ -9278,7 +9488,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "e3ffffffffffffff"
     },
@@ -9490,7 +9700,7 @@
         13,
         1
       ],
-      "swarm": "63ffffffffffffff"
+      "swarm": "a7ffffffffffffff"
     },
     {
       "public_ip": "216.75.142.72",
@@ -9502,7 +9712,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "13ffffffffffffff"
     },
@@ -9571,7 +9781,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "9fffffffffffffff"
@@ -9641,7 +9851,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "78ffffffffffffff"
@@ -9757,6 +9967,20 @@
         0
       ],
       "swarm": "ddffffffffffffff"
+    },
+    {
+      "public_ip": "5.255.108.228",
+      "storage_port": 22021,
+      "pubkey_ed25519": "9167c7317fe24410bae1435d5f2d3052967fa75874dc2acc88ba8fdefe47a3f4",
+      "pubkey_x25519": "c75be63551f78d48154e2072292c5c68738bb1cd708a54be0d0295b477255c21",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 22020,
+      "storage_server_version": [
+        2,
+        13,
+        1
+      ],
+      "swarm": "47ffffffffffffff"
     },
     {
       "public_ip": "91.99.120.185",
@@ -9885,6 +10109,20 @@
       "swarm": "65ffffffffffffff"
     },
     {
+      "public_ip": "85.215.252.24",
+      "storage_port": 22103,
+      "pubkey_ed25519": "938f0bde7cd6b343e0f7fcef233185c8ed130a6c2a63d37f906d8ea48ba3bd9d",
+      "pubkey_x25519": "3f770a3ebc1e75765f7357dd587ce92222883a6d7072a2e0f2888dc3c65ba17e",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20203,
+      "storage_server_version": [
+        2,
+        13,
+        1
+      ],
+      "swarm": "34ffffffffffffff"
+    },
+    {
       "public_ip": "143.20.33.90",
       "storage_port": 15400,
       "pubkey_ed25519": "93a002bb3815db4be19296e6937d4cc23b94e6afa45b1d1dca608ecc8fe9ad9d",
@@ -9966,7 +10204,7 @@
         13,
         1
       ],
-      "swarm": "beffffffffffffff"
+      "swarm": "1d7fffffffffffff"
     },
     {
       "public_ip": "5.196.114.122",
@@ -10121,6 +10359,20 @@
         1
       ],
       "swarm": "b6ffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22120,
+      "pubkey_ed25519": "982f54b09c8a817489c0b9a68a023182415a4d0a14a4beeabae54be8b10c8d80",
+      "pubkey_x25519": "3faeac009e0cb1f85b1633b7fff298fa608958e07dea6029eb6947ffe999fe2d",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20220,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "a6ffffffffffffff"
     },
     {
       "public_ip": "169.58.212.104",
@@ -10440,12 +10692,12 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "3b7fffffffffffff"
     },
     {
-      "public_ip": "94.237.119.0",
+      "public_ip": "212.147.237.216",
       "storage_port": 22021,
       "pubkey_ed25519": "9edd382e01e9a075bb2b82ac20fb3b2d662e67d35aee91c5a3982c91dfd65d5e",
       "pubkey_x25519": "9f2034314a274926d0edc4cda9c84f10bb274e81a8fb8fa5d2fb81c648ca8501",
@@ -10482,7 +10734,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "b7fffffffffffff"
     },
@@ -10593,8 +10845,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        11,
-        2
+        13,
+        1
       ],
       "swarm": "a7ffffffffffffff"
     },
@@ -10608,7 +10860,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "ecffffffffffffff"
     },
@@ -10795,6 +11047,20 @@
       "swarm": "71ffffffffffffff"
     },
     {
+      "public_ip": "216.22.27.30",
+      "storage_port": 22107,
+      "pubkey_ed25519": "a42ab7827e26fb50f013aff8996f05ac5fcea2b89aa4c387755bfaa0ce0d8d35",
+      "pubkey_x25519": "49e8f0ab161c44e74d94f12c30af2736b302d815ceac062172e02c9bff48e643",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20207,
+      "storage_server_version": [
+        2,
+        12,
+        0
+      ],
+      "swarm": "fbffffffffffffff"
+    },
+    {
       "public_ip": "185.13.148.8",
       "storage_port": 22021,
       "pubkey_ed25519": "a43531db111ccb300d5608bfba41a182b13c6400008997b29343d326a64d9bae",
@@ -10890,7 +11156,7 @@
         13,
         1
       ],
-      "swarm": "48ffffffffffffff"
+      "swarm": "97ffffffffffffff"
     },
     {
       "public_ip": "23.80.81.187",
@@ -11212,7 +11478,7 @@
         13,
         1
       ],
-      "swarm": "e6ffffffffffffff"
+      "swarm": "227fffffffffffff"
     },
     {
       "public_ip": "40.160.241.14",
@@ -11226,7 +11492,7 @@
         13,
         0
       ],
-      "swarm": "9ffffffffffffff"
+      "swarm": "b3ffffffffffffff"
     },
     {
       "public_ip": "40.160.241.117",
@@ -11240,7 +11506,7 @@
         13,
         0
       ],
-      "swarm": "2dffffffffffffff"
+      "swarm": "4dffffffffffffff"
     },
     {
       "public_ip": "40.160.237.78",
@@ -11254,7 +11520,7 @@
         13,
         0
       ],
-      "swarm": "37ffffffffffffff"
+      "swarm": "45ffffffffffffff"
     },
     {
       "public_ip": "40.160.237.19",
@@ -11268,7 +11534,7 @@
         13,
         0
       ],
-      "swarm": "22ffffffffffffff"
+      "swarm": "dbffffffffffffff"
     },
     {
       "public_ip": "141.227.152.197",
@@ -11296,7 +11562,7 @@
         13,
         0
       ],
-      "swarm": "97ffffffffffffff"
+      "swarm": "88ffffffffffffff"
     },
     {
       "public_ip": "141.227.152.94",
@@ -11310,7 +11576,7 @@
         13,
         0
       ],
-      "swarm": "51ffffffffffffff"
+      "swarm": "dcffffffffffffff"
     },
     {
       "public_ip": "57.129.163.145",
@@ -11324,7 +11590,7 @@
         13,
         0
       ],
-      "swarm": "a2ffffffffffffff"
+      "swarm": "67fffffffffffff"
     },
     {
       "public_ip": "51.81.87.72",
@@ -11366,7 +11632,7 @@
         13,
         0
       ],
-      "swarm": "caffffffffffffff"
+      "swarm": "ffffffffffffff"
     },
     {
       "public_ip": "51.81.202.49",
@@ -11380,7 +11646,7 @@
         13,
         0
       ],
-      "swarm": "b2ffffffffffffff"
+      "swarm": "54ffffffffffffff"
     },
     {
       "public_ip": "57.129.14.232",
@@ -11815,20 +12081,6 @@
         1
       ],
       "swarm": "fdffffffffffffff"
-    },
-    {
-      "public_ip": "95.217.37.13",
-      "storage_port": 22106,
-      "pubkey_ed25519": "b11b15aebca70403fa51b416d4539f26ee9a33d60d8c66f10ba3a73414ac0006",
-      "pubkey_x25519": "33611b2d39826b3d6a02efad3496a0ca5c2bbad37ef9843c30e63b952d10f16c",
-      "requested_unlock_height": 2269817,
-      "storage_lmq_port": 20206,
-      "storage_server_version": [
-        2,
-        13,
-        1
-      ],
-      "swarm": "47ffffffffffffff"
     },
     {
       "public_ip": "95.217.37.13",
@@ -12876,7 +13128,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "78ffffffffffffff"
     },
@@ -13310,7 +13562,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "efffffffffffffff"
     },
@@ -13340,7 +13592,7 @@
         13,
         1
       ],
-      "swarm": "8dffffffffffffff"
+      "swarm": "bcffffffffffffff"
     },
     {
       "public_ip": "31.77.230.21",
@@ -13382,7 +13634,7 @@
         13,
         0
       ],
-      "swarm": "21ffffffffffffff"
+      "swarm": "caffffffffffffff"
     },
     {
       "public_ip": "87.76.147.216",
@@ -13522,7 +13774,7 @@
         13,
         0
       ],
-      "swarm": "27ffffffffffffff"
+      "swarm": "31ffffffffffffff"
     },
     {
       "public_ip": "94.23.19.49",
@@ -13665,7 +13917,7 @@
       "swarm": "83ffffffffffffff"
     },
     {
-      "public_ip": "72.11.146.198",
+      "public_ip": "167.160.188.203",
       "storage_port": 22102,
       "pubkey_ed25519": "c0ffee02fbe6be89047f605843d9f4b701186d8f9b9494791f22947da421ff31",
       "pubkey_x25519": "25d03ba669a00697462755004132f348ff27fb4d0de361347c3bfc216e9d7f7c",
@@ -13679,7 +13931,7 @@
       "swarm": "6effffffffffffff"
     },
     {
-      "public_ip": "72.11.146.198",
+      "public_ip": "167.160.188.203",
       "storage_port": 22103,
       "pubkey_ed25519": "c0ffee036c8206b23059d8c9aeb18d0dd865f9a12f8a8052df02b29babbaacbb",
       "pubkey_x25519": "7fc3868f6a4601e5035b1492946d5784bc51840aac48ee05f00e2f48fb65315e",
@@ -13693,12 +13945,12 @@
       "swarm": "69ffffffffffffff"
     },
     {
-      "public_ip": "72.11.146.198",
-      "storage_port": 22104,
+      "public_ip": "167.160.188.203",
+      "storage_port": 22105,
       "pubkey_ed25519": "c0ffee05e92af93e22f795d3333dcb17ede382bc1e5f413aa1cd1947933efda8",
       "pubkey_x25519": "eb632df744df72bcea8f5713f0b1c130ba277652ab1cac736ab8628367ed541d",
       "requested_unlock_height": 0,
-      "storage_lmq_port": 20204,
+      "storage_lmq_port": 20205,
       "storage_server_version": [
         2,
         13,
@@ -13855,7 +14107,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "2a7fffffffffffff"
@@ -13872,7 +14124,7 @@
         13,
         1
       ],
-      "swarm": "7effffffffffffff"
+      "swarm": "eaffffffffffffff"
     },
     {
       "public_ip": "188.245.98.109",
@@ -13911,7 +14163,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "c7ffffffffffffff"
@@ -13973,7 +14225,7 @@
       "swarm": "aaffffffffffffff"
     },
     {
-      "public_ip": "172.245.228.217",
+      "public_ip": "23.94.75.12",
       "storage_port": 22021,
       "pubkey_ed25519": "c66d8b775b69a7b71676aa7b0236e101daecb134de1ccb4d80f677ad2c1c2b86",
       "pubkey_x25519": "2226448c868c289a2bcb724db2cb15a26af135388f477f5afb02327d1ccb7616",
@@ -14001,6 +14253,20 @@
       "swarm": "13ffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22110,
+      "pubkey_ed25519": "c6af2f6233514f68c3845e61356855abf09228ea6fc5ca48fe0d63c228cc695e",
+      "pubkey_x25519": "90fe5e772c672d2c4e1089a53f86399b29de0f3178ba126b837977740698111a",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20210,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "beffffffffffffff"
+    },
+    {
       "public_ip": "50.114.206.131",
       "storage_port": 22021,
       "pubkey_ed25519": "c73c3090e37f8f39b16ddbb25b18ad7fea25909ef915f82c24c62a03ac971e55",
@@ -14010,7 +14276,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "67fffffffffffff"
     },
@@ -14082,7 +14348,7 @@
         13,
         1
       ],
-      "swarm": "457fffffffffffff"
+      "swarm": "2a7fffffffffffff"
     },
     {
       "public_ip": "82.47.158.120",
@@ -14827,6 +15093,20 @@
       "swarm": "cbffffffffffffff"
     },
     {
+      "public_ip": "135.181.105.205",
+      "storage_port": 22107,
+      "pubkey_ed25519": "cc391706898300fe4c026bf5990d76c7792521887fb07ad7935452a5067be8cd",
+      "pubkey_x25519": "083878d3836fbe29da5d52a0c5ed5b4ee956001912562a9db6f86f15229b4544",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 22407,
+      "storage_server_version": [
+        2,
+        13,
+        1
+      ],
+      "swarm": "40ffffffffffffff"
+    },
+    {
       "public_ip": "185.209.228.134",
       "storage_port": 22021,
       "pubkey_ed25519": "cc41aae3388d4629753033f55c27ad130080f700bb3239cd1766ea0ccfa17ed9",
@@ -14850,7 +15130,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "e1ffffffffffffff"
     },
@@ -14978,7 +15258,7 @@
         13,
         1
       ],
-      "swarm": "edffffffffffffff"
+      "swarm": "3c7fffffffffffff"
     },
     {
       "public_ip": "51.222.24.183",
@@ -14992,7 +15272,7 @@
         13,
         0
       ],
-      "swarm": "227fffffffffffff"
+      "swarm": "f1ffffffffffffff"
     },
     {
       "public_ip": "95.216.223.93",
@@ -15020,7 +15300,7 @@
         13,
         1
       ],
-      "swarm": "79ffffffffffffff"
+      "swarm": "f9ffffffffffffff"
     },
     {
       "public_ip": "104.248.163.43",
@@ -15144,7 +15424,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "a9ffffffffffffff"
     },
@@ -15228,7 +15508,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "d6ffffffffffffff"
     },
@@ -15255,7 +15535,7 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
+        13,
         1
       ],
       "swarm": "aaffffffffffffff"
@@ -15314,7 +15594,7 @@
         13,
         1
       ],
-      "swarm": "c4ffffffffffffff"
+      "swarm": "51ffffffffffffff"
     },
     {
       "public_ip": "38.60.229.76",
@@ -15325,8 +15605,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        11,
-        2
+        13,
+        1
       ],
       "swarm": "7dffffffffffffff"
     },
@@ -15440,7 +15720,7 @@
         13,
         0
       ],
-      "swarm": "b4ffffffffffffff"
+      "swarm": "12ffffffffffffff"
     },
     {
       "public_ip": "23.94.245.4",
@@ -15468,7 +15748,7 @@
         13,
         0
       ],
-      "swarm": "57fffffffffffff"
+      "swarm": "f3ffffffffffffff"
     },
     {
       "public_ip": "77.216.237.151",
@@ -15483,6 +15763,20 @@
         1
       ],
       "swarm": "24ffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22118,
+      "pubkey_ed25519": "dabfc5ec574579f004f5e7c481ad12807aceb8b2c114cfdaea0b578cb36eed71",
+      "pubkey_x25519": "c19dc5a78d32c3bf0dcc7298d23b05906cd2d5a5a9b606ae27b96f94a0ce7868",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20218,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "34ffffffffffffff"
     },
     {
       "public_ip": "173.249.28.221",
@@ -15508,7 +15802,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "60ffffffffffffff"
     },
@@ -15525,6 +15819,20 @@
         1
       ],
       "swarm": "c7fffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22100,
+      "pubkey_ed25519": "dce98cc2602f0673c365dc41e3df099bb44c9d3fa8ca393d1c25a6aa1c7a59c3",
+      "pubkey_x25519": "245312f764acb5c7f8573a7b0ae4b864a1c075f3b839345b3284f55828785256",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20200,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "3f7fffffffffffff"
     },
     {
       "public_ip": "95.216.32.189",
@@ -15594,7 +15902,7 @@
         13,
         1
       ],
-      "swarm": "cdffffffffffffff"
+      "swarm": "1affffffffffffff"
     },
     {
       "public_ip": "31.77.210.80",
@@ -15909,14 +16217,14 @@
       "storage_port": 22101,
       "pubkey_ed25519": "e7262699e6a77774e0c0e59fd915447014a68aedfc5fcaa7121b7b3f0f1003c3",
       "pubkey_x25519": "9c214bf734eb285b1f853ed502316800b59da8d468fe4f50f9763b3b61af5c75",
-      "requested_unlock_height": 2269135,
+      "requested_unlock_height": 0,
       "storage_lmq_port": 20201,
       "storage_server_version": [
         2,
         13,
         1
       ],
-      "swarm": "377fffffffffffff"
+      "swarm": "2a7fffffffffffff"
     },
     {
       "public_ip": "185.216.178.30",
@@ -16446,7 +16754,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "d0ffffffffffffff"
     },
@@ -16504,7 +16812,7 @@
         13,
         1
       ],
-      "swarm": "efffffffffffffff"
+      "swarm": "aaffffffffffffff"
     },
     {
       "public_ip": "31.77.230.188",
@@ -16533,6 +16841,20 @@
         1
       ],
       "swarm": "beffffffffffffff"
+    },
+    {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22114,
+      "pubkey_ed25519": "f18373cba32a1e33b569623f94161d7f9a9c666ad6723fa59aab8a72d5b5d0e8",
+      "pubkey_x25519": "27b9c26f37094b3f8ef4ed81afd72143bb77b4d8ebf0bd3d86bfffe15f81396e",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20214,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "b6ffffffffffffff"
     },
     {
       "public_ip": "91.99.120.185",
@@ -16603,6 +16925,20 @@
         1
       ],
       "swarm": "63ffffffffffffff"
+    },
+    {
+      "public_ip": "46.254.214.39",
+      "storage_port": 22140,
+      "pubkey_ed25519": "f2f0c7ad98ad892ce804b9ad60605a207d412f18871a1729e76a3c208c0ce02e",
+      "pubkey_x25519": "0e1cd648c9481ba0d88e381841fef6eb18c589a63878fd2df2bf9b2d75b9de6b",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20240,
+      "storage_server_version": [
+        2,
+        13,
+        1
+      ],
+      "swarm": "65ffffffffffffff"
     },
     {
       "public_ip": "37.27.212.116",
@@ -16782,7 +17118,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "14ffffffffffffff"
     },
@@ -16941,6 +17277,20 @@
       "swarm": "bffffffffffffff"
     },
     {
+      "public_ip": "167.114.156.20",
+      "storage_port": 22107,
+      "pubkey_ed25519": "f7b08bcdb32bd77e004e63786c208fbf5c10676d372b3b41e02a5395fdb2dca5",
+      "pubkey_x25519": "fda7556dc5fe0ac59bfa9ba737557fc8aae717061878bcddec55f4b5c1fc271b",
+      "requested_unlock_height": 0,
+      "storage_lmq_port": 20207,
+      "storage_server_version": [
+        2,
+        11,
+        0
+      ],
+      "swarm": "87ffffffffffffff"
+    },
+    {
       "public_ip": "91.99.120.185",
       "storage_port": 22106,
       "pubkey_ed25519": "f7d6e6d2183f74b6aca06412189bf09e7b11436c35f8ad2ed92e54bf72df26e4",
@@ -16964,7 +17314,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "a7ffffffffffffff"
     },
@@ -16991,8 +17341,8 @@
       "storage_lmq_port": 22020,
       "storage_server_version": [
         2,
-        12,
-        0
+        13,
+        1
       ],
       "swarm": "fdffffffffffffff"
     },
@@ -17358,7 +17708,7 @@
         13,
         1
       ],
-      "swarm": "d5ffffffffffffff"
+      "swarm": "457fffffffffffff"
     },
     {
       "public_ip": "104.234.124.203",
@@ -17370,7 +17720,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "31ffffffffffffff"
     },
@@ -17454,7 +17804,7 @@
       "storage_server_version": [
         2,
         13,
-        0
+        1
       ],
       "swarm": "aeffffffffffffff"
     },
@@ -17473,5 +17823,5 @@
       "swarm": "40ffffffffffffff"
     }
   ],
-  "height": 2266769
+  "height": 2271809
 }
